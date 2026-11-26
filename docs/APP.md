@@ -162,8 +162,12 @@ newest activity first. With `query` (1–80 characters), it returns up to 200 ca
 substring matches, including older archives, newest first. `thread.create` defaults to `New thread`
 and remembers its key for at least seven days; titles are 1–80 printable characters.
 Manual archive aborts the thread's turn and records `archivedReason: "manual"`. The idle scan
-records `"idle"` without aborting work. Archive does not delete history, cancel schedules, or reset
-the episode; the separately configured idle rollover still runs under its own safeguards. An idle rollover writes no divider; `divider{reason:"idle"}` events
+records `"idle"` without aborting work. Archive does not delete history or cancel schedules. It
+closes the thread's episode with a plain native `pi.reset` in the archive commit, so digest and
+episode summaries treat it as closed; nothing is appended when the newest entry is already a reset
+or the thread has no entries, and a run still live in that commit (only a non-app submission racing
+the archive) keeps the episode open. The reset does not rebuild the prompt snapshot, unlike `/new`;
+an evicted snapshot is rebuilt on restore. The separately configured idle rollover still runs under its own safeguards. An idle rollover writes no divider; `divider{reason:"idle"}` events
 stored by earlier versions still render as a quiet "Idle compact" line and do not count as thread
 activity.
 An archived thread refuses `send` and `control` with `bad_request`. Restoring clears the reason

@@ -968,6 +968,11 @@ async function connectV2(base, cookie, cursor = null) {
   return device;
 }
 
+/** Kind of a conversation's newest visible entry. */
+async function newestKind(chat) {
+  return (await chat.entries({ order: 'descending' }, 1, undefined, context)).items[0]?.kind;
+}
+
 async function createSide(device, key, title) {
   const result = await request(device, `create-${key}`, 'thread.create', { key, title });
   assert.equal(result.ok, true);
@@ -1143,6 +1148,8 @@ test('threads run concurrently, replay through one cursor, and archive aborts on
     await device.wait(() => device.events('settled').some((event) => event.key === 'abort-me'), 'archived turn settled');
     const ended = device.events('settled').find((event) => event.key === 'abort-me');
     assert.deepEqual([ended.thread, ended.outcome], [side, 'aborted']);
+    assert.equal(await newestKind(sideChat), 'pi.reset', 'archive closes the side episode');
+    assert.notEqual(await newestKind(mainChat), 'pi.reset', 'archive leaves Main\'s episode open');
     assert.equal((await request(device, 'restore', 'thread.archive', { thread: side, archived: false })).ok, true);
     assert.equal((await request(device, 'side-reset', 'control', { thread: side, command: 'new' })).ok, true);
     await device.wait(() => device.events('message').some((event) => event.text === 'Context reset.' && event.thread === side), 'side reset notice');
@@ -1929,6 +1936,8 @@ test('idle archive uses the configured clock and skips running and queued work',
     const device = await connectV2(base, await pairedDevice(store, base));
     const idle = await createSide(device, 'will-expire');
     const busy = await createSide(device, 'will-not-expire');
+    assert.equal((await request(device, 'used', 'send', { thread: idle, key: 'used', text: 'before idling' })).ok, true);
+    await device.wait(() => device.events('settled').some((event) => event.key === 'used'), 'idle thread used once');
     try {
       const entered = store.gate.hold();
       assert.equal((await request(device, 'busy', 'send', { thread: busy, key: 'busy', text: 'running' })).ok, true);
@@ -1944,10 +1953,13 @@ test('idle archive uses the configured clock and skips running and queued work',
       const list = await request(device, 'list', 'threads');
       assert.equal(list.threads.find((thread) => thread.id === busy).archived, false);
       assert.equal(list.threads.find((thread) => thread.id === 'main').archived, false);
+      const chat = (thread) => store.gateway.conversationFor(`${APP_CHAT_SESSION_KEY}:${thread}`, context);
+      assert.equal(await newestKind(await chat(idle)), 'pi.reset', 'idle archive closes the episode');
+      assert.notEqual(await newestKind(await chat(busy)), 'pi.reset');
     } finally {
       store.gate.release();
     }
-    await device.wait(() => device.events('settled').length === 2, 'busy and queued turns finish');
+    await device.wait(() => device.events('settled').length === 3, 'busy and queued turns finish');
     await device.close();
   });
 });

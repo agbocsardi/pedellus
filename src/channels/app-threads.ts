@@ -5,12 +5,12 @@
  * Every change is one commit of the app state document that also appends the durable `thread`
  * event every device replays. Fork admission stays the host's: `forkAppThread` runs the exact
  * cutoff checks and registers the fork under its own key (APP.md, "Fork admission"). An archive
- * fences the thread's submissions, retires its unsubmitted inputs and cancels its open questions
- * in the same commit; nothing here starts a model turn.
+ * fences the thread's submissions, retires its unsubmitted inputs, cancels its open questions and
+ * closes its episode in the same commit; nothing here starts a model turn.
  */
 import { randomBytes } from "node:crypto";
 import type { Draft } from "@earendil-works/chord";
-import type { Conversation } from "@earendil-works/pi-durable";
+import { LiveDoc, ResetEntry, type Conversation, type ConversationId, type Tx } from "@earendil-works/pi-durable";
 import { journalEvent } from "../observability.js";
 import { AskQuestionsDoc, cancelPendingQuestions } from "../questions/index.js";
 import { isThreadBadge } from "./app-badge.js";
@@ -35,6 +35,18 @@ export const NEW_THREAD_TITLE = "New thread";
 
 export function threadInfo(doc: AppChannelState, thread: string): AppThreadInfo | undefined {
   return doc.threads?.find((entry) => entry.id === thread);
+}
+
+/**
+ * Close an archived thread's open episode with a plain native reset, as `/new` does, so digest and
+ * episode summaries see it as closed. Nothing to close (no entries, or a reset already newest) and a
+ * live run (only a non-app submission racing the archive) leave the transcript unchanged.
+ */
+async function closeEpisode(tx: Tx, id: ConversationId): Promise<void> {
+  if ((await tx.doc(LiveDoc, id)).run !== undefined) return;
+  const latest = await tx.latestEntryId(id);
+  if (latest === undefined || (await tx.entry(latest))?.kind === ResetEntry.kind) return;
+  await tx.appendEntry(id, { kind: ResetEntry.kind, head: "self" });
 }
 
 export function openThread(doc: AppChannelState, thread: string): boolean {
@@ -241,6 +253,7 @@ export function createAppThreads(options: {
             publishQuestionEvents(doc, questions, thread, now());
             cancelPendingQuestions(questions);
             publishQuestionEvents(doc, questions, thread, now());
+            await closeEpisode(tx, conversation.id);
           }
           const entry = threadInfo(doc, thread)!;
           setArchived(doc, entry, new Date(now()).toISOString(), archived ? "manual" : undefined);
@@ -284,6 +297,7 @@ export function createAppThreads(options: {
         publishQuestionEvents(doc, questions, info.id, atMs);
         cancelPendingQuestions(questions);
         publishQuestionEvents(doc, questions, info.id, atMs);
+        await closeEpisode(tx, conversation.id);
         setArchived(doc, info, at, "idle");
       }
     });
