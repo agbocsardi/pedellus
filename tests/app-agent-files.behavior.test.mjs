@@ -183,6 +183,28 @@ test('an agent send appends one durable assistant message with a downloadable at
   });
 });
 
+test('an agent-sent image is kind image and downloads inline', { timeout: 30_000 }, async () => {
+  await withApp('agent-send-image', {
+    files: { 'plots/chart.png': 'PNG-BYTES' },
+    script: [
+      () => fauxAssistantMessage([
+        fauxToolCall('app', { action: 'send', path: 'plots/chart.png' }, { id: 'image-call' }),
+      ], { stopReason: 'toolUse' }),
+      () => fauxAssistantMessage('IMAGE-DONE'),
+    ],
+  }, async ({ store, base, cookie, send }) => {
+    await send('send-image', 'send the chart');
+    const [message] = agentFileMessages(await appState(store.gateway));
+    const [info] = message.attachments;
+    assert.deepEqual([info.type, info.kind], ['image/png', 'image']);
+    const record = (await appFilesState(store.gateway)).uploads.find((entry) => entry.id === info.id);
+    assert.equal(record.kind, 'image');
+    const download = await fetch(`${base}/v1/files/${info.id}`, { headers: { cookie } });
+    assert.equal(download.headers.get('content-disposition'), 'inline');
+    assert.equal(await download.text(), 'PNG-BYTES');
+  });
+});
+
 test('an agent artifact is stored as kind artifact and previews inline under the sandbox policy', { timeout: 30_000 }, async () => {
   await withApp('agent-artifact', {
     files: {

@@ -356,7 +356,8 @@ upload is the fixed `400 unsupported`, and a send naming ids (which cannot exist
   `send`. `send {path, caption?}` copies one existing regular workspace file (any type, at most
   `LIMITS.uploadBytes`) into app file storage and appends one durable assistant `message` whose
   text is the caption (possibly empty) and whose `attachments` carry its `AttachmentInfo` with
-  `kind: "file"`. `artifact {path, title?}` does the same for one `.html`, `.htm` or `.svg` file (at
+  the kind its type decides, like an owner upload (`image` and `audio` show inline, the rest as
+  `file`). `artifact {path, title?}` does the same for one `.html`, `.htm` or `.svg` file (at
   most `LIMITS.artifactBytes`) with `kind: "artifact"` and the exact stored type (`text/html` or
   `image/svg+xml`); the title is the message text. The path is resolved exactly as the Telegram
   send resolves it — workspace-relative, no traversal, no symlink escape, one stable bounded read —
