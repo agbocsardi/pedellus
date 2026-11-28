@@ -20,6 +20,42 @@ export function artifactUrl(id: string): string {
   return `/v1/files/${encodeURIComponent(id)}?view=artifact`;
 }
 
+/**
+ * An iOS home-screen app has no back button, so following a file link strands it on the
+ * file until it is killed. There a file goes to the share sheet (Save to Files, …) instead.
+ */
+export function linksStrand(): boolean {
+  return (navigator as { standalone?: boolean }).standalone === true;
+}
+
+/** Files fetched for a share that lost its tap's activation, kept for the next tap. */
+const fetched = new Map<string, File>();
+
+/**
+ * Open the share sheet for one stored file. `again` means the fetch outlasted the tap's
+ * user activation: the file is kept, and the next tap shares it at once.
+ */
+export async function shareFile(file: { id: string; name: string; type: string }): Promise<"done" | "again" | "failed"> {
+  let ready = fetched.get(file.id);
+  if (!ready) {
+    const res = await fetch(fileUrl(file.id)).catch(() => undefined);
+    if (!res?.ok) return "failed";
+    ready = new File([await res.blob()], file.name, { type: file.type });
+  }
+  if (!navigator.canShare?.({ files: [ready] })) return "failed";
+  try {
+    await navigator.share({ files: [ready] });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "NotAllowedError") {
+      fetched.set(file.id, ready);
+      return "again";
+    }
+    if (!(error instanceof DOMException && error.name === "AbortError")) return "failed";
+  }
+  fetched.delete(file.id);
+  return "done";
+}
+
 const SIZE_UNITS = ["B", "KB", "MB", "GB"] as const;
 
 export function formatBytes(size: number): string {

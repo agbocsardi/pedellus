@@ -107,9 +107,12 @@ export function useAnchoredScroll({ scroller, thread, covered, wide, pinned, jum
     const observer = new ResizeObserver(view);
     observer.observe(el);
     document.addEventListener("visibilitychange", view);
+    // An image that finishes loading grows the content without resizing the list.
+    el.addEventListener("load", view, true);
     return () => {
       observer.disconnect();
       document.removeEventListener("visibilitychange", view);
+      el.removeEventListener("load", view, true);
     };
   }, [scroller]);
 

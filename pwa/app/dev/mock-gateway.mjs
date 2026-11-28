@@ -7,6 +7,7 @@
 // device without an open stream. NO_PUSH=1 makes push look unconfigured.
 import { randomBytes, randomInt } from "node:crypto";
 import http from "node:http";
+import { crc32, deflateSync } from "node:zlib";
 import { generateVAPIDKeys, sendNotification, setVapidDetails } from "web-push";
 import { WebSocketServer } from "ws";
 
@@ -270,7 +271,8 @@ function startTurn(thread) {
 
   emit(thread, "status", { state: "queued" });
   at(300, () => emit(thread, "status", { state: "thinking" }));
-  const artifact = /make artifact/i.test(asked) ? sendArtifact("downloads.html", "text/html", ARTIFACT_HTML) : undefined;
+  const artifact = /make artifact/i.test(asked) ? sendArtifact("downloads.html", "text/html", ARTIFACT_HTML)
+    : /send image/i.test(asked) ? sendImage() : undefined;
   const tools = /use tools/i.test(asked) ? toolSteps(Date.now()) : undefined;
   if (tools) {
     const labels = ["read", "bash", "web_search"];
@@ -456,6 +458,35 @@ function sendArtifact(name, type, body) {
   return { id, name, type, size: bytes.length, kind: "artifact" };
 }
 
+/** A 1600×900 gradient PNG sent as an agent file of kind "image", for the inline view and viewer. */
+function sendImage() {
+  const [w, h] = [1600, 900];
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const o = y * (w * 3 + 1) + 1 + x * 3;
+      raw[o] = (x * 255) / w; raw[o + 1] = (y * 255) / h; raw[o + 2] = ((x + y) >> 4) % 2 ? 200 : 120;
+    }
+  }
+  const chunk = (type, data) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(data.length);
+    head.write(type, 4, "latin1");
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])));
+    return Buffer.concat([head, data, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr.set([8, 2, 0, 0, 0], 8);
+  const bytes = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr),
+    chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+  const id = `f_${randomBytes(16).toString("base64url")}`;
+  files.set(id, { token: null, name: "gradient.png", type: "image/png", size: bytes.length, bytes, at: Date.now(), used: true });
+  return { id, name: "gradient.png", type: "image/png", size: bytes.length, kind: "image" };
+}
+
 function answerFor(key) {
   const sent = admitted.get(key);
   const asked = sent?.text ?? "…";
@@ -468,6 +499,8 @@ function answerFor(key) {
     return "Made it an artifact: **downloads.html** runs only inside the sandboxed frame, " +
       "with no network, no cookie and no access to this app.";
   }
+  // Ask for "send image" to get a large inline image and its full-screen viewer.
+  if (/send image/i.test(asked)) return "Here is a 1600×900 test image.";
   // Ask for "a long answer" to exercise a split durable message.
   if (/long answer/i.test(asked)) return longAnswer(asked);
   const short = asked.length > 60 ? asked.slice(0, 60) + "…" : asked;

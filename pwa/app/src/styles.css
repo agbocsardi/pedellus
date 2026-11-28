@@ -1918,20 +1918,31 @@ input#pair-code {
 .bubble .file-chip-text small {
   color: color-mix(in oklab, var(--bubble-ink) 88%, transparent);
 }
-/* Images and audio render from the durable message; the tap opens the file. */
+/* Images render from the durable message at the column's width, never upscaled and
+   never taller than most of the screen; the tap opens the viewer. */
 .attachment-image {
   display: block;
-  flex: none;
+  flex: 0 1 auto;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
   border-radius: 14px;
   overflow: hidden;
   background: var(--muted);
   line-height: 0;
+  cursor: zoom-in;
+  touch-action: manipulation;
 }
 .attachment-image img {
   display: block;
-  width: 148px;
-  height: 111px;
-  object-fit: cover;
+  max-width: 100%;
+  max-height: 70dvh;
+  min-width: 48px;
+  min-height: 48px;
+}
+.attachment-image:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .bubble .attachment-image {
   border-radius: 12px;
@@ -2433,6 +2444,29 @@ input#pair-code {
 }
 .artifact-view .artifact-action {
   flex: none;
+}
+/* Fitted by default; `data-actual` shows the image at its own size and scrolls. */
+.image-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: auto;
+  padding: 8px calc(env(safe-area-inset-right) + 8px) calc(env(safe-area-inset-bottom) + 8px)
+    calc(env(safe-area-inset-left) + 8px);
+}
+/* Auto margins centre it, and unlike centring the box they never clip an overflow. */
+.image-view img {
+  display: block;
+  margin: auto;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  cursor: zoom-in;
+}
+.image-view[data-actual] img {
+  max-width: none;
+  max-height: none;
+  cursor: zoom-out;
 }
 .artifact-view-frame {
   position: relative;

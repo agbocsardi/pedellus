@@ -50,6 +50,8 @@ What the mock answers, all offline and with no real agent:
   attachment (a small interactive HTML chart) served from
   `GET /v1/files/<id>?view=artifact` with the v2.md artifact CSP, so the preview
   card and the full-screen viewer have a real sandboxed document to show.
+- `send image` → an assistant message carrying one 1600×900 `kind: "image"`
+  PNG, so the inline image and its full-screen viewer can be exercised.
 - `mcp login` → a fake non-durable `login` frame, so the "Sign in to …" card
   and its Open button can be exercised (protocol v2, *MCP login*).
 - Files: the mock advertises `hello.uploads` and implements `POST /v1/upload`
@@ -93,8 +95,12 @@ The phone's thread bubbles have one too: `node dev/thread-bubbles.mjs [dir]`
 runs the mock with `DEMO_THREADS=1` and checks the row's order, its cap of
 five, that the open thread is left out, that a focused composer hides it and
 that there is none from 900px; with a directory it also saves light and dark
-screenshots. Both checks need Playwright; set `PLAYWRIGHT_MODULE` to its entry
-point when it is not installed here.
+screenshots. Images too: `node dev/image-viewer.mjs [dir]` checks that an
+inline image fills the column and keeps the list pinned once it loads, that the
+viewer fits it and a tap shows its actual size, and that Download as an iOS
+home-screen app opens the share sheet instead of stranding the app on the file.
+All of these need Playwright; set `PLAYWRIGHT_MODULE` to its entry point when
+it is not installed here.
 
 ## Build output
 
