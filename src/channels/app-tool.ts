@@ -107,7 +107,8 @@ export function createAppTool(options: AppToolOptions): { readonly extension: Ex
     description:
       "Deliver one existing file from the configured workspace into the app thread this conversation " +
       "belongs to. action=send attaches any regular workspace file (at most " +
-      `${APP_LIMITS.uploadBytes / (1024 * 1024)} MiB) to a new assistant message, with an optional caption. ` +
+      `${APP_LIMITS.uploadBytes / (1024 * 1024)} MiB) to a new assistant message, with an optional caption; ` +
+      "images and audio show inline, other files as a download. " +
       `action=artifact delivers one .html, .htm or .svg file (at most ${APP_LIMITS.artifactBytes / (1024 * 1024)} MiB) ` +
       "as a sandboxed artifact the app previews in an isolated frame, with an optional title used as the " +
       "message text. The path is resolved inside the configured workspace: absolute paths, `..` " +

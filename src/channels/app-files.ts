@@ -431,16 +431,18 @@ export function createAppFiles(options: {
       if (name === undefined) return { status: "unreadable" };
       if (request.bytes.byteLength > request.maxBytes) return { status: "too-large" };
       if (request.bytes.byteLength === 0) return { status: "empty" };
+      // A sent file's kind comes from its type, like an owner upload, so an image shows inline.
+      const kind = request.kind === "artifact" ? "artifact" : kindOfType(request.type);
       const id = newUploadId();
       // The locator is content-stable per identity, so an existing complete copy is this same
       // workspace file from an earlier attempt. It is shared, not ours to delete on failure.
       const adopted = await store
-        .existingFor(request.identity, STORE_KINDS[request.kind], request.type, name)
+        .existingFor(request.identity, STORE_KINDS[kind], request.type, name)
         .then((found) => found !== undefined, () => false);
       let stored;
       try {
         stored = await store.save({
-          kind: STORE_KINDS[request.kind],
+          kind: STORE_KINDS[kind],
           identity: request.identity,
           mimeType: request.type,
           originalName: name,
@@ -455,14 +457,14 @@ export function createAppFiles(options: {
       }
       const atMs = now();
       const record: AppUploadRecord = {
-        id, deviceId: APP_AGENT_DEVICE, name, type: request.type, size: stored.bytes, kind: request.kind,
+        id, deviceId: APP_AGENT_DEVICE, name, type: request.type, size: stored.bytes, kind,
         path: stored.relativePath, createdAtMs: atMs, referencedAtMs: atMs, messageId: request.messageId,
       };
       return {
         status: "stored",
         file: {
           record,
-          info: { id, name, type: request.type, size: stored.bytes, kind: request.kind },
+          info: { id, name, type: request.type, size: stored.bytes, kind },
           adopted,
           discard: () => (adopted ? Promise.resolve() : store.remove(record.path).catch(() => undefined)),
         },
