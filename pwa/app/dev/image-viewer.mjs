@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Browser check for inline images and the image viewer, against the mock's
-// `send image` turn (a 1600×900 PNG): on a phone the image fills the column and
-// the pinned list still ends at the bottom once it loads; a tap opens the viewer
-// fitted to the screen, a tap on the image shows its actual size (scrollable),
+// `send image` turn (a 1600×900 PNG with a preview size): on a phone the preview
+// fills the column at its aspect and the pinned list still ends at the bottom once
+// it loads; a tap opens the viewer on the preview, which swaps to the original and
+// fits the screen, a tap on the image shows its actual size (scrollable),
 // Download as an iOS home-screen app opens the share sheet instead of following the
 // link (which would strand the app on the file), and Escape closes the viewer.
 //
@@ -56,13 +57,21 @@ try {
       gap: list.scrollHeight - list.scrollTop - list.clientHeight };
   });
   expect("inline image fills the column", Math.abs(inline.img - inline.column) <= 1, inline);
+  const sized = await thumb.evaluate((img) => ({ src: img.getAttribute("src"), ratio: img.width / img.height }));
+  expect("inline image is the preview, at its aspect", sized.src.endsWith("?view=preview") &&
+    Math.abs(sized.ratio - 16 / 9) < 0.02, sized);
   expect("list still pinned to the bottom after the image loads", inline.gap <= 2, inline);
   await shoot(page, "chat");
 
   await page.getByRole("button", { name: "View gradient.png" }).click();
   const viewer = page.locator("dialog.artifact-layer[open] .image-view img");
   await viewer.waitFor();
-  await page.waitForFunction(() => document.querySelector(".image-view img")?.complete);
+  // The preview shows first; the original replaces it once loaded.
+  await page.waitForFunction(() => {
+    const img = document.querySelector(".image-view img");
+    return img?.complete && !img.getAttribute("src").includes("?");
+  });
+  expect("viewer swaps the preview for the original", true);
   const fitted = await viewer.evaluate((img) => {
     const r = img.getBoundingClientRect();
     return { w: r.width, h: r.height, right: r.right, bottom: r.bottom };
@@ -90,6 +99,24 @@ try {
   await page.keyboard.press("Escape");
   await page.waitForSelector("dialog.artifact-layer", { state: "detached" });
   expect("Escape closes the viewer", true);
+
+  // A custom avatar: the first visit learns the manifest; a reload draws it before a
+  // deliberately slow manifest answers.
+  const SPRITE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="tomato"/></svg>';
+  let manifestDelay = 0;
+  await page.route("**/avatar/manifest.json", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, manifestDelay));
+    await route.fulfill({ contentType: "application/json",
+      body: JSON.stringify({ custom: true, states: { idle: { hold: "/avatar/idle.svg?v=1" } } }) });
+  });
+  await page.route("**/avatar/idle.svg*", (route) => route.fulfill({ contentType: "image/svg+xml", body: SPRITE,
+    headers: { "cache-control": "public, max-age=31536000, immutable" } }));
+  await page.reload();
+  await page.waitForSelector(".avatar img.avatar-hold", { timeout: 10_000 });
+  manifestDelay = 5_000;
+  await page.reload();
+  const early = await page.waitForSelector(".avatar img.avatar-hold", { timeout: 2_000 }).then(() => true, () => false);
+  expect("a reload draws the remembered custom avatar before the manifest answers", early);
 } finally {
   await browser?.close().catch(() => {});
   await stack.stopAll();

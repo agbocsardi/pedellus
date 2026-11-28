@@ -314,6 +314,16 @@ upload is the fixed `400 unsupported`, and a send naming ids (which cannot exist
   known extension, and an unknown type is stored as a generic original. Nothing is sniffed and
   nothing is written to `dataDir`. Stored originals stay ordinary workspace files the configured
   coding tools can read, like Telegram's.
+- **Previews.** For a PNG, JPEG or WebP image (an upload or an agent `send`), the gateway also stores
+  a display preview before the record is admitted: Durable's Photon processor turns it upright and
+  scales it to at most 1280 px, in a worker thread so the event loop never decodes. It is JPEG
+  when every pixel is opaque (PNG first when that fits the small byte budget) and a scaled PNG when
+  any pixel is transparent, since JPEG drops alpha. The source is bounded before decoding exactly
+  like the model-facing `read` (`READ_IMAGE_LIMITS`). The preview is a separate file under a derived
+  identity, recorded as `preview {width, height, path, type}` (no path when the original already is
+  its own preview), pruned together with its original, and never shown to the model. A preview that
+  cannot be made is simply absent; the upload or send still succeeds. GIFs are left alone (a preview
+  would freeze them). Images stored before previews existed have none.
 - **Pending records.** One durable document next to the channel state holds
   `{id, deviceId, name, type, size, kind, path, createdAtMs}` per upload, plus the reference once a
   message used it. An upload is private to the device that made it and unusable until an admitted
@@ -342,7 +352,9 @@ upload is the fixed `400 unsupported`, and a send naming ids (which cannot exist
   a durable message references. Headers are fixed: the stored type,
   `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`,
   `Cache-Control: private, max-age=31536000, immutable`, and `Content-Disposition: inline` for
-  `image/*` (except `image/svg+xml`) and `audio/*`, `attachment; filename*=UTF-8''…` otherwise. Every other id — pending,
+  `image/*` (except `image/svg+xml`) and `audio/*`, `attachment; filename*=UTF-8''…` otherwise.
+  `?view=preview` serves the record's stored preview with the same headers instead, or the original
+  when it has none. Every other id — pending,
   pruned, foreign-shaped or malformed — is `404`, and the id shape is checked before any state is
   read. The served path is the one the store resolved inside its media root; it is never built from
   request input. `HEAD` answers the same headers without the body. `?view=artifact` on an `artifact`
@@ -709,7 +721,7 @@ with a fixed reason and a durable fault entry; no raw record contents are logged
 
 * **No history or cards.** The protocol marks them *later*; `history` still replies
   `unsupported`. The Tasks view is implemented (see *Tasks*). Files are implemented (see *Files*),
-  including agent-sent files and sandboxed artifacts, but with no thumbnails, resumable or
+  including agent-sent files, image previews and sandboxed artifacts, but with no resumable or
   multipart uploads and no per-file deletion.
 * **The upload rate window is in-memory.** A restart clears it, like the pairing window; the durable
   per-device and total record bounds still apply.

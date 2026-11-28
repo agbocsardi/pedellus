@@ -12,6 +12,11 @@ export function fileUrl(id: string): string {
   return `/v1/files/${encodeURIComponent(id)}`;
 }
 
+/** An image's smaller display copy (protocol v2, Files); the original when it has none. */
+export function previewUrl(id: string): string {
+  return `/v1/files/${encodeURIComponent(id)}?view=preview`;
+}
+
 /**
  * The sandboxed-artifact view of a file (protocol v2, Agent files and artifacts).
  * Only this URL is ever rendered inside a frame; without it the file downloads.

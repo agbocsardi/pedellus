@@ -193,7 +193,11 @@ export type DurableEvent = MessageEvent | SettledEvent | DividerEvent | ThreadEv
 export type Event = DurableEvent | PreviewEvent | StatusEvent | ModelEvent | ActivityEvent | LoginEvent;
 export type ServerFrame = Response | Event;
 
-export type AttachmentInfo = { id: string; name: string; type: string; size: number; kind: "image" | "audio" | "file" | "artifact" };
+export type AttachmentInfo = {
+  id: string; name: string; type: string; size: number; kind: "image" | "audio" | "file" | "artifact";
+  /** Images only: the pixel size of `GET /v1/files/<id>?view=preview` (v2.md, Files). */
+  preview?: { width: number; height: number };
+};
 export type UploadResult = { id: string };
 export type UploadError = "bad_request" | "unsupported" | "unauthorized" | "too_large" | "rate_limited";
 
@@ -336,13 +340,20 @@ export function parseActivitySteps(raw: unknown): ActivityStep[] {
 
 const ATTACHMENT_KINDS = ["image", "audio", "file", "artifact"] as const;
 
+/** A positive pixel count a layout can use. */
+const pixels = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 100_000;
+
 function parseAttachments(raw: unknown): AttachmentInfo[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const out = raw.slice(0, LIMITS.maxAttachments).flatMap((item): AttachmentInfo[] => {
     const f = record(item);
     if (!f || !isText(f.id) || !LIMITS.uploadIdPattern.test(f.id) || !isText(f.name) || !isText(f.type) ||
         typeof f.size !== "number" || !Number.isSafeInteger(f.size) || f.size < 0 || !oneOf(f.kind, ATTACHMENT_KINDS)) return [];
-    return [{ id: f.id, name: f.name, type: f.type, size: f.size, kind: f.kind }];
+    const preview = record(f.preview);
+    const dims = preview && pixels(preview.width) && pixels(preview.height)
+      ? { preview: { width: preview.width, height: preview.height } } : {};
+    return [{ id: f.id, name: f.name, type: f.type, size: f.size, kind: f.kind, ...dims }];
   });
   return out.length ? out : undefined;
 }

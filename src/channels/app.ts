@@ -2540,7 +2540,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
           ? undefined
           : {
               absolutePath: file.absolutePath, bytes: file.bytes, mimeType: file.mimeType,
-              name: file.name, kind: file.kind,
+              name: file.name, kind: file.kind, ...(file.preview === undefined ? {} : { preview: file.preview }),
             };
       },
     },

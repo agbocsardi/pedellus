@@ -34,7 +34,8 @@ import {
   type Transcriber,
   type TranscriberOptions,
 } from "../media/transcription.js";
-import { APP_LIMITS, type AppUploadRecord } from "./app-protocol.js";
+import { createImagePreviewer } from "../media/image-preview.js";
+import { APP_LIMITS, type AppImagePreview, type AppUploadRecord } from "./app-protocol.js";
 // The listener owns the transport bounds and the host contract they hand over; this module
 // implements that contract for the app adapter.
 import { AppUploadTooLarge, type AppUploadOutcome } from "./app-listener.js";
@@ -100,6 +101,8 @@ export type AppDownloadFile = {
   readonly mimeType: string;
   readonly name: string;
   readonly kind: AttachmentInfo["kind"];
+  /** The stored display preview of an image, when it has a separate one. */
+  readonly preview?: { readonly absolutePath: string; readonly bytes: number; readonly mimeType: string };
 };
 
 /** The device that owns records an agent stored; no paired device shares it. */
@@ -204,6 +207,14 @@ function kindOfType(type: string): AttachmentInfo["kind"] {
   return "file";
 }
 
+/** The wire shape of one record; an image's preview contributes only its size. */
+function attachmentInfo(record: AppUploadRecord): AttachmentInfo {
+  return {
+    id: record.id, name: record.name, type: record.type, size: record.size, kind: record.kind,
+    ...(record.preview === undefined ? {} : { preview: { width: record.preview.width, height: record.preview.height } }),
+  };
+}
+
 /** `f_` plus 22 base64url characters, matching `LIMITS.uploadIdPattern`. */
 function newUploadId(): string {
   return `f_${randomBytes(16).toString("base64url")}`;
@@ -229,6 +240,7 @@ export function createAppFiles(options: {
   const transcriber: Transcriber | undefined = media === undefined
     ? undefined
     : createTranscriber({ ...(media.transcription ?? {}) });
+  const previewer = store === undefined ? undefined : createImagePreviewer();
   /** Rolling upload timestamps per device; in memory, so a restart clears the window. */
   const windows = new Map<string, number[]>();
   let lastPrunedAtMs = Number.NEGATIVE_INFINITY;
@@ -237,6 +249,37 @@ export function createAppFiles(options: {
     async (tx) => copyJson(await tx.doc(AppFilesState, conversation.id)) as unknown as AppFilesChannelState,
     context,
   );
+
+  /**
+   * The display preview of one stored image, saved next to it under a derived identity (so a
+   * replayed store finds the same copy). Best effort: no preview is never a failure.
+   */
+  const storePreview = async (identity: string, path: string, type: string): Promise<AppImagePreview | undefined> => {
+    if (store === undefined || previewer === undefined) return undefined;
+    try {
+      const made = await previewer.preview(await store.read(path), type);
+      if (made === undefined) return undefined;
+      if (made.file === undefined) return { width: made.width, height: made.height };
+      const bytes = made.file.bytes;
+      const saved = await store.save({
+        kind: "photo",
+        identity: `${identity}:preview`,
+        mimeType: made.file.mimeType,
+        originalName: made.file.mimeType === "image/png" ? "preview.png" : "preview.jpg",
+        declaredBytes: bytes.byteLength,
+        body: (async function* singleChunk() { yield bytes; })(),
+      });
+      return { width: made.width, height: made.height, path: saved.relativePath, type: made.file.mimeType };
+    } catch {
+      return undefined;
+    }
+  };
+
+  /** Delete a record's files: the original and its preview copy. */
+  const removeFiles = async (record: Pick<AppUploadRecord, "path" | "preview">): Promise<void> => {
+    await store?.remove(record.path).catch(() => undefined);
+    if (record.preview?.path !== undefined) await store?.remove(record.preview.path).catch(() => undefined);
+  };
 
   const rateLimited = (deviceId: string, atMs: number): boolean => {
     const recent = (windows.get(deviceId) ?? []).filter((stamp) => atMs - stamp < APP_FILE_LIMITS.rateWindowMs);
@@ -264,7 +307,7 @@ export function createAppFiles(options: {
         for (const record of doc.uploads) {
           // A referenced upload stays downloadable for as long as its message exists.
           if (record.referencedAtMs === undefined && atMs - record.createdAtMs >= APP_FILE_LIMITS.uploadTtlMs) {
-            expired.push({ ...record });
+            expired.push(copyJson(record) as unknown as AppUploadRecord);
           } else keep.push(record);
         }
         if (expired.length > 0) doc.uploads = keep;
@@ -273,7 +316,7 @@ export function createAppFiles(options: {
       lastPrunedAtMs = Number.NEGATIVE_INFINITY;
       return;
     }
-    for (const record of expired) await store.remove(record.path).catch(() => undefined);
+    for (const record of expired) await removeFiles(record);
   };
 
   const transcribe = async (record: AppUploadRecord, signal?: AbortSignal): Promise<AttachmentSpeech> => {
@@ -321,8 +364,10 @@ export function createAppFiles(options: {
         }
         return { status: "internal" };
       }
+      const preview = kind === "image" ? await storePreview(`app:upload:${id}`, stored.relativePath, type) : undefined;
       const record: AppUploadRecord = {
         id, deviceId: request.deviceId, name, type, size: stored.bytes, kind, path: stored.relativePath, createdAtMs: atMs,
+        ...(preview === undefined ? {} : { preview }),
       };
       let admitted = false;
       try {
@@ -335,12 +380,12 @@ export function createAppFiles(options: {
           admitted = true;
         }, context);
       } catch (error) {
-        await store.remove(record.path).catch(() => undefined);
+        await removeFiles(record);
         throw error;
       }
       if (!admitted) {
         // The store succeeded but the durable record could not be admitted: keep no orphan file.
-        await store.remove(record.path).catch(() => undefined);
+        await removeFiles(record);
         return { status: "rate-limited" };
       }
       return { status: "created", id };
@@ -363,7 +408,7 @@ export function createAppFiles(options: {
             claim.atMs - record.createdAtMs >= APP_FILE_LIMITS.uploadTtlMs) {
           throw new AppFileRejected();
         }
-        chosen.push({ ...record, referencedAtMs: claim.atMs, messageId: claim.messageId });
+        chosen.push({ ...(copyJson(record) as unknown as AppUploadRecord), referencedAtMs: claim.atMs, messageId: claim.messageId });
       }
       // Marked only after every id validated: a refused send consumes nothing.
       for (const record of chosen) {
@@ -374,9 +419,7 @@ export function createAppFiles(options: {
     },
 
     infos(records: readonly AppUploadRecord[]): AttachmentInfo[] {
-      return records.map((record) => ({
-        id: record.id, name: record.name, type: record.type, size: record.size, kind: record.kind,
-      }));
+      return records.map(attachmentInfo);
     },
 
     async prepare(records, text, signal) {
@@ -456,17 +499,20 @@ export function createAppFiles(options: {
         return { status: "unreadable" };
       }
       const atMs = now();
+      const preview = kind === "image" ? await storePreview(request.identity, stored.relativePath, request.type) : undefined;
       const record: AppUploadRecord = {
         id, deviceId: APP_AGENT_DEVICE, name, type: request.type, size: stored.bytes, kind,
         path: stored.relativePath, createdAtMs: atMs, referencedAtMs: atMs, messageId: request.messageId,
+        ...(preview === undefined ? {} : { preview }),
       };
       return {
         status: "stored",
         file: {
           record,
-          info: { id, name, type: request.type, size: stored.bytes, kind },
+          info: attachmentInfo(record),
           adopted,
-          discard: () => (adopted ? Promise.resolve() : store.remove(record.path).catch(() => undefined)),
+          // An adopted original's preview was stored under the same derived identity: shared too.
+          discard: () => (adopted ? Promise.resolve() : removeFiles(record)),
         },
       };
     },
@@ -495,12 +541,18 @@ export function createAppFiles(options: {
       if (record === undefined || record.referencedAtMs === undefined) return undefined;
       const stored = await store.existing(record.path).catch(() => undefined);
       if (stored === undefined) return undefined;
+      const preview = record.preview?.path === undefined || record.preview.type === undefined
+        ? undefined
+        : await store.existing(record.preview.path).catch(() => undefined);
       return {
         absolutePath: stored.absolutePath,
         bytes: stored.bytes,
         mimeType: record.type,
         name: record.name,
         kind: record.kind,
+        ...(preview === undefined ? {} : {
+          preview: { absolutePath: preview.absolutePath, bytes: preview.bytes, mimeType: record.preview!.type! },
+        }),
       };
     },
 

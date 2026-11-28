@@ -11,7 +11,29 @@ type SpriteMap = Partial<Record<AvatarState, SpriteEntry>>;
 
 const AVATAR_STATES: readonly AvatarState[] = ["idle", "queued", "thinking", "tool", "error", "offline"];
 
-let customSprites: SpriteMap | null = null;
+/** The last manifest this device saw, so a reload draws the custom avatar at once. */
+const MANIFEST_KEY = "pedellus.avatar-manifest";
+
+function cachedManifest(): SpriteMap | null {
+  try {
+    const saved = localStorage.getItem(MANIFEST_KEY);
+    return saved === null ? null : parseManifest(JSON.parse(saved));
+  } catch {
+    return null;
+  }
+}
+
+function rememberManifest(data: unknown): void {
+  try {
+    if (parseManifest(data)) localStorage.setItem(MANIFEST_KEY, JSON.stringify(data));
+    else localStorage.removeItem(MANIFEST_KEY);
+  } catch {
+    // Storage blocked or full: the next reload just waits for the fetch again.
+  }
+}
+
+// Read once at startup, so even the first paint draws the remembered avatar.
+let customSprites: SpriteMap | null = typeof window === "undefined" ? null : cachedManifest();
 let fetchStarted = false;
 const listeners = new Set<() => void>();
 
@@ -44,14 +66,18 @@ function parseManifest(raw: unknown): SpriteMap | null {
 function loadCustomSprites(): void {
   if (fetchStarted || typeof fetch !== "function" || typeof window === "undefined") return;
   fetchStarted = true;
+  // The remembered manifest is already drawn; this fetch only corrects it. Sprite URLs are
+  // versioned and served immutable, so a remembered one comes straight from the cache.
   void fetch("/avatar/manifest.json", { cache: "no-store" })
     .then((res) => (res.ok ? res.json() : null))
-    .then((data) => {
+    .then((data: unknown) => {
+      // Only a real answer changes anything: a failed fetch keeps what was remembered.
+      if (data === null) return;
+      rememberManifest(data);
       const parsed = parseManifest(data);
-      if (parsed) {
-        customSprites = parsed;
-        notify();
-      }
+      if (JSON.stringify(parsed) === JSON.stringify(customSprites)) return;
+      customSprites = parsed;
+      notify();
     })
     .catch(() => {
       // Offline or unavailable: keep the built-in default robot.
