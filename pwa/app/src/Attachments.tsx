@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { LIMITS, type MessageEvent } from "./protocol";
 import type { Outgoing } from "./store";
 import { AUDIO_ICON, FILE_ICON, IMAGE_ICON, Icon, REMOVE_ICON } from "./ui";
-import { artifactUrl, attachmentKind, fileUrl, formatBytes } from "./uploads";
+import { artifactUrl, attachmentKind, fileUrl, formatBytes, linksStrand, shareFile } from "./uploads";
 
 /** What a bubble or chip row shows; `url` is absent while a file has no id yet. */
 export type AttachmentView = {
@@ -31,6 +31,30 @@ export function messageViews(list: MessageEvent["attachments"]): AttachmentView[
   // Ids come from the gateway; only the protocol's shape ever becomes a URL.
   return (list ?? []).filter((file) => LIMITS.uploadIdPattern.test(file.id))
     .map((file) => ({ ...file, url: fileUrl(file.id) }));
+}
+
+/**
+ * A file link's click: a plain download, except where following it would strand the app
+ * (`linksStrand`), where it opens the share sheet. `note` says why a tap did nothing.
+ */
+function useSave(file: AttachmentView) {
+  const [note, setNote] = useState<string>();
+  const onClick = (e: MouseEvent) => {
+    if (!linksStrand()) return;
+    e.preventDefault();
+    setNote(undefined);
+    void shareFile(file).then((outcome) =>
+      setNote(outcome === "again" ? "Tap again to save" : outcome === "failed" ? "Couldn't save" : undefined));
+  };
+  return { onClick, note };
+}
+
+/** The Download action of an artifact card or a viewer. */
+function DownloadAction({ file }: { file: AttachmentView }) {
+  const { onClick, note } = useSave(file);
+  return <a className="artifact-action" href={fileUrl(file.id)} download={file.name} onClick={onClick}>
+    {note ?? "Download"}
+  </a>;
 }
 
 export function AttachmentList({ files, onOpenArtifact, openArtifactId }: {
@@ -100,18 +124,19 @@ function ArtifactCard({ file, onOpen, inViewer }: {
       </div>
       <div className="artifact-actions">
         <button className="artifact-action is-primary" onClick={onOpen}>Open</button>
-        <a className="artifact-action" href={fileUrl(file.id)} download={file.name}>Download</a>
+        <DownloadAction file={file} />
       </div>
     </div>
   );
 }
 
 /**
- * Full-screen artifact view (protocol v2, Agent files and artifacts). It is a dialog,
- * not a route: nothing here is reachable from the frame, and the frame gets
- * `allow-scripts` alone, no referrer and no permissions.
+ * The full-screen dialog an artifact or an image opens in: a dialog, not a route, so
+ * there is no swipe and the page behind stays put.
  */
-export function ArtifactViewer({ file, onClose }: { file: AttachmentView; onClose: () => void }) {
+function Viewer({ file, label, onClose, children }: {
+  file: AttachmentView; label: string; onClose: () => void; children: ReactNode;
+}) {
   const ref = useRef<HTMLDialogElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const opener = useRef(document.activeElement instanceof HTMLElement ? document.activeElement : null);
@@ -123,40 +148,65 @@ export function ArtifactViewer({ file, onClose }: { file: AttachmentView; onClos
       if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });
     };
   }, []);
-  // Focus opens on Close, never in the frame: once the artifact has focus, its own
+  // Focus opens on Close, never in the content: once an artifact has focus, its own
   // document owns the keyboard (protocol v2), so this button is the guaranteed way out
-  // and it stays above the frame. Escape is the dialog's own cancel event.
+  // and it stays above the content. Escape is the dialog's own cancel event.
   useLayoutEffect(() => { close.current?.focus({ preventScroll: true }); }, []);
   return (
-    <dialog ref={ref} className="artifact-layer" aria-label={`${file.name} artifact`}
+    <dialog ref={ref} className="artifact-layer" aria-label={label}
       onCancel={(e) => { e.preventDefault(); onClose(); }}>
       <div className="artifact-view">
         <header className="artifact-view-head">
-          {/* First focusable in the dialog, and above the frame in paint order. */}
-          <button ref={close} className="artifact-close" onClick={onClose} aria-label="Close artifact">
+          {/* First focusable in the dialog, and above the content in paint order. */}
+          <button ref={close} className="artifact-close" onClick={onClose} aria-label="Close">
             <Icon d={REMOVE_ICON} />
           </button>
           <h2 className="artifact-view-title">{file.name}</h2>
-          <a className="artifact-action" href={fileUrl(file.id)} download={file.name}>Download</a>
+          <DownloadAction file={file} />
         </header>
-        <iframe className="artifact-view-frame" title={file.name} src={artifactUrl(file.id)}
-          sandbox="allow-scripts" referrerPolicy="no-referrer" allow="" />
+        {children}
       </div>
     </dialog>
   );
 }
 
-/** Inline thumbnail; the tap opens the file itself (same-origin, cookie-authed). */
+/**
+ * Full-screen artifact view (protocol v2, Agent files and artifacts). Nothing here is
+ * reachable from the frame, and the frame gets `allow-scripts` alone, no referrer and
+ * no permissions.
+ */
+export function ArtifactViewer({ file, onClose }: { file: AttachmentView; onClose: () => void }) {
+  return (
+    <Viewer file={file} label={`${file.name} artifact`} onClose={onClose}>
+      <iframe className="artifact-view-frame" title={file.name} src={artifactUrl(file.id)}
+        sandbox="allow-scripts" referrerPolicy="no-referrer" allow="" />
+    </Viewer>
+  );
+}
+
+/** Full-screen image: fitted to the screen; a tap toggles its actual size, which scrolls. */
+function ImageViewer({ file, url, onClose }: { file: AttachmentView; url: string; onClose: () => void }) {
+  const [actual, setActual] = useState(false);
+  return (
+    <Viewer file={file} label={`${file.name} image`} onClose={onClose}>
+      <div className="image-view" data-actual={actual ? "" : undefined}>
+        <img src={url} alt={file.name} decoding="async" onClick={() => setActual((v) => !v)} />
+      </div>
+    </Viewer>
+  );
+}
+
+/** Inline image at the column's width (never upscaled); the tap opens the viewer. */
 function ImageAttachment({ file, url }: { file: AttachmentView; url: string }) {
   const [broken, setBroken] = useState(false);
+  const [open, setOpen] = useState(false);
   if (broken) return <FileChip file={file} />;
-  return (
-    <a className="attachment-image" href={url} target="_blank" rel="noreferrer"
-      aria-label={`Open ${file.name}`}>
-      <img src={url} alt={file.name} loading="lazy" decoding="async" width={148} height={111}
-        onError={() => setBroken(true)} />
-    </a>
-  );
+  return <>
+    <button className="attachment-image" onClick={() => setOpen(true)} aria-label={`View ${file.name}`}>
+      <img src={url} alt={file.name} loading="lazy" decoding="async" onError={() => setBroken(true)} />
+    </button>
+    {open && <ImageViewer file={file} url={url} onClose={() => setOpen(false)} />}
+  </>;
 }
 
 /**
@@ -203,16 +253,17 @@ function VoiceAttachment({ file, url }: { file: AttachmentView; url: string }) {
 }
 
 export function FileChip({ file }: { file: AttachmentView }) {
+  const { onClick, note } = useSave(file);
   const body = <>
     <span className="file-chip-icon" aria-hidden="true">
       <Icon d={file.kind === "image" ? IMAGE_ICON : file.kind === "audio" ? AUDIO_ICON : FILE_ICON} />
     </span>
     <span className="file-chip-text">
       <b>{noteLabel(file.name)}</b>
-      <small>{formatBytes(file.size)}</small>
+      <small>{note ?? formatBytes(file.size)}</small>
     </span>
   </>;
   return file.url
-    ? <a className="file-chip" href={file.url} download={file.name}>{body}</a>
+    ? <a className="file-chip" href={file.url} download={file.name} onClick={onClick}>{body}</a>
     : <span className="file-chip" data-pending="">{body}</span>;
 }
