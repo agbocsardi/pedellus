@@ -70,7 +70,7 @@ function boundedLimits(limits: ImageLimits): ImageLimits {
   };
 }
 
-function withinPixelLimit(width: number, height: number): boolean {
+export function withinPixelLimit(width: number, height: number): boolean {
   if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) {
     return false;
   }
@@ -82,7 +82,7 @@ function withinPixelLimit(width: number, height: number): boolean {
  * Width and height a supported image declares in its header, without decoding
  * it. Mirrors the native reader's formats: PNG, GIF, WebP, JPEG and BMP.
  */
-function imagePixelSize(
+export function imagePixelSize(
   bytes: Uint8Array,
   mimeType: string,
 ): { readonly width: number; readonly height: number } | undefined {

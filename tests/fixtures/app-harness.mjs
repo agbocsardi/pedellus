@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { crc32, deflateSync } from 'node:zlib';
 
 import { context, fauxModels } from './discord-harness.mjs';
 export { context, fauxAssistantMessage, fauxToolCall } from './discord-harness.mjs';
@@ -298,4 +299,30 @@ export async function seedUpload(gateway, record) {
     const doc = await tx.doc(AppFilesState, conversation.id);
     doc.uploads.push(record);
   }, context);
+}
+
+/** An opaque `width`×`height` RGB PNG with photo-like grain, so a JPEG preview is much smaller. */
+export function photoPng(width, height) {
+  const raw = Buffer.alloc((width * 3 + 1) * height);
+  let seed = 7;
+  for (let i = 0; i < raw.length; i++) {
+    seed = (seed * 1103515245 + 12345) >>> 0;
+    const x = i % (width * 3 + 1);
+    // A gradient with grain: smooth like a photo, yet far too large as a PNG.
+    raw[i] = x === 0 ? 0 : ((x >> 3) + Math.floor(i / (width * 3 + 1) / 4) + (seed >>> 28)) & 255;
+  }
+  const chunk = (type, data) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(data.length);
+    head.write(type, 4, 'latin1');
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])));
+    return Buffer.concat([head, data, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }

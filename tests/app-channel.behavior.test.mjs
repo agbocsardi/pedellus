@@ -32,6 +32,7 @@ import {
   until,
   untilAsync,
   validateOptions,
+  photoPng,
 } from './fixtures/app-harness.mjs';
 
 const WORKSPACE_BASE = {
@@ -2214,6 +2215,29 @@ test('upload metadata, authentication and the per-device rate window are enforce
   });
 });
 
+test('a sent photo echoes its preview size and serves a smaller preview; the model gets the original', { timeout: 30_000 }, async () => {
+  await withChannel('files-preview', { media: { directory: 'media' } }, async ({ store, base }) => {
+    const cookie = await pairedDevice(store, base, 'phone');
+    const photo = photoPng(1600, 900);
+    const { id } = (await uploadFile(base, cookie, 'photo.png', 'image/png', photo)).body;
+    const client = await openDevice(base, cookie);
+    client.send({ type: 'req', id: 'send-1', op: 'send', key: 'k1', text: 'look', attachments: [id] });
+    await client.wait(() => client.events('message').some((event) => event.role === 'user'), 'user echo');
+    const echo = client.events('message').find((event) => event.role === 'user');
+    assert.deepEqual(echo.attachments[0].preview, { width: 1280, height: 720 });
+
+    await until(() => store.captured.length > 0, 'model call');
+    const image = store.captured.at(-1).messages.at(-1).content.find((part) => part.type === 'image');
+    assert.equal(Buffer.from(image.data, 'base64').equals(photo), true, 'the model sees the original');
+
+    const preview = await fetch(`${base}/v1/files/${id}?view=preview`, { headers: { cookie } });
+    assert.equal(preview.headers.get('content-type'), 'image/jpeg');
+    assert.equal(preview.headers.get('content-disposition'), 'inline');
+    assert.ok(Buffer.from(await preview.arrayBuffer()).length < photo.length / 2, 'the preview is much smaller');
+    await client.close();
+  });
+});
+
 test('an admitted attachment rides the send: echo, model images and download headers', { timeout: 30_000 }, async () => {
   await withChannel('files-send', { media: { directory: 'media' } }, async ({ store, base }) => {
     const cookie = await pairedDevice(store, base, 'phone');
@@ -2369,7 +2393,9 @@ test('uploads nobody referenced are discarded after 24 hours and referenced ones
   await withChannel('files-ttl', { media: { directory: 'media' }, adapter: { scanIntervalMs: 50 } }, async ({ store, base, app }) => {
     const cookie = await pairedDevice(store, base);
     const kept = await uploadFile(base, cookie, 'keep.png', 'image/png', PNG_BYTES);
-    const dropped = await uploadFile(base, cookie, 'drop.png', 'image/png', PNG_BYTES);
+    // A decodable image also gets a stored preview, which is discarded with its original.
+    const photo = photoPng(1600, 900);
+    const dropped = await uploadFile(base, cookie, 'drop.png', 'image/png', photo);
     const client = await openDevice(base, cookie);
     client.send({ type: 'req', id: 'send-keep', op: 'send', key: 'k-keep', text: 'kept', attachments: [kept.body.id] });
     await client.wait(() => client.response('send-keep') !== undefined, 'send reply');
@@ -2378,7 +2404,11 @@ test('uploads nobody referenced are discarded after 24 hours and referenced ones
     const keptPath = join(store.workspace, ...before.uploads.find((entry) => entry.id === kept.body.id).path.split('/'));
     const droppedPath = join(store.workspace, ...before.uploads.find((entry) => entry.id === dropped.body.id).path.split('/'));
     assert.equal((await readFile(keptPath)).equals(PNG_BYTES), true, 'the referenced original is stored');
-    assert.equal((await readFile(droppedPath)).equals(PNG_BYTES), true, 'the unreferenced original is stored');
+    assert.equal((await readFile(droppedPath)).equals(photo), true, 'the unreferenced original is stored');
+    const droppedPreview = before.uploads.find((entry) => entry.id === dropped.body.id).preview;
+    assert.equal(droppedPreview.type, 'image/jpeg', 'the upload got a JPEG preview');
+    const droppedPreviewPath = join(store.workspace, ...droppedPreview.path.split('/'));
+    await stat(droppedPreviewPath);
 
     // The clock, not a sleep, decides expiry: one scan pass later the lapsed record and file are gone.
     app.clock.now += 25 * 60 * 60_000;
@@ -2395,6 +2425,14 @@ test('uploads nobody referenced are discarded after 24 hours and referenced ones
         return true;
       }
     }, 'the unreferenced file is removed');
+    await untilAsync(async () => {
+      try {
+        await stat(droppedPreviewPath);
+        return false;
+      } catch {
+        return true;
+      }
+    }, 'its preview is removed too');
     assert.equal((await readFile(keptPath)).equals(PNG_BYTES), true, 'the referenced file stays downloadable');
     const download = await fetch(`${base}/v1/files/${kept.body.id}`, { headers: { cookie } });
     assert.equal(download.status, 200, 'a referenced file survives the TTL');

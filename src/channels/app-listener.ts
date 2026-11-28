@@ -124,6 +124,8 @@ export type AppDownloadTarget = {
   readonly name: string;
   /** Only an `artifact` may be served inline as a sandboxed preview (`?view=artifact`). */
   readonly kind: AttachmentInfo["kind"];
+  /** An image's smaller display copy (`?view=preview`), resolved inside the same media root. */
+  readonly preview?: { readonly absolutePath: string; readonly bytes: number; readonly mimeType: string };
 };
 
 /** One upload body as the listener hands it over: already hard-capped, lazily consumed. */
@@ -296,9 +298,11 @@ export async function startAppListener(options: {
       return;
     }
     if (path.startsWith("/v1/files/")) {
-      // `?view=artifact` asks for the sandboxed inline preview; every other query is ignored.
+      // `?view=artifact` asks for the sandboxed inline preview and `?view=preview` for an image's
+      // smaller display copy; every other query is ignored.
       const view = new URLSearchParams(query).get("view");
-      await fileEndpoint(request, response, path.slice("/v1/files/".length), view === "artifact");
+      await fileEndpoint(request, response, path.slice("/v1/files/".length),
+        view === "artifact" || view === "preview" ? view : undefined);
       return;
     }
     if (path === "/v1/stream") {
@@ -486,7 +490,7 @@ export async function startAppListener(options: {
 
   /** One file a durable message references; every other id is a plain 404. */
   async function fileEndpoint(
-    request: IncomingMessage, response: ServerResponse, rawId: string, artifactView: boolean,
+    request: IncomingMessage, response: ServerResponse, rawId: string, view: "artifact" | "preview" | undefined,
   ): Promise<void> {
     const token = deviceCookie(request.headers.cookie);
     const device = token === undefined ? undefined : await options.host.authenticate(token);
@@ -510,9 +514,14 @@ export async function startAppListener(options: {
       response.end(NOT_FOUND_BODY);
       return;
     }
+    // An image's display preview is a separate stored copy, inline like any image; a record without
+    // one serves its original as usual.
+    const shown = view === "preview" && file.preview !== undefined
+      ? { ...file, ...file.preview }
+      : file;
     // An artifact preview is inline under its own sandbox policy; every other download — including
     // an artifact without `view=artifact` — keeps the fixed download headers and disposition.
-    const preview = artifactView && file.kind === "artifact";
+    const preview = view === "artifact" && file.kind === "artifact";
     response.writeHead(200, preview
       ? {
           ...FILE_HEADERS,
@@ -523,16 +532,16 @@ export async function startAppListener(options: {
         }
       : {
           ...FILE_HEADERS,
-          "content-type": file.mimeType,
-          "content-length": file.bytes,
-          "content-disposition": fileDisposition(file.mimeType, file.name),
+          "content-type": shown.mimeType,
+          "content-length": shown.bytes,
+          "content-disposition": fileDisposition(shown.mimeType, file.name),
         });
     if (request.method === "HEAD") {
       response.end();
       return;
     }
     // The host's store resolved this path inside the media root and refused symlinks; read only.
-    const stream = createReadStream(file.absolutePath);
+    const stream = createReadStream(shown.absolutePath);
     stream.on("error", () => response.destroy());
     stream.pipe(response);
   }

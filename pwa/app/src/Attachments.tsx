@@ -2,11 +2,13 @@ import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type Rea
 import { LIMITS, type MessageEvent } from "./protocol";
 import type { Outgoing } from "./store";
 import { AUDIO_ICON, FILE_ICON, IMAGE_ICON, Icon, REMOVE_ICON } from "./ui";
-import { artifactUrl, attachmentKind, fileUrl, formatBytes, linksStrand, shareFile } from "./uploads";
+import { artifactUrl, attachmentKind, fileUrl, formatBytes, linksStrand, previewUrl, shareFile } from "./uploads";
 
 /** What a bubble or chip row shows; `url` is absent while a file has no id yet. */
 export type AttachmentView = {
   id: string; name: string; type: string; size: number; kind: "image" | "audio" | "file" | "artifact"; url?: string;
+  /** An image's display preview size, when the gateway made one. */
+  preview?: { width: number; height: number };
 };
 
 const PLAY_ICON = "M8 5.5v13l11-6.5-11-6.5Z";
@@ -184,26 +186,48 @@ export function ArtifactViewer({ file, onClose }: { file: AttachmentView; onClos
   );
 }
 
-/** Full-screen image: fitted to the screen; a tap toggles its actual size, which scrolls. */
+/**
+ * Full-screen image: fitted to the screen; a tap toggles its actual size, which scrolls.
+ * It opens on the preview the chat already loaded and swaps in the original once that
+ * has arrived, so opening is instant and it sharpens a moment later.
+ */
 function ImageViewer({ file, url, onClose }: { file: AttachmentView; url: string; onClose: () => void }) {
   const [actual, setActual] = useState(false);
+  const [full, setFull] = useState(!file.preview);
+  useEffect(() => {
+    if (full) return;
+    const original = new Image();
+    original.onload = () => setFull(true);
+    original.src = url;
+    return () => { original.onload = null; };
+  }, [full, url]);
   return (
     <Viewer file={file} label={`${file.name} image`} onClose={onClose}>
       <div className="image-view" data-actual={actual ? "" : undefined}>
-        <img src={url} alt={file.name} decoding="async" onClick={() => setActual((v) => !v)} />
+        <img src={full ? url : previewUrl(file.id)} alt={file.name} decoding="async"
+          onClick={() => setActual((v) => !v)} />
       </div>
     </Viewer>
   );
 }
 
-/** Inline image at the column's width (never upscaled); the tap opens the viewer. */
+/**
+ * Inline image at the column's width (never upscaled); the tap opens the viewer. With a
+ * preview it loads the small copy, and its known size holds the space before it arrives.
+ */
 function ImageAttachment({ file, url }: { file: AttachmentView; url: string }) {
   const [broken, setBroken] = useState(false);
   const [open, setOpen] = useState(false);
   if (broken) return <FileChip file={file} />;
+  const box = file.preview;
   return <>
-    <button className="attachment-image" onClick={() => setOpen(true)} aria-label={`View ${file.name}`}>
-      <img src={url} alt={file.name} loading="lazy" decoding="async" onError={() => setBroken(true)} />
+    <button className="attachment-image" onClick={() => setOpen(true)} aria-label={`View ${file.name}`}
+      data-sized={box ? "" : undefined}>
+      <img src={box ? previewUrl(file.id) : url} alt={file.name} loading="lazy" decoding="async"
+        width={box?.width} height={box?.height}
+        // Never taller than most of the screen: a tall image narrows instead of stretching.
+        style={box ? { maxWidth: `min(100%, calc(70dvh * ${box.width / box.height}))` } : undefined}
+        onError={() => setBroken(true)} />
     </button>
     {open && <ImageViewer file={file} url={url} onClose={() => setOpen(false)} />}
   </>;

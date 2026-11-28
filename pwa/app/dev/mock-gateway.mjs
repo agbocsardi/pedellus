@@ -484,7 +484,8 @@ function sendImage() {
     chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
   const id = `f_${randomBytes(16).toString("base64url")}`;
   files.set(id, { token: null, name: "gradient.png", type: "image/png", size: bytes.length, bytes, at: Date.now(), used: true });
-  return { id, name: "gradient.png", type: "image/png", size: bytes.length, kind: "image" };
+  // The mock serves the original for `?view=preview`, which v2.md allows for a small enough image.
+  return { id, name: "gradient.png", type: "image/png", size: bytes.length, kind: "image", preview: { width: w, height: h } };
 }
 
 function answerFor(key) {
@@ -900,7 +901,10 @@ function onStream(ws, token) {
           info = attachments.map((id) => {
             const file = files.get(id);
             file.used = true;
-            return { id, name: file.name, type: file.type, size: file.size, kind: kindOf(file.type) };
+            // A PNG declares its size in IHDR; the mock serves the original as its preview.
+            const png = file.type === "image/png" && file.bytes?.length >= 24;
+            const preview = png ? { preview: { width: file.bytes.readUInt32BE(16), height: file.bytes.readUInt32BE(20) } } : {};
+            return { id, name: file.name, type: file.type, size: file.size, kind: kindOf(file.type), ...preview };
           });
         }
         admitted.set(key, { text, attachments: info ?? [] });

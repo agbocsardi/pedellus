@@ -147,6 +147,14 @@ export function parseHelloCursor(value: unknown): number | null | undefined {
  * workspace-relative locator; the bytes are never read here, so the record carries no content.
  * Uploads are device-private and unusable until an admitted `send` references them.
  */
+/** A stored image's display preview; `path` and `type` are absent when the original is its own. */
+export type AppImagePreview = {
+  readonly width: number;
+  readonly height: number;
+  readonly path?: string;
+  readonly type?: string;
+};
+
 export type AppUploadRecord = {
   readonly id: string;
   /** Only this device sees the upload until an admitted message references it. */
@@ -161,6 +169,8 @@ export type AppUploadRecord = {
   readonly referencedAtMs?: number;
   /** The durable user `message` that referenced it (`send:<key>`). */
   readonly messageId?: string;
+  /** Images only, when one could be made: the smaller copy the app shows inline. */
+  readonly preview?: AppImagePreview;
 };
 
 /**

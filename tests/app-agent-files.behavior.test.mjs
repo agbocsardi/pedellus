@@ -39,6 +39,7 @@ import {
   postPair,
   startApp,
   untilAsync,
+  photoPng,
 } from './fixtures/app-harness.mjs';
 import { fauxModels as dFauxModels } from './fixtures/discord-harness.mjs';
 
@@ -183,25 +184,47 @@ test('an agent send appends one durable assistant message with a downloadable at
   });
 });
 
-test('an agent-sent image is kind image and downloads inline', { timeout: 30_000 }, async () => {
+test('an agent-sent image is kind image, downloads inline and has a smaller preview', { timeout: 30_000 }, async () => {
+  const png = photoPng(1600, 900);
   await withApp('agent-send-image', {
-    files: { 'plots/chart.png': 'PNG-BYTES' },
+    files: { 'plots/chart.png': png, 'plots/broken.png': 'PNG-BYTES' },
     script: [
       () => fauxAssistantMessage([
         fauxToolCall('app', { action: 'send', path: 'plots/chart.png' }, { id: 'image-call' }),
+        fauxToolCall('app', { action: 'send', path: 'plots/broken.png' }, { id: 'broken-call' }),
       ], { stopReason: 'toolUse' }),
       () => fauxAssistantMessage('IMAGE-DONE'),
     ],
   }, async ({ store, base, cookie, send }) => {
     await send('send-image', 'send the chart');
-    const [message] = agentFileMessages(await appState(store.gateway));
-    const [info] = message.attachments;
+    const messages = agentFileMessages(await appState(store.gateway));
+    const [info] = messages.find((m) => m.attachments[0].name === 'chart.png').attachments;
     assert.deepEqual([info.type, info.kind], ['image/png', 'image']);
+    assert.deepEqual(info.preview, { width: 1280, height: 720 }, 'the preview fits 1280 px, upright aspect');
     const record = (await appFilesState(store.gateway)).uploads.find((entry) => entry.id === info.id);
     assert.equal(record.kind, 'image');
+    assert.equal(record.preview.type, 'image/jpeg', 'an opaque photo-like image previews as JPEG');
+    assert.ok(!record.preview.path.startsWith('/'), 'the preview locator is workspace-relative');
+
     const download = await fetch(`${base}/v1/files/${info.id}`, { headers: { cookie } });
     assert.equal(download.headers.get('content-disposition'), 'inline');
-    assert.equal(await download.text(), 'PNG-BYTES');
+    assert.deepEqual(Buffer.from(await download.arrayBuffer()), png, 'the original is unchanged');
+
+    const preview = await fetch(`${base}/v1/files/${info.id}?view=preview`, { headers: { cookie } });
+    assert.equal(preview.status, 200);
+    assert.equal(preview.headers.get('content-type'), 'image/jpeg');
+    assert.equal(preview.headers.get('content-disposition'), 'inline');
+    assert.equal(preview.headers.get('content-security-policy'), 'sandbox');
+    assert.equal(preview.headers.get('cache-control'), 'private, max-age=31536000, immutable');
+    const bytes = Buffer.from(await preview.arrayBuffer());
+    assert.ok(bytes.length < png.length / 2, `the preview is much smaller (${bytes.length} of ${png.length})`);
+    assert.deepEqual([...bytes.subarray(0, 2)], [0xff, 0xd8], 'the preview is a JPEG');
+
+    // An image that cannot be decoded still arrives, with no preview; the view serves the original.
+    const [broken] = messages.find((m) => m.attachments[0].name === 'broken.png').attachments;
+    assert.deepEqual([broken.kind, broken.preview], ['image', undefined]);
+    const fallback = await fetch(`${base}/v1/files/${broken.id}?view=preview`, { headers: { cookie } });
+    assert.equal(await fallback.text(), 'PNG-BYTES');
   });
 });
 
