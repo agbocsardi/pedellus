@@ -22,6 +22,8 @@ export type Identity = {
   device?: string; agent?: string; commands?: CommandInfo[]; presets?: PresetInfo[]; uploads?: boolean;
   /** `hello.voice`: the gateway accepts voice calls on `GET /v1/voice`. */
   voice?: boolean;
+  /** `hello.voicePreset`: the preset a call's own thread is switched to before the call starts. */
+  voicePreset?: string;
 };
 /**
  * Web Push opt-in. `endpoint` is set only once the gateway accepted it; `key`

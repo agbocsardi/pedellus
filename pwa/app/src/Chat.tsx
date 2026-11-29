@@ -3,7 +3,7 @@ import { ArtifactViewer, type AttachmentView } from "./Attachments";
 import { Avatar } from "./Avatar";
 import { CallScreen } from "./CallScreen";
 import {
-  CONFIRM, FALLBACK_COMMANDS, FINE_POINTER, canRun, isRunning, isThinking, presence, presetName, ready,
+  CONFIRM, FALLBACK_COMMANDS, FINE_POINTER, canRun, isRunning, presence, presetName, ready,
   useStableCallback, type CommandState,
 } from "./chat-shared";
 import { Composer, type ComposerHandle } from "./Composer";
@@ -23,6 +23,8 @@ const WIDE = "(min-width: 900px)";
 /** The header's call button: a handset, the same shape as the hang-up icon on the call screen. */
 const CALL_ICON =
   "M6.5 4h3L11 8l-2 1.3a12.5 12.5 0 0 0 5.7 5.7L16 13l4 1.5v3a1.6 1.6 0 0 1-1.8 1.6A16.6 16.6 0 0 1 4.4 5.8 1.6 1.6 0 0 1 6 4Z";
+/** A call's own thread (VOICE.md, The call thread); well within `LIMITS.threadTitleChars`. */
+const CALL_TITLE = "📞 Call";
 /** A picked preset that the gateway accepts but never confirms stops pulsing after this. */
 const MODEL_PENDING_MS = 15_000;
 /** A DOM `MessageEvent`; the protocol's `MessageEvent` would shadow the global name. */
@@ -100,10 +102,11 @@ export function Chat({ store, conn }: { store: Store; conn: Connection }) {
     if (store.pendingModel(thread)) store.setPendingModel(thread, undefined);
   }, [store, thread]);
 
-  // A call belongs to the thread it was started on: leaving that thread, or losing write
-  // access to it, hangs up rather than talking into a thread the owner cannot see.
+  // A call belongs to its own thread: leaving that thread, or losing write access to it, hangs
+  // up rather than talking into a thread the owner cannot see. While that thread is still being
+  // opened the call talks to nobody yet.
   useEffect(() => {
-    if (call && (call.thread !== thread || !writable)) call.hangUp();
+    if (call && call.thread !== null && (call.thread !== thread || !writable)) call.hangUp();
   }, [call, thread, writable]);
   // The call screen going away (a reload, a pairing screen, the chat unmounting) takes the
   // call with it, microphone first.
@@ -127,12 +130,34 @@ export function Chat({ store, conn }: { store: Store; conn: Connection }) {
     setSheet(null);
   }
 
-  /** Start a call inside this tap: iOS ties the microphone prompt and playback to the gesture. */
-  function startCall() {
+  /**
+   * Start a call on a thread of its own (VOICE.md, The call thread). The microphone comes up
+   * inside this tap (iOS ties its prompt and playback to the gesture); then a side thread forked at
+   * this thread's newest answer (a plain one when there is none) is created and, with
+   * `hello.voicePreset`, switched to that preset. Only then does the call reach the gateway, on
+   * the new thread, which opens behind the call screen. Any failure ends the call before that.
+   */
+  async function startCall() {
     if (call || !store.voice || !store.canWrite(thread)) return;
-    const next = new VoiceCall(thread);
+    const from = thread;
+    const next = new VoiceCall();
     setCall(next);
-    void next.start();
+    const open = [...store.threads.values()].filter((t) => t.id !== MAIN_THREAD && !t.archived).length;
+    if (open >= LIMITS.maxOpenThreads) {
+      next.fail("threadLimit");
+      return;
+    }
+    await next.start();
+    if (next.ended) return;
+    const target = await conn.openCallThread(CALL_TITLE, store.callForkPoint(from), store.voicePreset);
+    // A hang-up meanwhile leaves the new thread as an ordinary, empty side thread.
+    if (next.ended) return;
+    if (target === undefined) {
+      next.fail("callThread");
+      return;
+    }
+    next.attach(target);
+    store.selectThread(target);
   }
 
   /** `args` is the text after `/name `; undefined when picked from a list. */
@@ -339,7 +364,7 @@ export function Chat({ store, conn }: { store: Store; conn: Connection }) {
         </button>}
         {/* Only where the gateway offers voice and this thread can be written to. */}
         {store.voice && writable && <button className="icon-btn" aria-label="Start a voice call"
-          onClick={startCall}>
+          onClick={() => void startCall()}>
           <Icon d={CALL_ICON} />
         </button>}
         <button
@@ -374,8 +399,8 @@ export function Chat({ store, conn }: { store: Store; conn: Connection }) {
 
       {artifact && <ArtifactViewer file={artifact} onClose={() => setArtifact(null)} />}
 
-      {call && <CallScreen call={call} agentName={store.agentName} avatar={presence(store, call.thread).avatar}
-        agentBusy={isThinking(store.status(call.thread).state)} onClose={() => setCall(null)} />}
+      {call && <CallScreen call={call} agentName={store.agentName} avatar={presence(store, call.thread ?? thread).avatar}
+        onClose={() => setCall(null)} />}
     </div>
   );
 }

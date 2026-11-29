@@ -8,6 +8,7 @@ import {
   parsePresets,
   parseThreadInfo,
   validAgentName,
+  validPresetToken,
   type CommandInfo,
   type ControlCommand,
   type Event as ServerEvent,
@@ -18,6 +19,7 @@ import {
   type ResponseMap,
   type ThreadId,
   type ThreadInfo,
+  type ThreadOrigin,
 } from "./protocol";
 import type { Outgoing, Store, ThreadCreate } from "./store";
 import { releaseUpload, uploadLocal } from "./uploads";
@@ -34,6 +36,8 @@ export type ConnectionEvents = {
   onThreadCreated?: (thread: ThreadId, from: ThreadId) => void;
 };
 
+/** How long each step of opening a call thread may wait for the gateway's confirming event. */
+const CALL_SETUP_MS = 10_000;
 const BASE_DELAY_MS = 1_000;
 const MAX_DELAY_MS = 30_000;
 /**
@@ -160,6 +164,28 @@ export class Connection {
       if (this.disposed) return;
       if (!res?.ok && this.store.pendingModel(thread) === preset) this.store.setPendingModel(thread, undefined);
     })) this.store.setPendingModel(thread, preset);
+  }
+
+  /**
+   * A call's own side thread (VOICE.md, The call thread), through the ordinary `thread.create`
+   * (forked at `from` when given) and, with `preset`, the ordinary `model` control. Resolves the
+   * new thread once this device can write to it and it is confirmed on `preset`; `undefined` on a
+   * refusal, a lost reply or no confirmation within `CALL_SETUP_MS`. Nothing is retried: a thread
+   * created before a later step failed stays an ordinary, empty side thread.
+   */
+  async openCallThread(title: string, from: ThreadOrigin | undefined, preset: string | undefined) {
+    const created = await this.mutate({
+      type: "req", id: this.id(), op: "thread.create", key: crypto.randomUUID().replaceAll("-", ""), title,
+      ...(from ? { from } : {}),
+    });
+    if (this.disposed || !created?.ok || typeof created.thread !== "string") return undefined;
+    const thread = created.thread;
+    if (!await this.store.until(() => this.store.canWrite(thread), CALL_SETUP_MS) || this.disposed) return undefined;
+    if (preset === undefined) return thread;
+    const switched = await this.mutate({ type: "req", id: this.id(), op: "control", thread, command: "model", args: preset });
+    if (this.disposed || !switched?.ok) return undefined;
+    // A refused preset is answered by a notice and sends no `model` event, so it times out here.
+    return await this.store.until(() => this.store.model(thread) === preset, CALL_SETUP_MS) ? thread : undefined;
   }
 
   rename(thread: ThreadId, title: string) {
@@ -635,7 +661,8 @@ export class Connection {
       const name = typeof res.agent === "string" ? res.agent.trim() : "";
       this.store.setIdentity(device, validAgentName(name) ? name : undefined, commandList(res.commands),
         parsePresets(res.presets), typeof res.uploads === "boolean" ? res.uploads : false,
-        res.voice === true);
+        res.voice === true,
+        res.voice === true && validPresetToken(res.voicePreset, LIMITS.presetNameChars) ? res.voicePreset : undefined);
       this.store.setMode("chat");
     });
   }

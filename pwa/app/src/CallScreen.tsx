@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { Avatar, type AvatarState } from "./Avatar";
 import { Icon } from "./ui";
 import type { VoiceCall, VoiceFailure, VoiceSnapshot } from "./voice";
@@ -26,6 +26,8 @@ const FAILURE_TEXT: Record<VoiceFailure, string> = {
   playback: "Call audio fell too far behind",
   network: "The call lost its connection",
   unsupported: "This browser can’t make voice calls",
+  callThread: "Couldn’t open a thread for the call",
+  threadLimit: "Archive a side thread to start a call",
 };
 
 const phaseText = (state: VoiceSnapshot, agentName: string) => {
@@ -42,12 +44,10 @@ const phaseText = (state: VoiceSnapshot, agentName: string) => {
  * heard, and two buttons. Like the artifact viewer it is a modal dialog, so the chat behind stays
  * exactly where it was and every edge respects the safe-area insets.
  */
-export function CallScreen({ call, agentName, avatar, agentBusy, onClose }: {
+export function CallScreen({ call, agentName, avatar, onClose }: {
   call: VoiceCall;
   agentName: string;
   avatar: AvatarState;
-  /** The thread's agent is thinking or using tools; the call fills that silence with a tone. */
-  agentBusy: boolean;
   onClose: () => void;
 }) {
   const state = useSyncExternalStore(call.subscribe, call.getSnapshot);
@@ -62,8 +62,6 @@ export function CallScreen({ call, agentName, avatar, agentBusy, onClose }: {
       if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });
     };
   }, []);
-  // The store owns the thread's status; the call only turns it into sound.
-  useEffect(() => { call.setBusy(agentBusy); }, [call, agentBusy]);
   // A caption longer than its region scrolls; keep its latest words in view.
   useLayoutEffect(() => {
     const el = said.current;

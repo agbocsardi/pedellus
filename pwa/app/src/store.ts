@@ -157,6 +157,8 @@ export class Store {
   get uploads() { return this.identity?.uploads === true; }
   /** `hello.voice`: whether this gateway accepts voice calls (protocol v2, Voice calls). */
   get voice() { return this.identity?.voice === true; }
+  /** `hello.voicePreset`: the preset a call thread runs on; undefined keeps the thread's model. */
+  get voicePreset() { return this.voice ? this.identity?.voicePreset : undefined; }
 
   /**
    * Open the cache and load it. Safe to call again after `dispose()` (React StrictMode mounts
@@ -644,6 +646,40 @@ export class Store {
     void this.db?.put("settings", thread, "openThread").catch(console.error);
   }
 
+  /**
+   * Where a call forks `thread` (VOICE.md, The call thread): its newest answer to a send (an
+   * assistant message with a `key`). An answer always has a committed transcript entry and comes
+   * after every input it answered; an agent-sent file or a notice has none, so neither can anchor
+   * a fork.
+   */
+  callForkPoint(thread: ThreadId): ThreadOrigin | undefined {
+    const events = this.events.get(thread) ?? [];
+    for (let i = events.length - 1; i >= 0; i--) {
+      const ev = events[i];
+      if (ev.event === "message" && ev.role === "assistant" && ev.key !== undefined) {
+        return { thread, messageId: ev.id };
+      }
+    }
+    return undefined;
+  }
+
+  /** Resolves `true` once `ready()` holds after a store change, `false` after `ms` without. */
+  until(ready: () => boolean, ms: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (ready()) {
+        resolve(true);
+        return;
+      }
+      const stop = (result: boolean) => {
+        clearTimeout(timer);
+        unsubscribe();
+        resolve(result);
+      };
+      const timer = setTimeout(() => stop(false), ms);
+      const unsubscribe = this.subscribe(() => { if (ready()) stop(true); });
+    });
+  }
+
   latestViewable(thread: ThreadId): number {
     const events = this.events.get(thread) ?? [];
     for (let i = events.length - 1; i >= 0; i--) {
@@ -795,17 +831,20 @@ export class Store {
   }
 
   setIdentity(device: string | undefined, agent: string | undefined, commands: CommandInfo[] | undefined,
-    presets: PresetInfo[] | undefined, uploads: boolean | undefined, voice?: boolean) {
+    presets: PresetInfo[] | undefined, uploads: boolean | undefined, voice?: boolean, voicePreset?: string) {
     device ??= this.identity?.device;
     commands ??= this.identity?.commands;
     presets ??= this.identity?.presets;
     uploads ??= this.identity?.uploads;
+    // Reported together with `voice`, so a hello that dropped it clears it too.
+    if (voice === undefined) voicePreset = this.identity?.voicePreset;
     voice ??= this.identity?.voice;
     if (this.identity?.device === device && this.identity?.agent === agent
       && JSON.stringify(this.identity?.commands) === JSON.stringify(commands)
       && JSON.stringify(this.identity?.presets) === JSON.stringify(presets)
-      && this.identity?.uploads === uploads && this.identity?.voice === voice) return;
-    this.identity = { device, agent, commands, presets, uploads, voice };
+      && this.identity?.uploads === uploads && this.identity?.voice === voice
+      && this.identity?.voicePreset === voicePreset) return;
+    this.identity = { device, agent, commands, presets, uploads, voice, voicePreset };
     this.searchCache = undefined;
     this.changed();
     void this.db?.put("settings", this.identity, "identity").catch(console.error);

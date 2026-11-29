@@ -25,7 +25,9 @@ export type VoiceFailure =
   | "audio" // the audio context would not start
   | "playback" // agent audio piled up faster than it could play (or the audio context stalled)
   | "network" // the socket failed or closed without saying why
-  | "unsupported"; // no WebSocket, no AudioWorklet, or no secure context to run one
+  | "unsupported" // no WebSocket, no AudioWorklet, or no secure context to run one
+  | "callThread" // the call's own thread could not be created or switched to its preset
+  | "threadLimit"; // every side thread slot is taken, so the call has no thread of its own
 
 export type VoicePhase = "connecting" | "listening" | "speaking" | "ended";
 
@@ -59,10 +61,6 @@ const CAPTURE_CHUNK = 1_600;
  * hiccup from hanging up; the caption shows the owner what was actually heard.
  */
 const MAX_UPLINK_BYTES = VOICE.inputSampleRate * 2;
-/** Filler blip: one every two seconds, at -30 dB, so slow work is audible but never loud. */
-const FILL_EVERY_MS = 2_000;
-const FILL_GAIN = 0.0316;
-const FILL_HZ = 600;
 
 /**
  * The capture worklet, as an inline module through a Blob URL. It downmixes to mono and
@@ -158,8 +156,8 @@ const stopTracks = (stream: MediaStream) => {
 };
 
 export class VoiceCall {
-  /** The thread the call was started on; a call never moves threads. */
-  readonly thread: ThreadId;
+  /** The call's own thread, set once by `attach`; `null` while it is being opened. */
+  private callThread: ThreadId | null = null;
 
   private ws: WebSocket | null = null;
   private ctx: AudioContext | null = null;
@@ -190,13 +188,11 @@ export class VoiceCall {
   private closed = false;
   /** The `error` frame's reason, kept until the close that follows it. */
   private failure: VoiceFailure | null = null;
-  /** The thread's agent is thinking or working, so the filler tone plays while nothing speaks. */
-  private busy = false;
-  private fillTimer: ReturnType<typeof setInterval> | undefined;
+  /** The thread the call talks on; a call never moves threads once attached. */
+  get thread(): ThreadId | null { return this.callThread; }
 
-  constructor(thread: ThreadId) {
-    this.thread = thread;
-  }
+  /** Ended, for whatever reason. */
+  get ended(): boolean { return this.closed; }
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -206,22 +202,21 @@ export class VoiceCall {
   getSnapshot = (): VoiceSnapshot => this.snapshot;
 
   /**
-   * Start the call. Call it straight from the tap that asked for it: iOS needs that gesture for
-   * the microphone prompt (the voice-note recorder works the same way) and to let the audio
-   * contexts run. Everything here is best-effort and every refusal ends the call honestly.
+   * Bring up the local side. Call it straight from the tap that asked for it: iOS needs that
+   * gesture for the microphone prompt (the voice-note recorder works the same way) and to let the
+   * audio contexts run. Resolves once the microphone and context run, or the call ended; nothing
+   * talks to the gateway until `attach`. Every refusal ends the call honestly.
    */
   async start(): Promise<void> {
     if (this.started) return;
     this.started = true;
-    if (typeof AudioWorkletNode === "undefined" || typeof navigator.mediaDevices?.getUserMedia !== "function") {
+    if (typeof AudioWorkletNode === "undefined" || typeof navigator.mediaDevices?.getUserMedia !== "function" ||
+        typeof WebSocket === "undefined") {
       this.finish("unsupported");
       return;
     }
-    // The socket and both sides of the audio context first, while the gesture is still on:
-    // the microphone prompt below may take as long as the owner does.
-    this.openSocket();
-    // A socket that could not even be created ended the call; nothing else may be opened.
-    if (this.closed) return;
+    // Both sides of the audio context first, while the gesture is still on: the microphone
+    // prompt below may take as long as the owner does.
     this.holdScreen();
     document.addEventListener("visibilitychange", this.onHide);
     let ctx: AudioContext;
@@ -266,7 +261,18 @@ export class VoiceCall {
     if (this.closed) return;
     this.local = true;
     this.settle();
-    this.syncFiller();
+  }
+
+  /** Start talking on `thread`, the call's own thread, once it exists. Only the first call counts. */
+  attach(thread: ThreadId) {
+    if (this.closed || this.callThread !== null) return;
+    this.callThread = thread;
+    this.openSocket();
+  }
+
+  /** The call could not get a thread of its own: end it before anything reached the gateway. */
+  fail(failure: "callThread" | "threadLimit") {
+    if (!this.closed) this.finish(failure);
   }
 
   /** The mute button: the microphone stays open (and permission granted), nothing is sent. */
@@ -282,17 +288,6 @@ export class VoiceCall {
     if (this.closed) return;
     this.send({ type: "end" });
     this.finish(null);
-  }
-
-  /**
-   * The agent is `thinking` or working and nothing is playing: a very soft blip every two
-   * seconds, so a slow tool step sounds like work rather than a dropped line (VOICE.md,
-   * Fillers). No model call is involved, and the tone stops the instant agent audio arrives.
-   */
-  setBusy(busy: boolean) {
-    if (this.busy === busy) return;
-    this.busy = busy;
-    this.syncFiller();
   }
 
   /** Drop the call without a further frame; the socket's close is the hang-up. */
@@ -328,8 +323,6 @@ export class VoiceCall {
     this.nextTime = at + buffer.duration;
     this.sources.add(source);
     this.played = true;
-    // Agent audio displaces the filler at once; it comes back only after this drains.
-    this.syncFiller();
     if (this.snapshot.phase !== "speaking") this.publish({ phase: "speaking" });
     source.onended = () => {
       this.sources.delete(source);
@@ -346,7 +339,6 @@ export class VoiceCall {
     // The queue is empty either way, so this is the same drain the gateway is waiting for:
     // the next utterance must not be read as a barge-in on audio that is gone.
     this.reportIdle();
-    this.syncFiller();
   }
 
   private clearSources() {
@@ -369,7 +361,6 @@ export class VoiceCall {
     if (this.closed) return;
     if (this.snapshot.phase === "speaking") this.publish({ phase: this.restPhase() });
     this.reportIdle();
-    this.syncFiller();
   }
 
   private reportIdle() {
@@ -436,7 +427,7 @@ export class VoiceCall {
     }
     ws.binaryType = "arraybuffer";
     this.ws = ws;
-    ws.onopen = () => this.send({ type: "start", thread: this.thread });
+    ws.onopen = () => { if (this.callThread !== null) this.send({ type: "start", thread: this.callThread }); };
     ws.onmessage = (event: MessageEvent<unknown>) => {
       if (typeof event.data === "string") this.onFrame(event.data);
       else if (event.data instanceof ArrayBuffer) {
@@ -469,7 +460,6 @@ export class VoiceCall {
       case "ready":
         this.ready = true;
         this.settle();
-        this.syncFiller();
         return;
       case "heard":
         if (typeof frame.text === "string") this.publish({ caption: frame.text, captionFinal: frame.final === true });
@@ -495,45 +485,6 @@ export class VoiceCall {
     if (this.closed) return;
     this.ws = null;
     this.finish(this.failure ?? closeFailure(code));
-  }
-
-  // -- filler ------------------------------------------------------------
-
-  private syncFiller() {
-    const want = this.busy && this.ready && this.local && !this.closed && this.sources.size === 0;
-    if (!want) {
-      if (this.fillTimer !== undefined) {
-        clearInterval(this.fillTimer);
-        this.fillTimer = undefined;
-      }
-      return;
-    }
-    if (this.fillTimer !== undefined) return;
-    this.blip();
-    this.fillTimer = setInterval(() => this.blip(), FILL_EVERY_MS);
-  }
-
-  private blip() {
-    const ctx = this.ctx;
-    const output = this.output;
-    if (!ctx || !output || this.closed) return;
-    const at = ctx.currentTime + 0.02;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "sine";
-    osc.frequency.value = FILL_HZ;
-    // Short attack and tail: a soft tick rather than a beep, and never a click.
-    gain.gain.setValueAtTime(0.0001, at);
-    gain.gain.exponentialRampToValueAtTime(FILL_GAIN, at + 0.03);
-    gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.2);
-    osc.connect(gain);
-    gain.connect(output);
-    osc.onended = () => {
-      osc.disconnect();
-      gain.disconnect();
-    };
-    osc.start(at);
-    osc.stop(at + 0.22);
   }
 
   // -- state and cleanup -------------------------------------------------
@@ -566,10 +517,6 @@ export class VoiceCall {
   }
 
   private cleanup() {
-    if (this.fillTimer !== undefined) {
-      clearInterval(this.fillTimer);
-      this.fillTimer = undefined;
-    }
     this.clearSources();
     this.muteEpoch++;
     this.capture?.node.port.postMessage({ mute: true, epoch: this.muteEpoch });
