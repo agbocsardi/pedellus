@@ -23,6 +23,7 @@ Design: `docs/VOICE.md`. Branch: `voice-mode`. Delete this file before merging.
 - [x] Fix six actionable findings from the independent review of voice mode and handback
 - [x] Verify the review fixes offline (targeted behavior suites, typecheck, both builds, PWA runtime checks)
 - [ ] Fresh independent review after these fixes (Pi openai-codex/gpt-6.2-sol high)
+- [x] Fix the recheck's three findings (preset confirmation by request id, ask_user answer recap, bounded mic setup)
 - [ ] Remaining untested paths: server start deadline, real stalled TTS TCP writes, refused-admission caption, queued-epoch barge-in, browser mic lifecycle
 
 ## Log
@@ -60,3 +61,16 @@ transcription, pruned/missing echoes, preset aliases, reset fencing and stalled 
 targeted tests, gateway typecheck/build, PWA build, and five ad hoc PWA fork/setup runtime checks
 passed. Fresh independent review and live Mistral/browser verification remain pending. No
 deployed gateway changes.
+
+Recheck review found three more findings; fixed directly (both Sol subagent providers hit their
+usage quotas and the T3 MCP credential had expired, so no delegate was available): the applied
+`model` control's push now carries its client request id (protocol v2 `model` event `request?`)
+and the app confirms a call preset only by that, so snapshots and other devices' events cannot
+confirm a call; a tapped `ask_user` answer is recap evidence through its stored trusted label
+(no `send:` echo exists), so one tap no longer makes the whole transcript unavailable; and the
+app's local audio setup after microphone permission (worklet load + context resume) is bounded
+to 10 s, ending with `"audio"` instead of holding the mic open — a capture error now reads
+`"audio"` too, while `"unsupported"` stays for the pre-prompt capability checks. Added a
+regression test for the tapped-answer recap and request-id assertions for the applied preset
+push. Live Mistral, real-browser mic, and the PWA-side changes remain verified only by build
+and reasoning. No deployed gateway changes.

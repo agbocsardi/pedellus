@@ -240,7 +240,12 @@ export type ActivityEvent = {
 
 export type LoginEvent = { type: "event"; event: "login"; thread: ThreadId; server: string; url: string; expiresAt: string };
 
-export type ModelEvent = { type: "event"; event: "model"; thread: ThreadId; preset: string | null };
+/**
+ * The current preset of one thread. `request` names the applied `model` control that pushed this
+ * event (the control's client request id), so a client can confirm its own switch; the replay and
+ * snapshot pushes after `hello` or `thread.create` never carry it.
+ */
+export type ModelEvent = { type: "event"; event: "model"; thread: ThreadId; preset: string | null; request?: string };
 
 export type DurableEvent = MessageEvent | SettledEvent | DividerEvent | ThreadEvent | QuestionEvent | ReactionEvent;
 export type Event = DurableEvent | PreviewEvent | StatusEvent | ModelEvent | ActivityEvent | LoginEvent;

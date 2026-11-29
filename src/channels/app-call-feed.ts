@@ -38,7 +38,10 @@ export function createCallFeed({
     for (const item of doc.pending) {
       if (item.notice === true || (item.thread ?? APP_MAIN_THREAD) !== thread) continue;
       const requestId = requestIdFor(item.key);
-      next.set(requestId, pending.get(requestId));
+      // An admitted `ask_user` answer has no `send:` echo of its own: its pending text is the
+      // stored record's trusted label, so that is its original body. A queued send's text can carry
+      // passive notes ahead of the owner's words, so sends keep waiting for their own echo instead.
+      next.set(requestId, item.key.startsWith("answer:") ? item.text : pending.get(requestId));
       // A new ordinary send before the snapshot invalidates handback, even if its echo is acked.
       // Only the admitted voice operations already racing hang-up may cross the fence.
       if (sealed !== undefined && !pending.has(requestId) && !sealed.has(item.key)) unavailable = true;

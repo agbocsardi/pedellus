@@ -186,14 +186,16 @@ export class Connection {
     });
     if (thread === undefined || preset === undefined) return thread;
     return this.callSetupStep(ws, signal, async (step) => {
+      const id = this.id();
       const before = this.store.modelEvent(thread);
-      const switched = await this.mutate({ type: "req", id: this.id(), op: "control", thread, command: "model", args: preset }, step);
+      const switched = await this.mutate({ type: "req", id, op: "control", thread, command: "model", args: preset }, step);
       if (!switched?.ok) return undefined;
-      // An accepted command is not an applied effect. Require a new confirmation of the effective
-      // selection (it may arrive before the reply), not an old value for a newly created fork.
+      // An accepted command is not an applied effect. Only this control's own confirmation counts:
+      // its push carries our request id, so a snapshot or another device's `model` event — even one
+      // naming the same preset — can never confirm this call.
       return await this.store.until(() => {
         const current = this.store.modelEvent(thread);
-        return current !== before && current?.preset === preset;
+        return current !== before && current?.preset === preset && current?.request === id;
       }, step) ? thread : undefined;
     });
   }

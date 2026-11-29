@@ -415,6 +415,58 @@ test('quiet cron/native outputs and attachment enrichment never cross into voice
   }
 });
 
+test('a tapped ask_user answer is recap evidence and never suppresses the call summary', { timeout: 30_000 }, async () => {
+  const fake = await fakeMistral({ utterances: [['Should we deploy tonight?']] });
+  try {
+    await withVoiceChannel('answer-recap', {
+      configured: true, baseUrl: fake.url, voice: { summaryPreset: 'recap' }, store: handbackStore,
+    }, async ({ store, base, cookie }) => {
+      const device = deviceClient(base, cookie);
+      await device.open();
+      let call;
+      try {
+        const thread = await createCallFork(device);
+        // The call asks, the owner taps an option, and the tapped label becomes an owner turn.
+        store.script([
+          () => fauxAssistantMessage(fauxToolCall('ask_user', {
+            questions: [{ question: 'Deploy now?', options: [{ label: 'Yes, deploy.' }, { label: 'No' }] }],
+          }, { id: 'ask-1' }), { stopReason: 'toolUse' }),
+          () => fauxAssistantMessage('Deploying the release now.'),
+          () => fauxAssistantMessage('The owner approved the deploy of the release.'),
+        ]);
+        call = await voiceClient(base, cookie);
+        call.send({ type: 'start', thread });
+        await call.waitFor(({ type }) => type === 'ready', 'call ready');
+        call.sendAudio(Buffer.alloc(3_200));
+        await call.waitFor((frame) => frame.type === 'heard' && frame.final, 'admitted speech');
+        await device.wait(() => device.events('question').some((event) => event.thread === thread && event.state === 'open'),
+          'the open question on the call thread');
+        const open = device.events('question').find((event) => event.thread === thread && event.state === 'open');
+        await handbackRequest(device, 'tap', 'answer', { thread, question: open.id, option: 'a' });
+        await device.wait(() => device.events('question').some((event) => event.id === open.id && event.state === 'answered'),
+          'the answered question event');
+        await until(() => fake.spoken.includes('Deploying the release now.'), 'the follow-up answer is spoken');
+        call.send({ type: 'end' });
+        await call.waitClosed();
+        await device.wait(() => device.events('message').some(isHandback), 'handback notice');
+        // The tapped label is the answer turn's original body, so the transcript stays complete.
+        const summaries = store.captured.filter(isSummaryRequest);
+        assert.equal(summaries.length, 1);
+        const transcript = userTexts(summaries)[0];
+        assert.match(transcript, /User: Should we deploy tonight\?/u);
+        assert.match(transcript, new RegExp(`User: Answered question ${open.id}: Yes, deploy\.`), 'the tapped label is recap evidence');
+        assert.match(transcript, /Assistant: Deploying the release now\./u);
+        assert.equal(device.events('message').some((event) => isHandback(event) && /summary unavailable/u.test(event.text)), false);
+      } finally {
+        call?.terminate();
+        await device.close();
+      }
+    });
+  } finally {
+    await fake.close();
+  }
+});
+
 test('handback is unavailable when a placed owner input has no proven original body', { timeout: 20_000 }, async () => {
   const fake = await fakeMistral({ utterances: [['Later spoken input.']] });
   const entering = Promise.withResolvers();
@@ -939,6 +991,9 @@ test('hello reports the call preset and its model control confirms an effective 
       await handbackRequest(device, 'switch', 'control', { thread, command: 'model', args: 'quick' });
       await device.wait(() => device.events('model').some((event) => event.thread === thread && event.preset === 'quick'),
         'confirmation under the requested alias');
+      // The confirmation is this control's own push: it carries the control's request id, so the
+      // app can never be satisfied by a snapshot or another device's event naming the same preset.
+      assert.equal(device.events('model').find((event) => event.thread === thread && event.preset === 'quick').request, 'switch');
       assert.deepEqual(await store.gateway.selectedModel(`app:chat:${thread}`, context),
         { provider: 'fixture', modelId: 'beta', thinkingLevel: 'off' });
     } finally {

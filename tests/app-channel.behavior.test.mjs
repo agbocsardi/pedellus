@@ -523,6 +523,9 @@ test('hello lists the app command catalogue and control routes args to the owner
       'Model set to preset deep: fixture/beta (thinking: high) for this thread.');
     await device.wait(() => device.events('model').length === 3, 'model event after switch');
     assert.equal(device.events('model')[2].preset, 'deep');
+    // Only the applied control's own push names the request that caused it; hello and thread.create
+    // snapshots never do (event[0] above is deep-equal without a request field).
+    assert.equal(device.events('model')[2].request, 'm2', 'the applied control names its own request');
     // Status names the host selection with its preset, for this thread only.
     assert.match(await lastNotice('st', { command: 'status' }, 'status with preset'),
       /^Model: fixture\/beta \(thinking: high\) — preset deep$/mu);

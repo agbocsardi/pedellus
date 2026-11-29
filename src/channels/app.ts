@@ -453,6 +453,17 @@ export function requestIdFor(key: string): string {
   return `app:send:${key}`;
 }
 
+/**
+ * The client request id behind an app control key (`c:<id>`, or `c:<thread>:<id>` on a side thread),
+ * when the key parses. `idPattern` ids cannot contain `:`, so the split is unambiguous. The
+ * applied `model` push names it, so a client can confirm its own switch and nothing else.
+ */
+export function controlRequestId(record: { readonly key: string; readonly scope: string }): string | undefined {
+  if (!record.key.startsWith("c:")) return undefined;
+  const body = record.key.slice(2);
+  return body.startsWith(`${record.scope}:`) ? body.slice(record.scope.length + 1) : body;
+}
+
 /** `send` key idempotency window: entries are pruned by age only, so the window is really seven days. */
 export function pruneKeys<T extends { readonly atMs: number }>(keys: readonly T[], nowMs: number): T[] {
   return keys.filter((entry) => nowMs - entry.atMs < APP_LIMITS.sendKeyTtlMs);
@@ -977,13 +988,17 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
    */
   // Pushes run one after another so a slow read can never send an older selection after a newer one.
   let modelPushes: Promise<void> = Promise.resolve();
-  function pushModelEvents(threads: readonly string[], only?: LiveSocket, preferred?: string): Promise<void> {
-    const next = modelPushes.then(() => sendModelEvents(threads, only, preferred));
+  function pushModelEvents(
+    threads: readonly string[], only?: LiveSocket, preferred?: string, request?: string,
+  ): Promise<void> {
+    const next = modelPushes.then(() => sendModelEvents(threads, only, preferred, request));
     modelPushes = next.catch(() => undefined);
     return next;
   }
 
-  async function sendModelEvents(threads: readonly string[], only?: LiveSocket, preferred?: string): Promise<void> {
+  async function sendModelEvents(
+    threads: readonly string[], only?: LiveSocket, preferred?: string, request?: string,
+  ): Promise<void> {
     for (const thread of threads) {
       const host = gateway.modelPresets?.();
       if (host === undefined || gateway.selectedModel === undefined || !openThread(state, thread)) continue;
@@ -1006,7 +1021,9 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
         : (requested === undefined ? undefined : matchingPresetName({ models: [], selected, presets: [requested] }))
           ?? matchingPresetName({ models: [], selected, presets: visible }) ?? null;
       if (!openThread(state, thread)) continue;
-      const frame = JSON.stringify({ type: "event", event: "model", thread, preset });
+      // `request` names the applied control that pushed this event; snapshot pushes leave it out,
+      // so a client can confirm its own switch and never a coincidental fresh value.
+      const frame = JSON.stringify({ type: "event", event: "model", thread, preset, ...(request === undefined ? {} : { request }) });
       for (const socket of only === undefined ? sockets.values() : [only]) {
         if (socket.hello && socket.session.isOpen()) socket.session.send(frame);
       }
@@ -2364,7 +2381,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
         ...(record.option === undefined ? {} : { option: record.option }),
       }, adapterContext, { scope: "thread" });
       if (outcome.kind === "applied" && record.command === "model") {
-        await pushModelEvents([record.scope], undefined, record.option);
+        await pushModelEvents([record.scope], undefined, record.option, controlRequestId(record));
       }
       return outcome;
     },

@@ -31,8 +31,10 @@ gateway voice session (src/channels/app-voice.ts)
   both a send and its answer on the fresh side of the divider. Until then it says "Send a message
   and wait for an answer in the new context before calling" and never falls back to an old fork.
   With `app.voice.preset` (`hello.voicePreset`), it then sends the ordinary `model <preset>`
-  control on the new thread and waits for a fresh `model` event confirming that effective
-  selection. Each step has 10 s total for its request reply and confirming event. An incomplete or
+  control on the new thread and waits for the `model` event that this control's own application
+  pushes — the event carries the control's request id, so a snapshot or another device's `model`
+  event, even one naming the same preset, can never confirm the call. Each step has 10 s total for
+  its request reply and confirming event. An incomplete or
   failed step says "Couldn’t open a thread for the call", releases the mic, and does not open
   `/v1/voice`. A full side-thread list says "Archive a side thread to start a call" before asking
   for the mic. Once setup is confirmed the app opens the voice socket and selects the new thread;
@@ -123,7 +125,9 @@ The gateway waits for pending voice admissions and for the call thread's queued/
 to settle, all within the same 60-second deadline as the completion. The configured model gets
 only proven app owner input and assistant text committed after the call became ready (up to the
 last 200 entries and 12,000 excerpt characters). A user's text comes only from the original
-app echo tied to the exact committed submission, not from the enriched model prompt. Voice
+app echo tied to the exact committed submission, not from the enriched model prompt. A tapped
+`ask_user` answer is an owner turn without a `send:` echo of its own: the stored label it
+admitted (`Answered question <id>: <label>`) is its original body. Voice
 framing, passive context, attachment names, paths and local audio transcriptions are not copied
 from that prompt. Missing original evidence in the window makes the recap unavailable. The
 feed retains these bounded excerpts in memory during the call so cursor acks cannot erase them.
@@ -239,6 +243,10 @@ Gateway → app:
   the call ends with `"provider"`. A barge-in clears the old session and its deadline.
 - A hang-up cancels step waits and provider handshakes still opening. After the browser starts
   opening `/v1/voice`, it waits at most 15 s for `ready` before releasing local audio resources.
+  Its own setup after the microphone permission is bounded too: the worklet load and the context
+  resume together get 10 s, and a stalled step hangs up with `"audio"` instead of holding the
+  microphone open (a capture error reads the same; `"unsupported"` stays for the capability
+  checks before the prompt).
 - A receive error on `/v1/voice` or `/v1/stream` (an oversized or invalid frame) closes that
   socket; it is not logged.
 - No audio is stored anywhere.

@@ -62,6 +62,12 @@ const CAPTURE_CHUNK = 1_600;
  * hiccup from hanging up; the caption shows the owner what was actually heard.
  */
 const MAX_UPLINK_BYTES = VOICE.inputSampleRate * 2;
+/**
+ * The bound on local audio setup once microphone permission is granted: the worklet load and
+ * the context resume. Permission was the owner's part; nothing after it may wait on the engine
+ * indefinitely, or a stalled setup would hold the microphone open until a manual hang-up.
+ */
+const LOCAL_SETUP_MS = 10_000;
 
 /**
  * The capture worklet, as an inline module through a Blob URL. It downmixes to mono and
@@ -187,6 +193,8 @@ export class VoiceCall {
   private started = false;
   private readonly setup = new AbortController();
   private readyTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The local-setup deadline: set once permission is granted, cleared when setup settles. */
+  private setupTimer: ReturnType<typeof setTimeout> | undefined;
   get setupSignal(): AbortSignal { return this.setup.signal; }
   /** Finished, for whatever reason: every method becomes a no-op. */
   private closed = false;
@@ -252,17 +260,31 @@ export class VoiceCall {
     }
     this.stream = stream;
     for (const track of stream.getAudioTracks()) track.onended = () => this.finish("micLost");
+    // Permission was the owner's part; everything after it is the engine's, so it is bounded. A
+    // stalled worklet load or context resume ends the call instead of holding the microphone open,
+    // and a late resolution finds the call already ended (`closed` guards every step after it).
+    const stalled = new Promise<never>((_, reject) => {
+      this.setupTimer = setTimeout(() => reject(new Error("local audio setup stalled")), LOCAL_SETUP_MS);
+    });
     try {
-      await this.startCapture(ctx, stream);
+      const running = await Promise.race([
+        Promise.all([this.startCapture(ctx, stream), resumed]).then(([, resumedOk]) => resumedOk),
+        stalled,
+      ]);
+      if (this.closed) return;
+      if (!running) {
+        this.finish("audio");
+        return;
+      }
     } catch {
-      this.finish("unsupported");
+      // A capture error reads the same to the owner as a stalled one: the local audio could not
+      // come up. `unsupported` stays for the capability checks before the permission prompt.
+      if (!this.closed) this.finish("audio");
       return;
+    } finally {
+      clearTimeout(this.setupTimer);
+      this.setupTimer = undefined;
     }
-    if (!(await resumed)) {
-      this.finish("audio");
-      return;
-    }
-    if (this.closed) return;
     this.local = true;
     this.settle();
   }
@@ -525,6 +547,8 @@ export class VoiceCall {
 
   private cleanup() {
     clearTimeout(this.readyTimer);
+    clearTimeout(this.setupTimer);
+    this.setupTimer = undefined;
     this.clearSources();
     this.muteEpoch++;
     this.capture?.node.port.postMessage({ mute: true, epoch: this.muteEpoch });

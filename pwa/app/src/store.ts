@@ -80,7 +80,7 @@ export class Store {
   // Status is live; hello resends it rather than replaying it from storage.
   private statuses = new Map<ThreadId, LiveStatus>();
   // Model presets are live too: hello resends each thread's selection.
-  private models = new Map<ThreadId, { readonly preset: string | null }>();
+  private models = new Map<ThreadId, { readonly preset: string | null; readonly request?: string }>();
   // A running turn's tool steps are live as well: `activity` replaces them per thread and
   // `settled` (or the answer that carries the same list) ends them.
   private activities = new Map<ThreadId, ActivityEvent>();
@@ -779,8 +779,8 @@ export class Store {
     this.changed(ev.thread);
   }
 
-  setModel(ev: Pick<ModelEvent, "thread" | "preset">) {
-    this.models.set(ev.thread, { preset: ev.preset });
+  setModel(ev: Pick<ModelEvent, "thread" | "preset" | "request">) {
+    this.models.set(ev.thread, { preset: ev.preset, ...(ev.request === undefined ? {} : { request: ev.request }) });
     this.pendingModels.delete(ev.thread);
     this.changed(null);
   }
