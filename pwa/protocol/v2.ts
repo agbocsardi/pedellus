@@ -148,7 +148,7 @@ export type Request =
   | { type: "req"; id: string; op: "control"; command: ControlCommand; args?: string; thread?: ThreadId }
   | { type: "req"; id: string; op: "ping" }
   | { type: "req"; id: string; op: "threads"; query?: string }
-  | { type: "req"; id: string; op: "thread.create"; key: string; title?: string; from?: ThreadOrigin }
+  | { type: "req"; id: string; op: "thread.create"; key: string; title?: string; from?: ThreadOrigin; requireActiveContext?: true }
   | { type: "req"; id: string; op: "thread.rename"; thread: ThreadId; title: string }
   | { type: "req"; id: string; op: "thread.archive"; thread: ThreadId; archived: boolean }
   | { type: "req"; id: string; op: "push.key" }

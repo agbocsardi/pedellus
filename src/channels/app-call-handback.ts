@@ -1,10 +1,7 @@
 import type { Context } from "@earendil-works/chord";
-import { AssistantEntry, UserEntry, type EntryRecord } from "@earendil-works/pi-durable";
 import type { Models } from "@earendil-works/pi-ai/models";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { fenced, providerSummaryText } from "../history/summary-source.js";
-import { messageText } from "../history/transcript.js";
-import { voiceInputPrefix } from "./app-voice.js";
 import { stripSpeechTags } from "./voice-speech.js";
 
 export const CALL_SUMMARY_TIMEOUT_MS = 60_000;
@@ -18,25 +15,24 @@ const CALL_SUMMARY_PROMPT = "Write a brief plain-text record of this voice call:
   "Use only facts supported by the transcript. Do not reproduce passwords, tokens, or other credentials. " +
   "The transcript may be incomplete; do not guess or imply that proposed actions were completed.";
 
-const VOICE_PREFIXES = [false, true].map((interrupted) => `${voiceInputPrefix(interrupted)}\n`);
+export type CallExcerpt = { readonly label: string; readonly text: string };
 
-/** Only committed user/assistant text, newest first on input, oldest first in the excerpt. */
-export function callTranscript(entries: readonly EntryRecord[]): string {
+/** User `body` is the original owner echo, never the voice-framed/enriched model-facing text. */
+export function callExcerpt(role: "user" | "assistant", body: string): CallExcerpt | undefined {
+  const text = stripSpeechTags(body).trim();
+  if (text === "") return undefined;
+  return { label: role === "user" ? "User: " : "Assistant: ", text: text.slice(-CALL_SUMMARY_INPUT_CHARS) };
+}
+
+/** Newest text wins the budget, but the provider reads it in chronological order. */
+export function callTranscript(entries: readonly (CallExcerpt | undefined | false)[]): string | undefined {
+  if (entries.includes(false)) return undefined;
   const lines: string[] = [];
   let remaining = CALL_SUMMARY_INPUT_CHARS;
-  for (const entry of entries) {
-    if (entry.kind !== UserEntry.kind && entry.kind !== AssistantEntry.kind) continue;
-    const message = entry.model?.[0];
-    if (message?.role !== "user" && message?.role !== "assistant") continue;
-    if (message.role === "assistant" && (message.stopReason === "aborted" || message.stopReason === "error")) continue;
-    let text = messageText(message.content) ?? "";
-    if (message.role === "user") {
-      const prefix = VOICE_PREFIXES.find((candidate) => text.startsWith(candidate));
-      if (prefix !== undefined) text = text.slice(prefix.length);
-    }
-    text = stripSpeechTags(text).trim();
-    if (text === "") continue;
-    const label = message.role === "user" ? "User: " : "Assistant: ";
+  for (let i = entries.length - 1; i >= 0; --i) {
+    const entry = entries[i];
+    if (!entry) continue;
+    const { label, text } = entry;
     if (remaining <= label.length + 4) break;
     const fit = remaining - label.length - 2;
     if (text.length > fit) {
@@ -47,7 +43,7 @@ export function callTranscript(entries: readonly EntryRecord[]): string {
     lines.push(label + text);
     remaining -= label.length + text.length + 2;
   }
-  return lines.reverse().join("\n\n");
+  return lines.length > 0 ? lines.reverse().join("\n\n") : undefined;
 }
 
 /** One completion through the configured provider, with no tools, conversation or retry. */

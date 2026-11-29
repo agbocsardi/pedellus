@@ -20,22 +20,25 @@ gateway voice session (src/channels/app-voice.ts)
   │                                                         │
   │                                          Durable run, unchanged (whenBusy: steer)
   │                                                         │
-  └─ Mistral realtime TTS socket ◀── sentences ◀── the delivery's live partials (100 ms commits)
+  └─ Mistral realtime TTS socket ◀── sentences ◀── proven owner-run publications
 ```
 
 - **The call thread.** The app's call button never calls on the thread it is pressed in. It first
   brings up the microphone (inside the tap, for iOS), then creates a side thread titled
   "📞 Call" with the ordinary `thread.create`: forked at the current thread's newest answer to a
-  send (an assistant message with a `key`; it always has a committed transcript entry and follows
-  every input it answered), so the call has the whole conversation as context, or a plain new
-  thread when there is no answer yet. With `app.voice.preset` (reported as `hello.voicePreset`)
-  it then sends the ordinary `model <preset>` control on the new thread and waits for the
-  `model` event confirming it. Only then does it open `/v1/voice` with `start` on the new thread
-  and open that thread behind the call screen. A refused or unconfirmed step (10 s each) ends the
-  call with "Couldn’t open a thread for the call" before anything reached `/v1/voice`; a full
-  side-thread list ends it with "Archive a side thread to start a call" before the microphone
-  is asked for. The original thread stays selectable (the fork's origin chip leads back to it).
-  Creating a call thread uses the ordinary fork admission, presets and controls (APP.md).
+  send (an assistant message with a `key` naming a committed entry), or a plain new thread if
+  the app has seen neither a fork point nor a New context divider. After `/new`, the app requires
+  both a send and its answer on the fresh side of the divider. Until then it says "Send a message
+  and wait for an answer in the new context before calling" and never falls back to an old fork.
+  With `app.voice.preset` (`hello.voicePreset`), it then sends the ordinary `model <preset>`
+  control on the new thread and waits for a fresh `model` event confirming that effective
+  selection. Each step has 10 s total for its request reply and confirming event. An incomplete or
+  failed step says "Couldn’t open a thread for the call", releases the mic, and does not open
+  `/v1/voice`. A full side-thread list says "Archive a side thread to start a call" before asking
+  for the mic. Once setup is confirmed the app opens the voice socket and selects the new thread;
+  the original stays selectable through the fork's origin chip. The ordinary fork admission
+  and controls still apply (APP.md); the call sets `requireActiveContext` so the gateway also
+  checks the source's current native head atomically with fork creation.
 - **Authority.** A spoken utterance is admitted by the same `admitSend` as a typed `send` from the
   same paired device: same bounds, echo event, pending record, idempotency key and question
   settlement. The voice socket grants nothing else. During the call there is no second model or
@@ -49,24 +52,19 @@ gateway voice session (src/channels/app-voice.ts)
   durable echo keeps the owner's exact words.
 - **Busy mode.** Voice sends always ask for `whenBusy: "steer"`; the shared owner-run check still
   decides, exactly as for a configured `followUpMode: "steer"`.
-- **Output.** While a call is open on a thread, the app delivery that owns that thread's live run
-  feeds every committed partial (not the 700 ms preview coalescing) to the call, and the settled
-  answer last. The call speaks only complete sentences, per generation, with markdown removed;
-  fenced code (also inside a blockquote or list item) is replaced by one "the code is in the
-  chat" sentence. A generation is identified
-  by Durable's transcript, not its text: every generation ends by committing one assistant entry,
-  so it is named by the newest assistant entry before it and finished, at most once, by its own
-  entry. Text before a tool call is spoken when its tool-calling entry commits; the settled
-  answer is spoken once however many steered inputs share it. When the call becomes ready it
-  records the thread's newest transcript entry as its watermark: no assistant entry at or below
-  it is ever spoken (a generation already streaming then is, from its live text on). Every tap
-  offers the committed assistant entries it can see in entry order, each finished at most once:
-  a live frame first offers every entry in the watched window, the settled answer every entry of
-  one bounded page through it. A live frame is spoken only once the entry naming its generation
-  was finished, so a fast reply that never showed a partial, or a previous run whose settlement
-  is late, is spoken before the next generation's first words. An aborted or failed attempt
-  finishes its generation unspoken. The chat still gets the normal `preview`, `activity` and
-  final `message` events, so the call doubles as a written record.
+- **Output.** One ordered feed observes Durable's stored commits for the exact call conversation.
+  It joins placed native submission IDs to the app's admitted pending sends by request ID. Speech
+  requires every input in the generation's live run to be proven app owner input. A committed
+  assistant entry must also have been written by that exact generation task. Other native runs,
+  mixed-input generations and passive assistant writes are not spoken. The feed starts when the call
+  becomes ready: replies at or below its transcript watermark stay unspoken, even if chat delivery
+  is pending. It works with stored partials rather than the in-memory preview watcher (Durable may
+  defer storage up to 1 s). The committed answer or pre-tool entry is offered in entry order even
+  if it never produced a stored partial or app delivery is late; steered inputs sharing an answer
+  do not repeat it. Aborted or failed entries finish their generation without further speech.
+  The call speaks complete sentences per generation, with markdown removed and fenced code
+  replaced by one "the code is in the chat" sentence. The chat still receives its normal preview,
+  activity and final messages.
 - **Expressive speech.** `voxtral-mini-tts-3-0` reads inline tags: `[emotion=<value>]` and
   `[pace=<value>]` before the words they apply to (one of each may be combined), and one-off
   sounds such as `[laugh]`, `[sigh]` or `[throat clearing]`; the values are `SPEECH_TAGS` in
@@ -94,8 +92,8 @@ gateway voice session (src/channels/app-voice.ts)
   - *Acknowledgement:* when an utterance was admitted and no answer sentence has been queued
     1.2 s later, and it is silent and the owner is not talking, one line such as "[um] Let me
     think." or "Hmm, one sec." — at most once per utterance, never the same line twice in a row.
-  - *Progress:* while the thread's run waits on a tool (derived from the run's committed entries
-    the same way activity steps are: the newest still-running tool call), after 4.5 s of silence
+  - *Progress:* while a proven owner run waits on a tool (the newest pending or running call
+    in Durable's live tool slots), after 4.5 s of silence
     one line by tool family — `web_*` "Looking that up.", `memory_*` "Checking my notes.", any
     other "Still on it." / "Working on it." (alternating) — then none for 9 s. `ask_user` waits on
     the owner and gets none. Progress stops when the step ends, so it never runs into the answer.
@@ -106,8 +104,8 @@ gateway voice session (src/channels/app-voice.ts)
 
 Code: `src/channels/app-voice.ts` (the call), `src/channels/voice-mistral.ts` (provider sockets
 and WAV reading), `src/channels/voice-speech.ts` (sentences and markdown removal), the `/v1/voice`
-upgrade in `src/channels/app-listener.ts`, and two hooks in `src/channels/app.ts` (`admitSend`'s
-spoken framing, and the delivery's live/answer/tool-step taps). App side: `pwa/app/src/voice.ts`
+upgrade in `src/channels/app-listener.ts`, `admitSend` in `src/channels/app.ts`, and the
+provenance feed in `src/channels/app-call-feed.ts`. App side: `pwa/app/src/voice.ts`
 (the call) and `startCall` in `pwa/app/src/Chat.tsx` (the call thread). Offline check:
 `tests/app-voice.behavior.test.mjs`.
 
@@ -121,10 +119,17 @@ another thread instead. Empty calls, gateway shutdown, and gateway-initiated cal
 (e.g. revocation, replacement, limits or provider failures) do not trigger handback.
 
 With `summaryPreset`, hang-up is the explicit owner action that authorizes one off-path model call.
-The gateway waits for the call thread's queued/in-flight work to settle, with a shared 60-second
-deadline for the wait and completion. The configured model gets only committed user/assistant
-text after the call became ready (up to the last 200 entries and 12,000 excerpt characters,
-with voice framing and speech tags removed). No tools, attachments, tool payloads, or retry.
+The gateway waits for pending voice admissions and for the call thread's queued/in-flight work
+to settle, all within the same 60-second deadline as the completion. The configured model gets
+only proven app owner input and assistant text committed after the call became ready (up to the
+last 200 entries and 12,000 excerpt characters). A user's text comes only from the original
+app echo tied to the exact committed submission, not from the enriched model prompt. Voice
+framing, passive context, attachment names, paths and local audio transcriptions are not copied
+from that prompt. Missing original evidence in the window makes the recap unavailable. The
+feed retains these bounded excerpts in memory during the call so cursor acks cannot erase them.
+Valid speech tags are stripped. No tools, attachments, tool payloads, native results, or retry.
+This is a provenance filter, not a redactor of what the owner or an eligible assistant reply
+itself said.
 The receipt is `📞 Call in “<title>” (<duration>): <summary>`, bounded to 1,500 characters.
 Without the preset it reads `📞 Call ended in “<title>” (<duration>); see the call thread.`
 If a summary could not be made it reads `📞 Call ended in “<title>” (<duration>); summary unavailable.`
@@ -159,7 +164,7 @@ Absent `app.voice` keeps every voice code path unloaded, `hello` omits `voice` (
 | `voice` | `voice_447` | Preset voice id of `ttsModel` (see below) |
 | `streamingDelayMs` | `480` | STT `target_streaming_delay_ms` (80–1200 in steps of 80, or 2400) |
 | `maxCallMinutes` | `60` | A call is ended after this long |
-| `preset` | — | Name of a `modelPresets` entry (checked at load) the app selects on each call's own thread, ideally a fast one; absent keeps the thread's model |
+| `preset` | — | Name of a `modelPresets` entry that fits the app's bounded preset list (checked at load); ideally a fast one. The app selects it on each call thread; absent keeps that thread's model. |
 | `summaryPreset` | — | Name of a `modelPresets` entry (checked at load) for the optional handback summary; absent sends a notice without calling a model |
 
 English presets of `voxtral-mini-tts-3-0` (Mistral's voice list; `voices.search` in their API
@@ -228,7 +233,12 @@ Gateway → app:
   read, so it bounds its own queue: more than 30 s of agent audio waiting to play (speech faster
   than realtime, or an audio context that stopped running) hangs up with "Call audio fell too
   far behind".
-- A hang-up while the provider sessions are still opening abandons their handshakes.
+- Outbound synthesis allows at most 32 outstanding sentences (unsent plus awaiting completion)
+  and 1 MiB of buffered TTS socket bytes, including the next append/flush frames. Exceeding
+  either ends the call with `"limit"`. If submitted synthesis goes 20 s without a completion,
+  the call ends with `"provider"`. A barge-in clears the old session and its deadline.
+- A hang-up cancels step waits and provider handshakes still opening. After the browser starts
+  opening `/v1/voice`, it waits at most 15 s for `ready` before releasing local audio resources.
 - A receive error on `/v1/voice` or `/v1/stream` (an oversized or invalid frame) closes that
   socket; it is not logged.
 - No audio is stored anywhere.
@@ -239,18 +249,18 @@ Gateway → app:
   aren't retried at restart; a queued notice is published and retired atomically, never duplicated.
   A full notice queue can also drop a handback (journaled).
 - The recap is based on written text, not what the owner actually heard. It may be incomplete,
-  and is omitted if the call thread receives a new input after hang-up before the excerpt can be
-  read, or if eight handbacks are already in flight. The notice names the call thread but does
+  and is omitted if the thread admits a new owner send after hang-up but before the excerpt is
+  frozen (except a spoken admission already racing hang-up), or if eight handbacks are already
+  in flight. The notice names the call thread but does
   not link to it: ordinary notices have no thread-link field.
-- The call thread forks at the newest answer: an input still running, or one that failed without
-  an answer, is not in the fork, and its answer lands in the original thread. A step that fails
-  after the thread was created leaves that thread as an ordinary empty side thread; so does a
-  hang-up while it is being set up.
+- The PWA chooses a fork using its loaded app history. If a send's echo predates the New context
+  divider but it ran just after the reset, its answer is conservatively not a call anchor. A
+  concurrent reset or compaction that moves the native head past the anchor refuses the call
+  fork; explicit history forks are unchanged. An unfinished input is not included. A step
+  that fails after thread creation, or a hang-up during setup, can leave an ordinary empty side
+  thread; requests already sent are not undone or retried.
 - A filler already handed to the speech provider cannot be recalled: an answer that arrives just
   after it waits for its few words. Speech tags in fillers are as unverified as the model's.
-- A tool step is seen from the watched transcript window; a run that waits between generations
-  without a running tool (a retry backoff) counts as a tool step and gets the generic line.
-
 - Not yet verified against the live Mistral API; Mistral's TTS PCM sample format is not
   documented, so the gateway requests WAV and reads each generation's header.
 - iOS stops a web app's audio when the screen locks or the app is backgrounded; a call needs the
@@ -258,11 +268,6 @@ Gateway → app:
 - What the owner actually heard before a barge-in is approximate: the transcript keeps the whole
   generated reply.
 - Owner questions (`ask_user`) during a call are shown in the app, not spoken.
-- A settled answer's predecessors are read from the 200 entries through it, and a live frame's
-  from the watched transcript window; an answer whose previous assistant entry lies beyond that
-  is spoken from its start again, and an unspoken entry that fell out of both (a tool round of
-  more entries than that) is skipped once a newer one is finished. A call that starts while a
-  tool runs speaks that generation's text before the tool.
 - Barge-in needs agent audio to have been sent since the app last reported `idle` for all of it:
   speaking while the first sentence is still being synthesized does not cancel it.
 - Scheduled results and notices arriving during a call are not spoken.

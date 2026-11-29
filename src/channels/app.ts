@@ -37,7 +37,7 @@ import { copyJson } from "@earendil-works/chord";
 import { withCancel, withoutAbortSignal, withTelemetry } from "@earendil-works/chord/context";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { journalEvent, observeOperation } from "../observability.js";
-import type { Conversation, ConversationId, EntryId, EntryRecord, Harness, Submission, Tx } from "@earendil-works/pi-durable";
+import type { Conversation, ConversationId, EntryId, Harness, LiveState, Submission, Tx } from "@earendil-works/pi-durable";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { AppVoiceConfig, FollowUpMode } from "../config.js";
 import type { CronDeliveryRecord } from "../automation/cron-delivery.js";
@@ -97,11 +97,9 @@ import { createOutboxDrainer } from "./outbox-drainer.js";
 import {
   createPreviewWatcher,
   isLiveGenerating,
-  liveGenerationText,
   resolveOwnerBusyMode,
   resolveSharedDeliveryGroup,
   SubmissionOrderQueue,
-  type PreviewFrame,
   type SubmissionSlot,
 } from "./turn-runtime.js";
 import { taskCancelReceipt, type AppTaskCancelResult, type AppTaskList } from "./app-tasks.js";
@@ -140,9 +138,10 @@ import { absorbActivity, activityForWire, emptyActivity, type ActivityTally } fr
 import { startAppListener, type AppDeviceSession, type AppSessionHooks } from "./app-listener.js";
 import { createVoiceCalls, voiceInputPrefix, type VoiceCalls, type VoiceHangup, type VoiceSchedule } from "./app-voice.js";
 import {
-  CALL_NOTES_PER_THREAD, CALL_SUMMARY_SCAN_ENTRIES, CALL_SUMMARY_TIMEOUT_MS,
+  CALL_NOTES_PER_THREAD, CALL_SUMMARY_TIMEOUT_MS,
   callSummaryContext, callTranscript, type CallSummaryNote,
 } from "./app-call-handback.js";
+import { createCallFeed } from "./app-call-feed.js";
 import type { AppShortcutRecord } from "./app-shortcuts.js";
 import {
   AppFileRejected,
@@ -185,8 +184,6 @@ const PREVIEW_COALESCE_MS = 700;
 const ACTIVITY_COALESCE_MS = 400;
 /** Entries read per transcript page while deriving a turn's activity steps. */
 const ACTIVITY_SCAN_PAGE = 200;
-/** How far back a settled answer's predecessors are offered to a voice call. */
-const VOICE_SCAN_PAGE = 200;
 const MAX_DELIVERY_FAILURES = 10;
 const SCHEDULED_SCAN_INTERVAL_MS = 2_000;
 const MAX_SCHEDULED_ACTIVE = 4;
@@ -277,10 +274,10 @@ export interface AppGateway extends Omit<ChannelGateway, "harness"> {
    * Submission lookup for a recovered input and, when present, the read-only snapshot reader
    * `status` uses; a host without `snapshot` gets the read-only watch projection instead.
    */
-  readonly harness?: Pick<Harness, "submission"> & Partial<StatusDocumentReader>;
+  readonly harness?: Pick<Harness, "submission"> & Partial<StatusDocumentReader & Pick<Harness, "observeCommits">>;
   forkAppThread?(
     stateId: ConversationId, thread: string, from: AppThreadOrigin,
-    init: (doc: Draft<AppChannelState>) => void, context: Context,
+    init: (doc: Draft<AppChannelState>) => void, context: Context, requireActiveContext?: true,
   ): Promise<boolean>;
   /** Check native work in the same transaction as idle archive without creating a chat. */
   appThreadBusy?(tx: Tx, thread: string): Promise<boolean>;
@@ -801,48 +798,6 @@ async function readRunActivity(
   return tally;
 }
 
-/** A committed assistant message's text, and whether it is an aborted or failed attempt (voice taps). */
-function assistantText(entry: EntryRecord): { readonly text: string; readonly broken: boolean } | undefined {
-  const message = entry.model?.[0] as
-    { readonly role?: unknown; readonly content?: unknown; readonly stopReason?: unknown } | undefined;
-  if (message?.role !== "assistant" || !Array.isArray(message.content)) return undefined;
-  let text = "";
-  for (const part of message.content as readonly { readonly type?: unknown; readonly text?: unknown }[]) {
-    if (part?.type === "text" && typeof part.text === "string") text += part.text;
-  }
-  return { text, broken: message.stopReason === "aborted" || message.stopReason === "error" };
-}
-
-/**
- * The tool a run is waiting on, derived like its activity steps: `undefined` while it generates or
- * outside a run, else the newest still-running step's tool in `entries` (`""` when none is seen).
- */
-function liveTool(entries: readonly EntryRecord[], live: Parameters<typeof isLiveGenerating>[0]): string | undefined {
-  if (live?.run === undefined || isLiveGenerating(live)) return undefined;
-  const tally = emptyActivity();
-  absorbActivity(tally, entries, APP_LIMITS.activityToolChars);
-  return tally.steps.findLast((step) => step.state === "running")?.tool ?? "";
-}
-
-/** The entries through `entry` from one bounded page, oldest first (a settled answer's voice tap). */
-async function entriesThrough(conversation: Conversation, entry: EntryId, context: Context): Promise<EntryRecord[]> {
-  const page = await conversation.commit((tx) => tx.scanEntries({
-    conversationId: conversation.id,
-    maxEntryId: entry,
-    order: "descending",
-  }, VOICE_SCAN_PAGE), context);
-  return [...page.items].reverse();
-}
-
-/** The newest entry id of a conversation, `-1` for none (a voice call's watermark). */
-async function newestEntry(conversation: Conversation, context: Context): Promise<number> {
-  const page = await conversation.commit((tx) => tx.scanEntries({
-    conversationId: conversation.id,
-    order: "descending",
-  }, 1), context);
-  return page.items[0]?.id ?? -1;
-}
-
 export async function runApp(gateway: AppGateway, options: AppOptions, context: Context): Promise<void> {
   validateOptions(options);
   const now = options.now ?? (() => Date.now());
@@ -1022,13 +977,13 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
    */
   // Pushes run one after another so a slow read can never send an older selection after a newer one.
   let modelPushes: Promise<void> = Promise.resolve();
-  function pushModelEvents(threads: readonly string[], only?: LiveSocket): Promise<void> {
-    const next = modelPushes.then(() => sendModelEvents(threads, only));
+  function pushModelEvents(threads: readonly string[], only?: LiveSocket, preferred?: string): Promise<void> {
+    const next = modelPushes.then(() => sendModelEvents(threads, only, preferred));
     modelPushes = next.catch(() => undefined);
     return next;
   }
 
-  async function sendModelEvents(threads: readonly string[], only?: LiveSocket): Promise<void> {
+  async function sendModelEvents(threads: readonly string[], only?: LiveSocket, preferred?: string): Promise<void> {
     for (const thread of threads) {
       const host = gateway.modelPresets?.();
       if (host === undefined || gateway.selectedModel === undefined || !openThread(state, thread)) continue;
@@ -1042,11 +997,14 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
         // An unreadable selection is unknown, never reported as the default.
         continue;
       }
-      // A thread without a mapped conversation yet runs the configured default preset.
-      const name = selected === undefined
-        ? host.defaultPreset
-        : matchingPresetName({ models: [], selected, presets: host.presets });
-      const preset = name !== undefined && listed.has(name) ? name : null;
+      // Keep an explicitly requested alias only when it matches the effective native selection.
+      // Otherwise report the first *listed* equivalent, not null for an unlisted alias of it.
+      const visible = host.presets.filter((entry) => listed.has(entry.name));
+      const requested = visible.find((entry) => entry.name === preferred);
+      const preset = selected === undefined
+        ? (listed.has(host.defaultPreset) ? host.defaultPreset : null)
+        : (requested === undefined ? undefined : matchingPresetName({ models: [], selected, presets: [requested] }))
+          ?? matchingPresetName({ models: [], selected, presets: visible }) ?? null;
       if (!openThread(state, thread)) continue;
       const frame = JSON.stringify({ type: "event", event: "model", thread, preset });
       for (const socket of only === undefined ? sockets.values() : [only]) {
@@ -1864,8 +1822,6 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     let activityWork: Promise<void> | undefined;
     let activityDirty = false;
     let activitySent: string | undefined;
-    /** This delivery tapped a call with its run's tool steps; it clears them when it ends. */
-    let voiceWorking = false;
     const publishPreview = async (text: string): Promise<void> => {
       if (text.trim() === "" || signal?.aborted) return;
       // A preview must fit one frame; the final message carries the whole answer, so a cut is honest.
@@ -1954,29 +1910,6 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
         "pi.inbox": await tx.doc(InboxDoc, conversation.id),
       } });
     }, adapterContext);
-    /**
-     * Every committed assistant entry in `entries` (oldest first), each finishing the generation
-     * after the one before it; the call speaks only those newer than its watermark and not yet
-     * finished. Returns the newest one's id, which names the live generation (`-1` for none).
-     */
-    const feedVoice = (calls: VoiceCalls, entries: readonly EntryRecord[]): number => {
-      let before = -1;
-      for (const entry of entries) {
-        const message = assistantText(entry);
-        if (message === undefined) continue;
-        calls.final(thread, entry.id, before, message.text, message.broken);
-        before = entry.id;
-      }
-      return before;
-    };
-    /**
-     * The committed entries are fed before the live partial, so every earlier answer (a sentence
-     * held back before a tool, a fast reply no frame showed, a previous run whose settlement tap has
-     * not run yet) is spoken before the next generation's first words.
-     */
-    const tapVoice = (calls: VoiceCalls, entries: readonly EntryRecord[], live: PreviewFrame["live"]): void => {
-      calls.live(thread, feedVoice(calls, entries), liveGenerationText(live));
-    };
     // One preview per run: the run's first input owns the single live preview and activity stream.
     const watcher = await createPreviewWatcher({
       conversation,
@@ -1988,15 +1921,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
         if (!frame.inRun) return;
         // The run's first entry bounds its activity scan; it is kept for the final answer's steps.
         if (frame.live?.run?.first !== undefined) activityFrom = frame.live.run.first as EntryId;
-        if (frame.ownsRun) {
-          queueActivity();
-          // A call speaks every committed partial, not the coalesced preview (VOICE.md, Output).
-          if (voice?.listening(thread) === true) {
-            tapVoice(voice, view.entries, frame.live);
-            voice.working(thread, liveTool(view.entries, frame.live));
-            voiceWorking = true;
-          }
-        }
+        if (frame.ownsRun) queueActivity();
       },
       ...(signal === undefined ? {} : { signal }),
     });
@@ -2056,12 +1981,6 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       const message = answer?.model?.[0] as AssistantMessage | undefined;
       const answerText = message?.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("") ?? "";
       const text = answerText.trim() === "" ? "The assistant returned no text response." : answerText;
-      if (voice?.listening(thread) === true) {
-        // The answer and every entry before it that no frame offered, in order; every input of a run
-        // settles with the same answer entry, and the call speaks it once.
-        const entries = await entriesThrough(conversation, settled.answer, adapterContext).catch(() => undefined);
-        if (entries !== undefined) feedVoice(voice, entries);
-      }
       // The final complete step list goes out before the answer, which carries it too.
       const steps = await finalActivity(settled.answer);
       if (steps !== undefined) sendActivity(steps);
@@ -2069,7 +1988,6 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       await refreshStatus();
     } finally {
       await stopPreviewWatch();
-      if (voiceWorking) voice?.working(thread, undefined);
     }
   };
 
@@ -2445,7 +2363,9 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
         sessionKey: sessionForThread(record.scope),
         ...(record.option === undefined ? {} : { option: record.option }),
       }, adapterContext, { scope: "thread" });
-      if (outcome.kind === "applied" && record.command === "model") await pushModelEvents([record.scope]);
+      if (outcome.kind === "applied" && record.command === "model") {
+        await pushModelEvents([record.scope], undefined, record.option);
+      }
       return outcome;
     },
     requestRestart: () => restartRequester.request(),
@@ -2665,70 +2585,70 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     core, files, workspace: options.media?.workspace, threadForSession,
   });
 
-  /** Snapshot an idle call's committed text, without absorbing new sends made after hang-up. */
+  type ObservedCallFeed = ReturnType<typeof createCallFeed> & { detach(): void };
+  const callFeeds = new Map<string, ObservedCallFeed>();
+
+  /** Snapshot an idle call's proven excerpts, without absorbing sends made after hang-up. */
   const readCallTranscript = async (
-    call: VoiceHangup, source: string, hangupCursor: number, ctx: Context,
+    call: VoiceHangup, source: string, feed: ReturnType<typeof createCallFeed>, ctx: Context,
   ): Promise<string | undefined> => {
     const conversation = await gateway.conversationFor(sessionForThread(call.thread), ctx);
     while (!ctx.abortSignal?.aborted) {
       const sample = await conversation.commit(async (tx) => {
         const doc = await tx.doc(AppState, stateConversation.id);
-        if (!openThread(doc, source) || threads.archiving(source) || doc.floor > hangupCursor ||
-            doc.events.some((event) => event.cursor > hangupCursor && event.event === "message" &&
-              event.role === "user" && threadOf(event) === call.thread &&
-              (event.key === undefined || !call.pendingKeys.includes(event.key)))) return { kind: "skip" } as const;
         if (doc.pending.some((item) => item.notice !== true && threadOf(item) === call.thread) ||
             (await tx.doc(LiveDoc, conversation.id)).run !== undefined ||
             (await tx.doc(InboxDoc, conversation.id)).items.length > 0) return { kind: "busy" } as const;
-        const page = await tx.scanEntries({
-          conversationId: conversation.id, order: "descending",
-          ...(call.watermark < 0 ? {} : { minEntryId: (call.watermark + 1) as EntryId }),
-        }, CALL_SUMMARY_SCAN_ENTRIES);
-        return { kind: "ready", entries: page.items.filter((entry) => entry.conversationId === conversation.id) } as const;
+        const excerpts = feed.transcript();
+        return { kind: "ready", text: !openThread(doc, source) || threads.archiving(source) || excerpts === undefined
+          ? undefined : callTranscript(excerpts) } as const;
       }, ctx);
-      if (sample.kind === "skip") return undefined;
-      if (sample.kind === "ready") return callTranscript(sample.entries) || undefined;
-      // Check the durable app queue as well as native work: a final utterance may not have been
-      // submitted yet. Cancellation bounds the wait even for a held input or an owner question.
+      if (sample.kind === "ready") return sample.text;
+      // A final utterance may not have been submitted yet. An owner question or held send is bounded
+      // by the same deadline as the recap completion.
+      if (feed.transcript() === undefined || !openThread(state, source) || threads.archiving(source)) return undefined;
       await delay(250, undefined, { signal: ctx.abortSignal, ref: false });
     }
     return undefined;
   };
 
-  const handBackCall = async (call: VoiceHangup): Promise<void> => {
-    if (stopped()) return;
+  const handBackCall = async (call: VoiceHangup, feed: ObservedCallFeed | undefined): Promise<void> => {
     const info = threadInfo(state, call.thread);
     const source = info?.origin?.thread;
-    const hangupCursor = state.nextCursor - 1;
-    const summarySlot = handbacks.size < 8;
-    if (!await call.admitted || stopped()) return;
-    if (info === undefined || source === undefined || !openThread(state, source) || threads.archiving(source)) {
-      journalEvent("app.voice.handback_skipped", { reason: source === undefined ? "no_origin" : "source_closed" });
-      return;
-    }
     const preset = options.voice?.summaryPreset;
     let summary: string | undefined;
-    const summarize = gateway.summarizeVoiceCall?.bind(gateway);
-    if (preset !== undefined && summarySlot && summarize !== undefined) {
-      const work = withCancel(adapterContext);
-      const expire = () => work.cancel(new DOMException("Voice handback timed out", "TimeoutError"));
-      const timer = setTimeout(expire, CALL_SUMMARY_TIMEOUT_MS);
-      timer.unref?.();
-      try {
-        summary = await Promise.race([
-          (async () => {
-            const transcript = await readCallTranscript(call, source, hangupCursor, work.context);
-            if (transcript === undefined || work.context.abortSignal?.aborted) return undefined;
-            return summarize(transcript, work.context);
-          })(),
-          aborted(work.context.abortSignal).then(() => undefined),
-        ]);
-      } catch {
-        // A provider/read failure only changes the receipt. Never journal the payload or retry.
-      } finally {
-        clearTimeout(timer);
-        work.cancel();
+    const work = withCancel(adapterContext);
+    const cutoff = aborted(work.context.abortSignal).then(() => undefined);
+    const timer = setTimeout(() => work.cancel(new DOMException("Voice handback timed out", "TimeoutError")), CALL_SUMMARY_TIMEOUT_MS);
+    timer.unref?.();
+    try {
+      if (stopped()) return;
+      const admitted = await Promise.race([call.admitted, cutoff]);
+      if (!(admitted ?? call.alreadyAdmitted) || stopped()) return;
+      if (info === undefined || source === undefined || !openThread(state, source) || threads.archiving(source)) {
+        journalEvent("app.voice.handback_skipped", { reason: source === undefined ? "no_origin" : "source_closed" });
+        return;
       }
+      const summarize = gateway.summarizeVoiceCall?.bind(gateway);
+      if (preset !== undefined && summarize !== undefined && feed !== undefined && !work.context.abortSignal?.aborted) {
+        try {
+          summary = await Promise.race([
+            (async () => {
+              const transcript = await readCallTranscript(call, source, feed, work.context);
+              feed.detach(); // the scope is frozen; no need to watch while the provider runs
+              if (transcript === undefined || work.context.abortSignal?.aborted) return undefined;
+              return summarize(transcript, work.context);
+            })(),
+            cutoff,
+          ]);
+        } catch {
+          // A provider/read failure only changes the receipt. Never journal the payload or retry.
+        }
+      }
+    } finally {
+      feed?.detach();
+      clearTimeout(timer);
+      work.cancel();
     }
     if (stopped()) return;
     const minutes = Math.floor(call.durationMs / 60_000);
@@ -2767,8 +2687,42 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     }),
     host: {
       threadOpen: (thread) => openThread(state, thread) && !threads.archiving(thread),
-      watermark: async (thread) =>
-        newestEntry(await gateway.conversationFor(sessionForThread(thread), adapterContext), adapterContext),
+      async watermark(thread, id, callSignal) {
+        const harness = gateway.harness;
+        if (harness?.observeCommits === undefined) throw new Error("Voice requires native commit provenance");
+        const conversation = await gateway.conversationFor(sessionForThread(thread), adapterContext);
+        return conversation.commit(async (tx) => {
+          const doc = await tx.doc(AppState, stateConversation.id);
+          const live = copyJson(await tx.doc(LiveDoc, conversation.id)) as LiveState;
+          const watermark = await tx.latestEntryId(conversation.id) ?? -1;
+          const placed = [];
+          if (live.run?.inputs.length) {
+            for (const item of doc.pending) {
+              if (item.notice === true || threadOf(item) !== thread) continue;
+              const record = await tx.submissionByRequest(conversation.id, requestIdFor(item.key));
+              if (record?.type === "input" && record.status === "placed" && live.run.inputs.includes(record.id)) {
+                placed.push(record.id);
+              }
+            }
+          }
+          callSignal.throwIfAborted();
+          const feed = createCallFeed({
+            thread, conversationId: conversation.id, stateId: stateConversation.id, appStateKind: AppState.definition.kind,
+            doc, live, watermark, placed, requestIdFor,
+            recap: options.voice?.summaryPreset !== undefined && threadInfo(doc, thread)?.origin !== undefined,
+            calls: () => callSignal.aborted ? undefined : voice,
+          });
+          // Attach on the Session line, with the same baseline as the watermark and the placed
+          // owner inputs. No cursor log, delivery watch or settlement promise has to keep up.
+          const observation = harness.observeCommits!({ advance: feed.advance, end: feed.invalidate });
+          callFeeds.set(id, { ...feed, detach: () => observation.detach() });
+          return watermark;
+        }, adapterContext);
+      },
+      finished(id) {
+        callFeeds.get(id)?.detach();
+        callFeeds.delete(id);
+      },
       // Exactly a device `send`: same admission, bounds, echo, idempotency key and question claim.
       admit: async (utterance) => {
         const result = await admitSend(utterance.deviceId, {
@@ -2777,7 +2731,14 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
         return result.kind === "admitted" && !result.duplicate;
       },
       hangup(call) {
-        const job = handBackCall(call).catch((error: unknown) => {
+        const feed = callFeeds.get(call.id);
+        // Keep only bounded recap work past a peer hang-up. All other call ends detach immediately.
+        const retained = options.voice?.summaryPreset !== undefined && handbacks.size < 8 ? feed : undefined;
+        if (retained !== undefined) {
+          retained.seal(call.pendingKeys);
+          callFeeds.delete(call.id);
+        }
+        const job = handBackCall(call, retained).catch((error: unknown) => {
           if (!stopped()) journalEvent("app.voice.handback_skipped", {
             reason: error instanceof Error && error.message === QUEUE_FULL ? "queue_full" : "failed",
           });

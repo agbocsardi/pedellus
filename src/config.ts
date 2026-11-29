@@ -6,7 +6,7 @@ import {
   MemoryContextInputError,
   validateMemoryLoadedFiles,
 } from "./context/memory.js";
-import { validAppAgentName, validVapidPublicKey, validVapidSubject } from "./channels/app-protocol.js";
+import { appPresetInfos, validAppAgentName, validVapidPublicKey, validVapidSubject } from "./channels/app-protocol.js";
 import {
   WorkspaceContextInputError,
   validateWorkspaceMemoryFiles,
@@ -1282,6 +1282,10 @@ export function parseConfig(value: unknown, baseDir = process.cwd()): PortConfig
       if (modelPresets === undefined) throw new Error(`app.voice.${field} requires named modelPresets`);
       if (!Object.hasOwn(modelPresets, preset)) {
         throw new Error(`app.voice.${field} must name an entry in modelPresets`);
+      }
+      if (field === "preset" && !appPresetInfos(Object.entries(modelPresets).map(([name, entry]) => ({ name, ...entry })))
+        .some((entry) => entry.name === preset)) {
+        throw new Error("app.voice.preset must be listable in app hello.presets");
       }
     }
   }

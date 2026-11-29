@@ -147,9 +147,18 @@ export function Chat({ store, conn }: { store: Store; conn: Connection }) {
       next.fail("threadLimit");
       return;
     }
+    if (store.callForkPoint(from) === null) {
+      next.fail("noForkPoint");
+      return;
+    }
     await next.start();
     if (next.ended) return;
-    const target = await conn.openCallThread(CALL_TITLE, store.callForkPoint(from), store.voicePreset);
+    const fork = store.callForkPoint(from);
+    if (fork === null) {
+      next.fail("noForkPoint");
+      return;
+    }
+    const target = await conn.openCallThread(CALL_TITLE, fork, store.voicePreset, next.setupSignal);
     // A hang-up meanwhile leaves the new thread as an ordinary, empty side thread.
     if (next.ended) return;
     if (target === undefined) {

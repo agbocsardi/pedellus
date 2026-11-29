@@ -876,7 +876,6 @@ export async function openGateway(config: PortConfig, context: Context, options:
     const gateway: Gateway = {
       harness: openedHarness,
       ...(config.app === undefined ? {} : createAppThreadRuntime({
-        harness: openedHarness,
         root,
         snapshots: contextHost.enabled,
         chatScopeForSession: sessions.chatScopeForSession,

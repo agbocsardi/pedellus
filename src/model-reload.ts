@@ -5,8 +5,8 @@
  * module classifies as reloadable: the default model (`model` or `modelPreset`), the finite model
  * allowlist, the named preset catalog (`modelPresets`), direct-mode `thinkingLevel`, and
  * `credentials`. Background model captures (digest, workers, episode summaries, vision handoff,
- * classifier), tools, channels, workspace context and MCP authority are startup-only: a candidate
- * that changes any of them is refused as unrelated instead of partially applied.
+ * classifier), voice presets, tools, channels, workspace context and MCP authority are startup-only:
+ * a candidate that changes any of them is refused instead of partially applied.
  *
  * The contract is deliberately narrow, because a reload rotates provider credentials and a model
  * catalog under whatever work is already admitted:
@@ -49,8 +49,8 @@ export type ModelReloadCompatibility = "unchanged" | "reloadable" | "mode" | "un
 
 /**
  * Startup-only configuration fields whose live captures would otherwise drift from the file.
- * A preset named by one of these references must keep its full entry: a background strategy was
- * resolved once at open and is deliberately not reconstructed by a foreground reload.
+ * A referenced preset must keep its full entry: the startup-bound feature is not rebuilt by
+ * a foreground reload, and an already connected call client may still use the advertised preset.
  */
 function pinnedPresetNames(config: PortConfig): readonly string[] {
   const names = new Set<string>();
@@ -58,6 +58,8 @@ function pinnedPresetNames(config: PortConfig): readonly string[] {
   if (config.workers?.preset !== undefined) names.add(config.workers.preset);
   if (config.episodeSummary?.preset !== undefined) names.add(config.episodeSummary.preset);
   if (config.visionHandoff?.describerPreset !== undefined) names.add(config.visionHandoff.describerPreset);
+  if (config.app?.voice?.preset !== undefined) names.add(config.app.voice.preset);
+  if (config.app?.voice?.summaryPreset !== undefined) names.add(config.app.voice.summaryPreset);
   return [...names];
 }
 
@@ -174,7 +176,7 @@ export function renderModelReloadNotice(result: ModelReloadResult): string {
           return "Model reload refused: the file changed beyond model presets, model selection and credential references, " +
             "so nothing was applied. Use /restart to apply tools, channels, workspace context, MCP or other startup configuration.";
         case "pinned":
-          return "Model reload refused: a preset is still pinned by background model configuration or vision handoff, " +
+          return "Model reload refused: a preset is still pinned by background model configuration, vision handoff or voice, " +
             "or a model still used by prepared or background work would leave the allowlist. Nothing was applied; " +
             "finish that work or keep the preset entry unchanged, then retry /reload.";
       }

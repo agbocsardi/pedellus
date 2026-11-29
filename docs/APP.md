@@ -224,6 +224,9 @@ cutoff agreeing; the enrollment record is the authority, and the registry's disp
 or new authority. Every other fork remains denied, and the exception is never
 conversation-wide: a key naming anything but an ordinary chat or a validated enrolled
 app fork is refused at ingress, before it can become a cron owner or receive chat policy.
+The call UI's `thread.create {from, requireActiveContext: true}` additionally refuses a cutoff
+older than the source's active native head, in the same transaction as the fork. Ordinary
+explicit forks can still use history. This extra check only narrows admission.
 
 ## Protocol and delivery
 
@@ -457,7 +460,10 @@ thread and a refused or unknown preset send nothing. `/new` appends a context en
 touch the stored model selection, so it sends no `model` event.
 Presets are bounded on the wire (at most 50; an entry whose name or `provider/model` is
 unprintable, contains whitespace or is too long is dropped) and a `model` event only names a
-listed preset, otherwise `null`. Known gap: a CLI `/reload` that changes presets or resets
+listed preset, otherwise `null`. An applied `model <name>` reports the requested listed alias
+if its provider, model and thinking level match the effective selection; other mapped-thread
+reports use the first listed equivalent. `app.voice.preset` must fit the list at config load.
+Known gap: a CLI `/reload` that changes presets or resets
 selections is not pushed to connected apps; they see it on their next `hello`.
 
 ## Owner questions

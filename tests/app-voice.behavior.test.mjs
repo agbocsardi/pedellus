@@ -13,6 +13,7 @@ import {
   APP_CHAT_SESSION_KEY,
   APP_LIMITS,
   WebSocket,
+  appFilesState,
   appState,
   context,
   deviceClient,
@@ -28,7 +29,7 @@ import {
 } from './fixtures/app-harness.mjs';
 
 const { SpeechSegmenter, speakable } = await import(new URL('../dist/channels/voice-speech.js', import.meta.url).href);
-const { WavStream } = await import(new URL('../dist/channels/voice-mistral.js', import.meta.url).href);
+const { MistralTts, WavStream } = await import(new URL('../dist/channels/voice-mistral.js', import.meta.url).href);
 const { createVoiceCalls, ACK_FILLERS, PROGRESS_FILLERS } = await import(
   new URL('../dist/channels/app-voice.js', import.meta.url).href
 );
@@ -63,7 +64,7 @@ test('app.voice is opt-in with documented defaults and strict bounds', () => {
   assert.throws(() => app({ apiKeyEnv: 'K', language: 'hu' }), /not a recognized option/u);
 });
 
-test('app.voice.preset must name a configured model preset', () => {
+test('app.voice.preset must name a listable configured model preset', () => {
   const { model: _model, allowedModels: _allowed, ...rest } = BASE;
   const named = { ...rest, modelPresets: { deep: BASE.model, quick: BASE.model }, modelPreset: 'deep' };
   const app = (raw, voice) => parseConfig({ ...raw, app: { port: 43190, staticRoot: '/p', voice } }, '/tmp').app;
@@ -75,6 +76,10 @@ test('app.voice.preset must name a configured model preset', () => {
   assert.equal(app(named, { apiKeyEnv: 'K', summaryPreset: 'quick' }).voice.summaryPreset, 'quick');
   assert.throws(() => app(named, { apiKeyEnv: 'K', summaryPreset: 'slow' }), /app\.voice\.summaryPreset must name an entry/u);
   assert.throws(() => app(BASE, { apiKeyEnv: 'K', summaryPreset: 'quick' }), /app\.voice\.summaryPreset requires named modelPresets/u);
+  const overflow = { ...named, modelPresets: Object.fromEntries(Array.from({ length: 51 }, (_, i) =>
+    [i === 0 ? 'deep' : `preset_${i}`, BASE.model])) };
+  assert.throws(() => app(overflow, { apiKeyEnv: 'K', preset: 'preset_50' }), /must be listable/u);
+  assert.equal(app(overflow, { apiKeyEnv: 'K', summaryPreset: 'preset_50' }).voice.summaryPreset, 'preset_50');
 });
 
 test('speech shaping speaks whole sentences without markdown, code or URLs', () => {
@@ -327,6 +332,142 @@ test('handback waits for the call answer and returns to the recorded source with
   }
 });
 
+test('quiet cron/native outputs and attachment enrichment never cross into voice handback', { timeout: 30_000 }, async () => {
+  const { createCronFoundation, CronJobsDoc } = await import('../dist/automation/cron.js');
+  const { cronOwnerFor } = await import('../dist/automation/operator.js');
+  const fake = await fakeMistral({ utterances: [['Begin call [breath]']] });
+  try {
+    await withVoiceChannel('provenance', {
+      configured: true, baseUrl: fake.url, voice: { summaryPreset: 'recap' }, store: { ...handbackStore, cron: true },
+      async media({ directory, workspace }) {
+        const uvPath = join(directory, 'synthetic-uv');
+        await writeFile(uvPath, '#!/bin/sh\nprintf "%s" "PRIVATE-LOCAL-TRANSCRIPT"\n', { mode: 0o700 });
+        return { workspace, directory: 'media', transcription: { uvPath } };
+      },
+    }, async ({ store, base, cookie }) => {
+      const device = deviceClient(base, cookie);
+      await device.open();
+      let call;
+      try {
+        const thread = await createCallFork(device);
+        const session = `app:chat:${thread}`;
+        const conversation = await store.gateway.conversationFor(session, context);
+        store.script([
+          () => fauxAssistantMessage('First owner answer.'),
+          () => fauxAssistantMessage('PRIVATE-CRON-OUTPUT.'),
+          () => fauxAssistantMessage('PRIVATE-NATIVE-OUTPUT.'),
+          () => fauxAssistantMessage('Last owner answer.'),
+          () => fauxAssistantMessage('Call complete.'),
+        ]);
+        call = await voiceClient(base, cookie);
+        call.send({ type: 'start', thread });
+        await call.waitFor((frame) => frame.type === 'ready', 'call ready');
+        call.sendAudio(Buffer.alloc(3_200));
+        await device.wait(() => device.events('message').some((event) => event.text === 'First owner answer.'), 'spoken owner answer');
+
+        // Schedule directly through the same foundation used by the live gateway, on the call
+        // thread rather than the app cron tool's usual redirect to Main.
+        const receipt = await createCronFoundation({}).schedule(cronOwnerFor(session), conversation, {
+          mode: 'origin', silent: true, message: 'PRIVATE-CRON-INPUT', idempotencyKey: 'voice-provenance',
+          schedule: { kind: 'after', afterMs: 50 },
+        }, context);
+        await untilAsync(async () => (await store.gateway.harness.snapshot(CronJobsDoc, conversation.id, context))
+          .jobs.find((job) => job.id === receipt.jobId)?.lastOutcome?.status === 'ok', 'quiet cron run completed');
+        assert.deepEqual(await store.gateway.cronOutbox.list(session, context), []);
+        const native = await conversation.submit({ type: 'input', content: 'PRIVATE-NATIVE-INPUT' }, context);
+        assert.equal((await native.wait(context)).status, 'done');
+
+        const upload = await fetch(`${base}/v1/upload`, {
+          method: 'POST', headers: { cookie, 'content-type': 'audio/wav', 'x-filename': 'PRIVATE-NAME.wav' },
+          body: Buffer.concat([wavHeader(16_000), Buffer.alloc(320)]),
+        });
+        assert.equal(upload.status, 201);
+        const { id } = await upload.json();
+        const attachment = (await appFilesState(store.gateway)).uploads.find((item) => item.id === id);
+        await handbackRequest(device, 'typed', 'send', { thread, key: 'typed', text: 'Only my typed body.', attachments: [id] });
+        await device.wait(() => device.events('settled').some((event) => event.key === 'typed'), 'attachment send settled');
+        await until(() => fake.spoken.includes('Last owner answer.'), 'next owner answer spoken');
+        assert.deepEqual(fake.spoken, ['First owner answer.', 'Last owner answer.']);
+        const prompt = userTexts(store.captured).at(-1);
+        for (const value of ['PRIVATE-NAME.wav', attachment.path, 'PRIVATE-LOCAL-TRANSCRIPT']) assert.ok(prompt.includes(value));
+
+        // Acknowledge and prune the original durable echo before hang-up. The call has already
+        // captured the original body by exact committed submission identity, not by text matching.
+        const cursor = Math.max(...device.events('message').map((event) => event.cursor));
+        await handbackRequest(device, 'ack', 'ack', { cursor });
+        assert.ok((await appState(store.gateway)).floor >= cursor);
+        call.send({ type: 'end' });
+        await call.waitClosed();
+        await device.wait(() => device.events('message').some(isHandback), 'handback delivered');
+        const summaries = store.captured.filter(isSummaryRequest);
+        assert.equal(summaries.length, 1);
+        const excerpt = userTexts(summaries)[0];
+        assert.match(excerpt, /User: Begin call\s+Assistant: First owner answer\.\s+User: Only my typed body\.\s+Assistant: Last owner answer\./u);
+        assert.doesNotMatch(excerpt, /PRIVATE-|Voice call:|\[breath\]/u);
+        assert.equal(excerpt.includes(attachment.path), false);
+      } finally {
+        call?.terminate();
+        await device.close();
+      }
+    });
+  } finally {
+    await fake.close();
+  }
+});
+
+test('handback is unavailable when a placed owner input has no proven original body', { timeout: 20_000 }, async () => {
+  const fake = await fakeMistral({ utterances: [['Later spoken input.']] });
+  const entering = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const missing = 'Pre-call input with a pruned echo.';
+  try {
+    await withVoiceChannel('missing-original', {
+      configured: true, baseUrl: fake.url, voice: { summaryPreset: 'recap' }, store: handbackStore,
+      gateway: (gateway) => ({
+        ...gateway,
+        async beforeOwnerInput(session, id, content, ctx) {
+          if (content === missing) {
+            entering.resolve();
+            await release.promise;
+          }
+          return gateway.beforeOwnerInput(session, id, content, ctx);
+        },
+      }),
+    }, async ({ store, base, cookie }) => {
+      const device = deviceClient(base, cookie);
+      await device.open();
+      let call;
+      try {
+        const thread = await createCallFork(device);
+        await handbackRequest(device, 'queued', 'send', { thread, key: 'queued', text: missing });
+        await entering.promise;
+        const echo = () => device.events('message').find((event) => event.key === 'queued');
+        await device.wait(echo, 'queued send echoed');
+        await handbackRequest(device, 'ack', 'ack', { cursor: echo().cursor });
+        assert.equal((await appState(store.gateway)).events.some((event) => event.id === 'send:queued'), false);
+        call = await voiceClient(base, cookie);
+        call.send({ type: 'start', thread });
+        await call.waitFor((frame) => frame.type === 'ready', 'call ready before input placement');
+        release.resolve();
+        call.sendAudio(Buffer.alloc(3_200));
+        await call.waitFor((frame) => frame.type === 'heard' && frame.final, 'admitted spoken input');
+        call.send({ type: 'end' });
+        await call.waitClosed();
+        await device.wait(() => device.events('message').some(isHandback), 'unavailable notice');
+        assert.match(device.events('message').find(isHandback).text, /summary unavailable/u);
+        assert.equal(store.captured.filter(isSummaryRequest).length, 0);
+      } finally {
+        release.resolve();
+        call?.terminate();
+        await device.close();
+      }
+    });
+  } finally {
+    release.resolve();
+    await fake.close();
+  }
+});
+
 for (const summaryEnabled of [true, false]) {
   test(`socket close hands back honestly when ${summaryEnabled ? 'the model fails' : 'summaries are disabled'}`,
     { timeout: 30_000 }, async () => {
@@ -459,6 +600,55 @@ test('a dead speech session is replaced, a receive error closes only its socket,
     await fake.close();
   }
 });
+
+test('TTS checks the outbound frame budget before sending the append or flush', { timeout: 10_000 }, async () => {
+  const fake = await fakeMistral({ utterances: [] });
+  let tts;
+  try {
+    tts = await MistralTts.open({ baseUrl: fake.url, apiKey: API_KEY }, { model: 'tts', voice: 'v' }, {
+      onAudio() {}, onDone() {}, onFailure() {},
+    });
+    assert.equal(tts.speak('x'.repeat(1024 * 1024)), 'limit');
+    assert.equal(tts.speak('Still in order.'), 'sent');
+    await until(() => fake.spoken.length > 0, 'bounded speech sent');
+    assert.deepEqual(fake.spoken, ['Still in order.']);
+  } finally {
+    tts?.close();
+    await fake.close();
+  }
+});
+
+for (const saturated of [false, true]) {
+  test(`stalled synthesis ends honestly on ${saturated ? 'the outstanding sentence cap' : 'the completion deadline'}`,
+    { timeout: 20_000 }, async () => {
+      const fake = await fakeMistral({ utterances: [['First.'], ['More.']], stallSpeech: true });
+      try {
+        await withVoiceChannel('tts-stall', { configured: true, baseUrl: fake.url }, async ({ store, base, cookie, timers }) => {
+          const call = await voiceClient(base, cookie);
+          try {
+            store.script([
+              () => fauxAssistantMessage('Never completed.'),
+              () => fauxAssistantMessage(Array.from({ length: 32 }, (_, i) => `Sentence ${i} continues.`).join(' ')),
+            ]);
+            call.send({ type: 'start', thread: 'main' });
+            await call.waitFor((frame) => frame.type === 'ready', 'call ready');
+            call.sendAudio(Buffer.alloc(3_200));
+            await until(() => fake.spoken.length === 1, 'first pending synthesis');
+            if (saturated) call.sendAudio(Buffer.alloc(3_200));
+            else assert.equal(timers.fire(20_000), 1);
+            await call.waitFor((frame) => frame.type === 'error' && frame.error === (saturated ? 'limit' : 'provider'), 'synthesis failure');
+            await call.waitClosed();
+            assert.equal(timers.pending(20_000).length, 0);
+            assert.deepEqual(fake.spoken, ['Never completed.']);
+          } finally {
+            call.terminate();
+          }
+        });
+      } finally {
+        await fake.close();
+      }
+    });
+}
 
 test('a stale idle does not disable barge-in, and a miscounted idle or bad audio is a protocol close', { timeout: 30_000 }, async () => {
   const fake = await fakeMistral({ utterances: [['Hi.'], ['Wait.'], ['Third.']] });
@@ -722,25 +912,63 @@ test('a fast reply with no partials is spoken before the steered input after it'
   }
 });
 
-test('hello reports the call preset', { timeout: 20_000 }, async () => {
+test('hello reports the call preset and its model control confirms an effective alias', { timeout: 20_000 }, async () => {
   const rawConfig = (raw) => {
     const { model: _model, allowedModels: _allowed, ...rest } = raw;
     return parseConfig({
       ...rest,
-      modelPresets: { deep: { provider: 'fixture', modelId: 'alpha' }, quick: { provider: 'fixture', modelId: 'beta' } },
+      modelPresets: {
+        deep: { provider: 'fixture', modelId: 'alpha' },
+        earlierAlias: { provider: 'fixture', modelId: 'beta', thinkingLevel: 'off' },
+        quick: { provider: 'fixture', modelId: 'beta' },
+      },
       modelPreset: 'deep',
     }, '/tmp');
   };
   await withVoiceChannel('voice-hello', {
     configured: true, baseUrl: 'ws://127.0.0.1:9', voice: { preset: 'quick' }, store: { rawConfig },
-  }, async ({ base, cookie }) => {
+  }, async ({ store, base, cookie }) => {
     const device = deviceClient(base, cookie);
     await device.open();
-    device.send({ type: 'req', id: 'h1', op: 'hello', v: 2, cursor: null });
-    await device.wait(() => device.response('h1') !== undefined, 'hello reply');
-    assert.equal(device.response('h1').voice, true);
-    assert.equal(device.response('h1').voicePreset, 'quick');
-    await device.close();
+    try {
+      const hello = await handbackRequest(device, 'h1', 'hello', { v: 2, cursor: null });
+      assert.equal(hello.voice, true);
+      assert.equal(hello.voicePreset, 'quick');
+      const { thread } = await handbackRequest(device, 'create', 'thread.create', { key: 'preset-thread' });
+      await device.wait(() => device.events('model').some((event) => event.thread === thread && event.preset === 'deep'), 'initial model');
+      await handbackRequest(device, 'switch', 'control', { thread, command: 'model', args: 'quick' });
+      await device.wait(() => device.events('model').some((event) => event.thread === thread && event.preset === 'quick'),
+        'confirmation under the requested alias');
+      assert.deepEqual(await store.gateway.selectedModel(`app:chat:${thread}`, context),
+        { provider: 'fixture', modelId: 'beta', thinkingLevel: 'off' });
+    } finally {
+      await device.close();
+    }
+  });
+});
+
+test('a guarded call fork cannot cross a committed New context while an explicit history fork can', { timeout: 20_000 }, async () => {
+  await withVoiceChannel('call-context', { configured: false }, async ({ base, cookie }) => {
+    const device = deviceClient(base, cookie);
+    await device.open();
+    try {
+      await createCallFork(device);
+      const from = { thread: 'main', messageId: device.events('message').find((event) => event.key === 'anchor' && event.role === 'assistant').id };
+      await handbackRequest(device, 'new', 'control', { command: 'new' });
+      await device.wait(() => device.events('divider').some((event) => event.reason === 'new'), 'New context applied');
+      device.send({ type: 'req', id: 'old-call', op: 'thread.create', key: 'old-call', from, requireActiveContext: true });
+      await device.wait(() => device.response('old-call') !== undefined, 'stale call fork refused');
+      assert.equal(device.response('old-call').error, 'bad_request');
+      await handbackRequest(device, 'history-fork', 'thread.create', { key: 'history-fork', from });
+      await handbackRequest(device, 'fresh', 'send', { key: 'fresh', text: 'A fresh example.' });
+      const fresh = () => device.events('message').find((event) => event.key === 'fresh' && event.role === 'assistant');
+      await device.wait(fresh, 'fresh answer');
+      await handbackRequest(device, 'fresh-call', 'thread.create', {
+        key: 'fresh-call', from: { thread: 'main', messageId: fresh().id }, requireActiveContext: true,
+      });
+    } finally {
+      await device.close();
+    }
   });
 });
 
@@ -913,27 +1141,29 @@ function manualTimers() {
  * A channel with one paired device; `configured` adds `app.voice` pointed at the fake (plus
  * `voice` fields), `gateway` wraps the gateway the adapter runs on. Filler timers are manual.
  */
-async function withVoiceChannel(label, { configured, baseUrl, voice = {}, store: storeOptions = {}, gateway }, body) {
+async function withVoiceChannel(label, { configured, baseUrl, voice = {}, store: storeOptions = {}, gateway, media }, body) {
   const store = await openAppStore(label, {
     ...storeOptions,
     appBlock: configured ? { voice: { apiKeyEnv: 'SYNTHETIC_VOICE_KEY', streamingDelayMs: 80, ...voice } } : {},
   });
   const timers = manualTimers();
-  const app = startApp(store, {
-    ...(configured ? {
-      voice: store.config.app.voice,
-      voiceProvider: { baseUrl, env: { SYNTHETIC_VOICE_KEY: API_KEY }, schedule: timers.schedule },
-    } : {}),
-    ...(gateway === undefined ? {} : { gateway: gateway(store.gateway) }),
-  });
+  let app;
   try {
+    app = startApp(store, {
+      ...(media === undefined ? {} : { media: await media(store) }),
+      ...(configured ? {
+        voice: store.config.app.voice,
+        voiceProvider: { baseUrl, env: { SYNTHETIC_VOICE_KEY: API_KEY }, schedule: timers.schedule },
+      } : {}),
+      ...(gateway === undefined ? {} : { gateway: gateway(store.gateway) }),
+    });
     const base = `http://127.0.0.1:${await app.port}`;
     const created = await store.gateway.appConsole.console().pair('phone');
     const exchange = await postPair(base, created.code, 'phone');
     assert.equal(exchange.status, 204);
     await body({ store, base, cookie: exchange.cookie.split(';')[0], timers });
   } finally {
-    await app.stop();
+    await app?.stop();
     await store.close();
   }
 }
@@ -970,7 +1200,7 @@ async function voiceClient(base, cookie) {
 }
 
 /** A minimal fake of both Mistral realtime sockets, following the documented session protocol. */
-async function fakeMistral({ utterances, badAudioFlushes = 0, silentSpeech = false }) {
+async function fakeMistral({ utterances, badAudioFlushes = 0, silentSpeech = false, stallSpeech = false }) {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await new Promise((resolve) => server.once('listening', resolve));
   const fake = {
@@ -1008,6 +1238,7 @@ async function fakeMistral({ utterances, badAudioFlushes = 0, silentSpeech = fal
       if (tts && message.type === 'input_text.flush') {
         fake.spoken.push(pending);
         pending = '';
+        if (stallSpeech) return;
         if (silentSpeech) return send({ type: 'speech.audio.done', usage: {} });
         if (flushes++ < badAudioFlushes) {
           return send({ type: 'speech.audio.delta', audio_data: Buffer.from('NOTAWAVEFILE....').toString('base64') });

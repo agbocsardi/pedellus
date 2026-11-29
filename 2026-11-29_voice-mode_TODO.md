@@ -20,8 +20,10 @@ Design: `docs/VOICE.md`. Branch: `voice-mode`. Delete this file before merging.
 - [ ] Consider checking `app.voice.apiKeyEnv` at gateway start like other credentials
 - [x] First reviews (GPT-6.2 Sol): gateway 11 findings, PWA 7 findings — all fixed by Opus agents and merged
 - [x] Final review of the whole branch (GPT-6.2 Sol): 7 findings, fixed and merged
-- [ ] Re-review after the final fixes (Pi openai-codex/gpt-6.2-sol high)
-- [ ] Remaining untested paths: start deadline, buffer limits, refused-admission caption, queued-epoch barge-in
+- [x] Fix six actionable findings from the independent review of voice mode and handback
+- [x] Verify the review fixes offline (targeted behavior suites, typecheck, both builds, PWA runtime checks)
+- [ ] Fresh independent review after these fixes (Pi openai-codex/gpt-6.2-sol high)
+- [ ] Remaining untested paths: server start deadline, real stalled TTS TCP writes, refused-admission caption, queued-epoch barge-in, browser mic lifecycle
 
 ## Log
 
@@ -48,3 +50,13 @@ Main checkout switched back to `main` because pedellus.service runs from it.
 Added call handback in a separate worktree: source-thread notice, optional one-shot recap, and
 passive context on the next admitted source message. Typecheck, builds, and 99 targeted tests
 passed offline. No deployed gateway changes.
+
+Fixed the independent review's six findings: exact native commit provenance for speech and
+recap, original app echo rather than enriched input for recap, effective preset alias
+confirmation, call forks fenced by New context, TTS bounds, and whole-step setup deadlines.
+Stored partials may lag up to one second; a call fork also refuses an anchor discarded by
+compaction. Added offline regressions including quiet origin cron, native input, local
+transcription, pruned/missing echoes, preset aliases, reset fencing and stalled TTS. All 225
+targeted tests, gateway typecheck/build, PWA build, and five ad hoc PWA fork/setup runtime checks
+passed. Fresh independent review and live Mistral/browser verification remain pending. No
+deployed gateway changes.

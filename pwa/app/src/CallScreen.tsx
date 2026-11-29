@@ -16,7 +16,7 @@ const FAILURE_TEXT: Record<VoiceFailure, string> = {
   unavailable: "Voice calls aren’t set up on this gateway",
   provider: "The voice provider failed",
   thread: "This thread can’t take a call",
-  limit: "Call time limit reached",
+  limit: "Call limit reached",
   replaced: "Call continued elsewhere",
   unpaired: "This device is no longer paired",
   protocol: "The call failed on a protocol error",
@@ -28,6 +28,7 @@ const FAILURE_TEXT: Record<VoiceFailure, string> = {
   unsupported: "This browser can’t make voice calls",
   callThread: "Couldn’t open a thread for the call",
   threadLimit: "Archive a side thread to start a call",
+  noForkPoint: "Send a message and wait for an answer in the new context before calling",
 };
 
 const phaseText = (state: VoiceSnapshot, agentName: string) => {

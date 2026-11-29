@@ -17,6 +17,8 @@ const SESSION_SETUP_MS = 10_000;
 const MAX_PROVIDER_MESSAGE_BYTES = 8 * 1024 * 1024;
 /** Audio not yet written to the transcription socket beyond this fails the session. */
 const MAX_STT_BUFFERED_BYTES = 1024 * 1024;
+/** Unwritten text/flush frames for realtime synthesis must fit this budget. */
+const MAX_TTS_BUFFERED_BYTES = 1024 * 1024;
 /** A WAV header that has not completed within this many bytes is not a header Mistral sends. */
 const MAX_WAV_HEADER_BYTES = 64 * 1024;
 
@@ -246,11 +248,18 @@ export class MistralTts {
   }
 
   /** Speak one sentence as its own generation. */
-  speak(text: string): void {
+  speak(text: string): "sent" | "closed" | "limit" {
     const ws = this.session.ws;
-    if (ws.readyState !== WebSocket.OPEN) return;
-    ws.send(JSON.stringify({ type: "input_text.append", text }));
-    ws.send(JSON.stringify({ type: "input_text.flush" }));
+    if (ws.readyState !== WebSocket.OPEN) return "closed";
+    const append = JSON.stringify({ type: "input_text.append", text });
+    const flush = JSON.stringify({ type: "input_text.flush" });
+    // Include both frames and their maximum masked header overhead before sending either.
+    if (ws.bufferedAmount + Buffer.byteLength(append) + Buffer.byteLength(flush) + 28 > MAX_TTS_BUFFERED_BYTES) {
+      return "limit";
+    }
+    ws.send(append);
+    ws.send(flush);
+    return "sent";
   }
 
   close(): void {

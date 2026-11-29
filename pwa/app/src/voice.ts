@@ -16,7 +16,7 @@ export type VoiceFailure =
   | "unavailable" // the gateway has no `app.voice` (error frame `unavailable`, or close 4404)
   | "provider" // the speech provider failed
   | "thread" // the gateway refused the call on this thread
-  | "limit" // the call time limit was reached
+  | "limit" // the call's duration or output budget was exhausted
   | "replaced" // close 4409: a newer call took over
   | "unpaired" // close 4401: this device is not paired
   | "protocol" // close 4400: a frame broke the contract
@@ -27,7 +27,8 @@ export type VoiceFailure =
   | "network" // the socket failed or closed without saying why
   | "unsupported" // no WebSocket, no AudioWorklet, or no secure context to run one
   | "callThread" // the call's own thread could not be created or switched to its preset
-  | "threadLimit"; // every side thread slot is taken, so the call has no thread of its own
+  | "threadLimit" // every side thread slot is taken, so the call has no thread of its own
+  | "noForkPoint"; // the current episode has no answer after New context
 
 export type VoicePhase = "connecting" | "listening" | "speaking" | "ended";
 
@@ -184,6 +185,9 @@ export class VoiceCall {
   /** Bumped on every mute change; a captured frame from an older epoch is dropped. */
   private muteEpoch = 0;
   private started = false;
+  private readonly setup = new AbortController();
+  private readyTimer: ReturnType<typeof setTimeout> | undefined;
+  get setupSignal(): AbortSignal { return this.setup.signal; }
   /** Finished, for whatever reason: every method becomes a no-op. */
   private closed = false;
   /** The `error` frame's reason, kept until the close that follows it. */
@@ -271,7 +275,7 @@ export class VoiceCall {
   }
 
   /** The call could not get a thread of its own: end it before anything reached the gateway. */
-  fail(failure: "callThread" | "threadLimit") {
+  fail(failure: "callThread" | "threadLimit" | "noForkPoint") {
     if (!this.closed) this.finish(failure);
   }
 
@@ -427,6 +431,8 @@ export class VoiceCall {
     }
     ws.binaryType = "arraybuffer";
     this.ws = ws;
+    // Also bound connecting/handshakes when no close or ready frame ever reaches the browser.
+    this.readyTimer = setTimeout(() => this.finish("network"), 15_000);
     ws.onopen = () => { if (this.callThread !== null) this.send({ type: "start", thread: this.callThread }); };
     ws.onmessage = (event: MessageEvent<unknown>) => {
       if (typeof event.data === "string") this.onFrame(event.data);
@@ -458,6 +464,7 @@ export class VoiceCall {
     if (!frame || typeof frame !== "object") return;
     switch (frame.type) {
       case "ready":
+        clearTimeout(this.readyTimer);
         this.ready = true;
         this.settle();
         return;
@@ -483,7 +490,6 @@ export class VoiceCall {
 
   private onClose(code: number) {
     if (this.closed) return;
-    this.ws = null;
     this.finish(this.failure ?? closeFailure(code));
   }
 
@@ -512,11 +518,13 @@ export class VoiceCall {
   private finish(failure: VoiceFailure | null) {
     if (this.closed) return;
     this.closed = true;
+    this.setup.abort();
     this.publish({ phase: "ended", failure: failure ?? this.failure });
     this.cleanup();
   }
 
   private cleanup() {
+    clearTimeout(this.readyTimer);
     this.clearSources();
     this.muteEpoch++;
     this.capture?.node.port.postMessage({ mute: true, epoch: this.muteEpoch });
@@ -539,6 +547,7 @@ export class VoiceCall {
     this.output = null;
     const ws = this.ws;
     this.ws = null;
+    if (ws) ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
     if (ws && ws.readyState <= WebSocket.OPEN) {
       try {
         ws.close(1000);

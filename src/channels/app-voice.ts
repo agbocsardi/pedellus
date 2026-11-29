@@ -32,6 +32,9 @@ const ACK_AFTER_MS = 1_200;
 const PROGRESS_AFTER_MS = 4_500;
 /** A progress line is spoken at most this often. */
 const PROGRESS_EVERY_MS = 9_000;
+/** Unsent plus unacknowledged sentences, and the longest synthesis may go without a completion. */
+const MAX_TTS_OUTSTANDING = 32;
+const TTS_COMPLETION_MS = 20_000;
 
 /** Spoken acknowledgements (VOICE.md, Fillers): never the model's words, never in the transcript. */
 export const ACK_FILLERS: readonly string[] = [
@@ -57,7 +60,7 @@ function ackLine(last: string | undefined): string {
   return choices[Math.floor(Math.random() * choices.length)]!;
 }
 
-/** Start a filler timer; returns its cancel. */
+/** Start a filler or synthesis watchdog timer; returns its cancel. */
 export type VoiceSchedule = (run: () => void, ms: number) => () => void;
 
 const realSchedule: VoiceSchedule = (run, ms) => {
@@ -69,8 +72,9 @@ const realSchedule: VoiceSchedule = (run, ms) => {
 export interface VoiceHangup {
   readonly id: string;
   readonly thread: string;
-  readonly watermark: number;
   readonly durationMs: number;
+  /** Known at hang-up, even if another admission is stuck past the handback deadline. */
+  readonly alreadyAdmitted: boolean;
   /** True only if a spoken send committed, including one racing the hang-up. */
   readonly admitted: Promise<boolean>;
   readonly pendingKeys: readonly string[];
@@ -81,7 +85,9 @@ export interface VoiceCallHost {
   /** Whether `thread` is an open thread that can take a send now. */
   threadOpen(thread: string): boolean;
   /** The newest transcript entry of `thread`'s conversation (`-1` for none); read once, at `ready`. */
-  watermark(thread: string): Promise<number>;
+  watermark(thread: string, callId: string, signal: AbortSignal): Promise<number>;
+  /** Release this call's live provenance feed, unless hang-up already retained it for recap. */
+  finished?(callId: string): void;
   /**
    * Admit one utterance as an owner send from `deviceId`; `false` when it was refused, including
    * when the device is no longer live at the admission commit.
@@ -103,24 +109,20 @@ export interface VoiceCallOptions {
   readonly baseUrl?: string;
   /** Where `config.apiKeyEnv` is read at call start; defaults to `process.env`. */
   readonly env?: Readonly<Record<string, string | undefined>>;
-  /** Filler timers; tests drive them by hand. Defaults to unref'd `setTimeout`. */
+  /** Filler and watchdog timers; tests drive them by hand. Defaults to unref'd `setTimeout`. */
   readonly schedule?: VoiceSchedule;
 }
 
 /**
- * The delivery's taps identify a generation by Durable's transcript, not by its text: every
- * generation ends by committing one assistant entry (its answer, a tool-calling answer, or an
- * aborted or failed attempt), and entry ids are store-wide and increasing. So a generation is named
- * by the newest assistant entry before it (`after`, `-1` for none), and it is finished, at most
- * once, by its own committed entry (`entry`). The taps offer every committed assistant entry in
- * entry order before a live frame of the generation after it; the call speaks each one newer than
- * its watermark (the newest entry when it became ready) exactly once, and a live frame only once
- * the entry naming its generation was finished, so answers are spoken in transcript order.
+ * The proven call feed identifies a generation by the preceding assistant entry (`after`, `-1`
+ * for none), not by its text. Its own committed entry (`entry`) finishes it once. An unproven or
+ * failed entry advances the cursor silently, and a generation that ends without an entry is
+ * reset explicitly. Committed entries are offered before the next live frame to preserve order.
  */
 export interface VoiceCalls {
   onSocket(socket: AppVoiceSocket, hooks: AppVoiceHooks): void;
-  /** Whether a call is listening on `thread`, so the adapter can skip work for the taps. */
-  listening(thread: string): boolean;
+  /** Discard a generation that ended without committing an assistant entry. */
+  resetGeneration(thread: string): void;
   /** The committed partial text of the live generation after assistant entry `after`. */
   live(thread: string, after: number, text: string): void;
   /**
@@ -206,7 +208,7 @@ interface Call {
   /** Binary audio frames sent to the app; an `idle` counting fewer predates some of them. */
   sentFrames: number;
   interruptedNext: boolean;
-  generation?: Generation;
+  generation?: Generation | undefined;
   /** The newest transcript entry when the call became ready; no entry at or below it is spoken. */
   watermark: number;
   /** The newest assistant entry already finished; anything at or before it is stale. */
@@ -216,6 +218,7 @@ interface Call {
   /** Sentences waiting in `speech`, and ones handed to the current speech session not yet done. */
   queued: number;
   inFlight: number;
+  cancelSynthesis?: (() => void) | undefined;
   /** Answer sentences queued so far; a filler queued before a newer one is dropped. */
   answerSentences: number;
   /** The running tool step's tool (`""` unknown), `undefined` outside a tool step. */
@@ -281,7 +284,9 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
     call.cancelAck?.();
     call.cancelProgress?.();
     call.progressHold?.();
+    clearSynthesis(call);
     call.abort.abort();
+    host.finished?.(call.id);
     call.stt?.close();
     void call.tts?.then((tts) => tts.close(), () => undefined);
     call.socket.close(code);
@@ -291,12 +296,23 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
   const hangup = (call: Call): void => {
     if (!call.ended && call.ready && call.thread !== undefined && (call.admitted || call.admissions.size > 0)) {
       host.hangup?.({
-        id: call.id, thread: call.thread, watermark: call.watermark, durationMs: performance.now() - call.readyAt,
+        id: call.id, thread: call.thread, durationMs: performance.now() - call.readyAt,
+        alreadyAdmitted: call.admitted,
         admitted: Promise.all(call.admissions.values()).then((results) => call.admitted || results.includes(true)),
         pendingKeys: [...call.admissions.keys()],
       });
     }
     end(call);
+  };
+
+  const clearSynthesis = (call: Call): void => {
+    call.cancelSynthesis?.();
+    call.cancelSynthesis = undefined;
+  };
+  const watchSynthesis = (call: Call): void => {
+    if (call.inFlight > 0 && call.cancelSynthesis === undefined) {
+      call.cancelSynthesis = schedule(() => end(call, "provider"), TTS_COMPLETION_MS);
+    }
   };
 
   const openTts = (call: Call): Promise<MistralTts> => {
@@ -315,7 +331,11 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
       },
       onDone() {
         if (call.ended || call.tts !== opening) return;
-        call.inFlight = Math.max(0, call.inFlight - 1);
+        if (call.inFlight > 0) {
+          call.inFlight -= 1;
+          clearSynthesis(call);
+          watchSynthesis(call);
+        }
         syncProgress(call);
       },
       // An established speech session that drops (an idle close included) is only discarded: the
@@ -324,6 +344,7 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
         if (call.tts !== opening) return;
         call.tts = undefined;
         call.inFlight = 0;
+        clearSynthesis(call);
         syncProgress(call);
       },
     });
@@ -340,6 +361,8 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
    * it, so it never delays the model's own words; a barge-in drops either.
    */
   const speak = (call: Call, sentence: string, filler = false): void => {
+    if (call.ended) return;
+    if (call.queued + call.inFlight >= MAX_TTS_OUTSTANDING) return end(call, "limit");
     const epoch = call.epoch;
     if (!filler) {
       call.answerSentences += 1;
@@ -356,11 +379,16 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
       const session = call.tts ?? openTts(call);
       const tts = await session;
       // A barge-in while the session opened drops this sentence too.
-      if (!live()) return;
-      tts.speak(sentence);
-      // Counted until its generation is done, unless the session was discarded meanwhile.
-      if (call.tts === session) call.inFlight += 1;
-    }).catch(() => undefined).finally(() => {
+      if (!live() || call.tts !== session) return;
+      const sent = tts.speak(sentence);
+      if (sent === "limit") return end(call, "limit");
+      if (sent === "sent") {
+        call.inFlight += 1;
+        watchSynthesis(call);
+      }
+    }).catch(() => {
+      if (call.epoch === epoch && !call.ended) end(call, "provider");
+    }).finally(() => {
       call.queued -= 1;
       syncProgress(call);
     });
@@ -423,6 +451,7 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
     const stale = call.tts;
     call.tts = undefined;
     call.inFlight = 0;
+    clearSynthesis(call);
     void stale?.then((tts) => tts.close(), () => undefined);
     send(call, { type: "stop" });
     // A fresh session is opened now so the next answer does not wait for the handshake. It is
@@ -538,7 +567,7 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
     }
     let watermark: number;
     try {
-      watermark = await host.watermark(thread);
+      watermark = await host.watermark(thread, call.id, call.abort.signal);
     } catch {
       call.stt.close();
       return end(call, "thread");
@@ -639,8 +668,9 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
       });
       hooks.onClosed((fromPeer) => fromPeer ? hangup(call) : end(call));
     },
-    listening(thread) {
-      return callOn(thread) !== undefined;
+    resetGeneration(thread) {
+      const call = callOn(thread);
+      if (call !== undefined) call.generation = undefined;
     },
     live(thread, after, text) {
       const call = callOn(thread);

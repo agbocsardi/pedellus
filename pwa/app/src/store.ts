@@ -80,7 +80,7 @@ export class Store {
   // Status is live; hello resends it rather than replaying it from storage.
   private statuses = new Map<ThreadId, LiveStatus>();
   // Model presets are live too: hello resends each thread's selection.
-  private models = new Map<ThreadId, string | null>();
+  private models = new Map<ThreadId, { readonly preset: string | null }>();
   // A running turn's tool steps are live as well: `activity` replaces them per thread and
   // `settled` (or the answer that carries the same list) ends them.
   private activities = new Map<ThreadId, ActivityEvent>();
@@ -650,33 +650,38 @@ export class Store {
    * Where a call forks `thread` (VOICE.md, The call thread): its newest answer to a send (an
    * assistant message with a `key`). An answer always has a committed transcript entry and comes
    * after every input it answered; an agent-sent file or a notice has none, so neither can anchor
-   * a fork.
+   * a fork. `null` means New context landed and there is no answer in that episode yet;
+   * `undefined` means the loaded thread has neither an answer nor a New context divider.
    */
-  callForkPoint(thread: ThreadId): ThreadOrigin | undefined {
+  callForkPoint(thread: ThreadId): ThreadOrigin | null | undefined {
     const events = this.events.get(thread) ?? [];
-    for (let i = events.length - 1; i >= 0; i--) {
+    const divider = events.findLastIndex((event) => event.event === "divider" && event.reason === "new");
+    // An old answer's app delivery may lag behind a native reset. After a known divider,
+    // require the answer's own input echo on this side too; a late reply isn't fresh.
+    const fresh = divider < 0 ? undefined : new Set(events.slice(divider + 1).flatMap((event) =>
+      event.event === "message" && event.role === "user" && event.key !== undefined ? [event.key] : []));
+    for (let i = events.length - 1; i > divider; i--) {
       const ev = events[i];
-      if (ev.event === "message" && ev.role === "assistant" && ev.key !== undefined) {
+      if (ev.event === "message" && ev.role === "assistant" && ev.key !== undefined &&
+          (fresh === undefined || fresh.has(ev.key))) {
         return { thread, messageId: ev.id };
       }
     }
-    return undefined;
+    return divider < 0 ? undefined : null;
   }
 
-  /** Resolves `true` once `ready()` holds after a store change, `false` after `ms` without. */
-  until(ready: () => boolean, ms: number): Promise<boolean> {
+  /** Wait for a store change satisfying `ready`, or the caller's shared deadline/cancellation. */
+  until(ready: () => boolean, signal: AbortSignal): Promise<boolean> {
     return new Promise((resolve) => {
-      if (ready()) {
-        resolve(true);
-        return;
-      }
+      if (signal.aborted || ready()) return resolve(!signal.aborted);
       const stop = (result: boolean) => {
-        clearTimeout(timer);
+        signal.removeEventListener("abort", cancel);
         unsubscribe();
         resolve(result);
       };
-      const timer = setTimeout(() => stop(false), ms);
+      const cancel = () => stop(false);
       const unsubscribe = this.subscribe(() => { if (ready()) stop(true); });
+      signal.addEventListener("abort", cancel, { once: true });
     });
   }
 
@@ -717,7 +722,9 @@ export class Store {
   }
 
   /** Confirmed preset: a name, null (custom model), or undefined (not reported yet). */
-  model(thread: ThreadId): string | null | undefined { return this.models.get(thread); }
+  model(thread: ThreadId): string | null | undefined { return this.modelEvent(thread)?.preset; }
+  /** Identity changes on each received model event, even if it names the same preset. */
+  modelEvent(thread: ThreadId) { return this.models.get(thread); }
   pendingModel(thread: ThreadId): string | undefined { return this.pendingModels.get(thread); }
 
   resetModels() {
@@ -773,7 +780,7 @@ export class Store {
   }
 
   setModel(ev: Pick<ModelEvent, "thread" | "preset">) {
-    this.models.set(ev.thread, ev.preset);
+    this.models.set(ev.thread, { preset: ev.preset });
     this.pendingModels.delete(ev.thread);
     this.changed(null);
   }

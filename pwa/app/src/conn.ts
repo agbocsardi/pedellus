@@ -36,7 +36,7 @@ export type ConnectionEvents = {
   onThreadCreated?: (thread: ThreadId, from: ThreadId) => void;
 };
 
-/** How long each step of opening a call thread may wait for the gateway's confirming event. */
+/** How long each call-thread step may take, from sending the request through confirmation. */
 const CALL_SETUP_MS = 10_000;
 const BASE_DELAY_MS = 1_000;
 const MAX_DELAY_MS = 30_000;
@@ -173,19 +173,48 @@ export class Connection {
    * refusal, a lost reply or no confirmation within `CALL_SETUP_MS`. Nothing is retried: a thread
    * created before a later step failed stays an ordinary, empty side thread.
    */
-  async openCallThread(title: string, from: ThreadOrigin | undefined, preset: string | undefined) {
-    const created = await this.mutate({
-      type: "req", id: this.id(), op: "thread.create", key: crypto.randomUUID().replaceAll("-", ""), title,
-      ...(from ? { from } : {}),
+  async openCallThread(title: string, from: ThreadOrigin | undefined, preset: string | undefined, signal: AbortSignal) {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return undefined;
+    const thread = await this.callSetupStep(ws, signal, async (step) => {
+      const created = await this.mutate({
+        type: "req", id: this.id(), op: "thread.create", key: crypto.randomUUID().replaceAll("-", ""), title,
+        ...(from ? { from, requireActiveContext: true } : {}),
+      }, step);
+      if (!created?.ok || typeof created.thread !== "string") return undefined;
+      return await this.store.until(() => this.store.canWrite(created.thread), step) ? created.thread : undefined;
     });
-    if (this.disposed || !created?.ok || typeof created.thread !== "string") return undefined;
-    const thread = created.thread;
-    if (!await this.store.until(() => this.store.canWrite(thread), CALL_SETUP_MS) || this.disposed) return undefined;
-    if (preset === undefined) return thread;
-    const switched = await this.mutate({ type: "req", id: this.id(), op: "control", thread, command: "model", args: preset });
-    if (this.disposed || !switched?.ok) return undefined;
-    // A refused preset is answered by a notice and sends no `model` event, so it times out here.
-    return await this.store.until(() => this.store.model(thread) === preset, CALL_SETUP_MS) ? thread : undefined;
+    if (thread === undefined || preset === undefined) return thread;
+    return this.callSetupStep(ws, signal, async (step) => {
+      const before = this.store.modelEvent(thread);
+      const switched = await this.mutate({ type: "req", id: this.id(), op: "control", thread, command: "model", args: preset }, step);
+      if (!switched?.ok) return undefined;
+      // An accepted command is not an applied effect. Require a new confirmation of the effective
+      // selection (it may arrive before the reply), not an old value for a newly created fork.
+      return await this.store.until(() => {
+        const current = this.store.modelEvent(thread);
+        return current !== before && current?.preset === preset;
+      }, step) ? thread : undefined;
+    });
+  }
+
+  private async callSetupStep<T>(ws: WebSocket, signal: AbortSignal, run: (step: AbortSignal) => Promise<T>): Promise<T | undefined> {
+    if (signal.aborted || this.disposed || this.ws !== ws || ws.readyState !== WebSocket.OPEN) return undefined;
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    const timer = setTimeout(cancel, CALL_SETUP_MS);
+    signal.addEventListener("abort", cancel, { once: true });
+    ws.addEventListener("close", cancel, { once: true });
+    try {
+      const result = await run(controller.signal);
+      return controller.signal.aborted || this.disposed || this.ws !== ws ? undefined : result;
+    } catch {
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", cancel);
+      ws.removeEventListener("close", cancel);
+    }
   }
 
   rename(thread: ThreadId, title: string) {
@@ -246,9 +275,23 @@ export class Connection {
     });
   }
 
-  private mutate<O extends Op>(frame: RequestOf<O>): Promise<ResponseMap[O] | undefined> {
+  private mutate<O extends Op>(frame: RequestOf<O>, signal?: AbortSignal): Promise<ResponseMap[O] | undefined> {
     return new Promise((resolve) => {
-      if (this.store.connState !== "open" || !this.request(frame, resolve)) resolve(undefined);
+      if (signal?.aborted || this.store.connState !== "open") return resolve(undefined);
+      const finish = (res?: ResponseMap[O]) => {
+        signal?.removeEventListener("abort", cancel);
+        resolve(res);
+      };
+      const cancel = () => {
+        this.pending.delete(frame.id);
+        finish();
+      };
+      try {
+        if (!this.request(frame, finish)) return finish();
+      } catch {
+        return finish();
+      }
+      signal?.addEventListener("abort", cancel, { once: true });
     });
   }
 
