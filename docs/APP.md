@@ -421,14 +421,16 @@ Unread state is shared by every paired device. `read {thread, upTo}` says the ow
 thread (open or archived) up to durable cursor `upTo`; the gateway keeps the highest `upTo` per
 thread in the app channel state (`reads`) and, only when it rises, appends one durable
 `read {cursor, thread, upTo}` event that every device replays. A lower or equal `upTo` is a bare
-`ok` with nothing appended (and no commit). An unknown thread or an `upTo` that is not a cursor below
+`ok` with no durable change. An unknown thread or an `upTo` that is not a cursor below
 the head is `bad_request`. A read never admits input and never starts a turn.
 
 The PWA sends `read` when it marks a thread viewed past the shared cursor, and after each reconnect
 resends the view marks the gateway does not have yet (viewed offline, or before this existed). A
 `read` event raises the device's own view mark, stored with the shared cursor in its `view` row
 rather than the event log, so local retention never drops it. A device paired after the gateway
-trimmed a thread's `read` event sees that thread's older messages as unread.
+trimmed a thread's `read` event sees that thread's older messages as unread. A mark the gateway
+refuses with `bad_request` is treated as shared and not resent; a stream closed with `4400` while a
+`read` was in flight (an older gateway without the op) stops the app sending `read` until reload.
 
 ## Controls
 

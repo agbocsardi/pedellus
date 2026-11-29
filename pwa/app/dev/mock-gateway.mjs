@@ -323,6 +323,7 @@ function unreadFor(token) {
     if (ev.cursor <= acked || ev.event !== "message") continue;
     if (ev.role !== "assistant" && ev.role !== "notice") continue;
     if (ev.part && ev.part.i !== 0) continue;
+    if (ev.cursor <= (threads.get(ev.thread)?.read ?? 0)) continue;
     n++;
   }
   return Math.min(n, PUSH_UNREAD_CAP);
@@ -967,7 +968,7 @@ function onStream(ws, token) {
       case "read": {
         // The owner's read cursor per thread, shared by every device; only a rise is appended.
         const { upTo } = frame;
-        if (!thread || !Number.isSafeInteger(upTo) || upTo < 1 || upTo > cursor) return invalid();
+        if (frame.thread === undefined || !thread || !Number.isSafeInteger(upTo) || upTo < 1 || upTo > cursor) return invalid();
         reply(ws, frame.id, true);
         if (upTo > (thread.read ?? 0)) {
           thread.read = upTo;

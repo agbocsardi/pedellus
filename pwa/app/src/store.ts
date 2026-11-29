@@ -712,8 +712,15 @@ export class Store {
     if (!this.replayReady || cursor <= (this.viewed.get(thread) ?? 0)) return;
     this.viewed.set(thread, cursor);
     this.changed(thread);
-    void this.db?.put("view", this.viewMark(thread)).catch(console.error);
+    void this.putViewMark(thread).catch(console.error);
     if (cursor > (this.sharedRead.get(thread) ?? 0)) this.onRead?.(thread, cursor);
+  }
+
+  /** The gateway refused this mark; treat it as shared so it is not resent on every reconnect. */
+  settleRead(thread: ThreadId, cursor: number) {
+    if (cursor <= (this.sharedRead.get(thread) ?? 0)) return;
+    this.sharedRead.set(thread, cursor);
+    void this.putViewMark(thread).catch(console.error);
   }
 
   /** Threads this device viewed past the gateway's shared read cursor, e.g. while offline. */
@@ -721,9 +728,18 @@ export class Store {
     return [...this.viewed].filter(([thread, cursor]) => cursor > (this.sharedRead.get(thread) ?? 0));
   }
 
-  private viewMark(thread: ThreadId): ViewMark {
-    const shared = this.sharedRead.get(thread);
-    return { thread, cursor: this.viewed.get(thread) ?? 0, ...(shared === undefined ? {} : { shared }) };
+  /**
+   * Write this thread's view row as the field-wise max of the stored row and memory, so another
+   * window's older in-memory marks can never lower it.
+   */
+  private async putViewMark(thread: ThreadId) {
+    if (!this.db) return;
+    const tx = this.db.transaction("view", "readwrite");
+    const stored = await tx.store.get(thread);
+    const cursor = Math.max(stored?.cursor ?? 0, this.viewed.get(thread) ?? 0);
+    const shared = Math.max(stored?.shared ?? 0, this.sharedRead.get(thread) ?? 0);
+    const mark: ViewMark = { thread, cursor, ...(shared > 0 ? { shared } : {}) };
+    await Promise.all([tx.store.put(mark), tx.done]);
   }
 
   /** A `read` event: the owner saw `thread` up to `upTo` on some device. Only ever rises. */
@@ -733,7 +749,7 @@ export class Store {
     this.changed(thread);
     if (!this.db || this.durableWriteFailed) return false;
     try {
-      await this.db.put("view", this.viewMark(thread));
+      await this.putViewMark(thread);
       return true;
     } catch (err) {
       this.durableWriteFailed = true;

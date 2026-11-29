@@ -59,6 +59,8 @@ export class Connection {
   private pending = new Map<string, (res?: AnyReply) => void | Promise<void>>();
   /** The highest `read.upTo` sent per thread whose reply is still owed. */
   private readsInFlight = new Map<ThreadId, number>();
+  /** A stream closed as a protocol violation with a `read` in flight: an older gateway; stop sending it. */
+  private readUnsupported = false;
   private attempt = 0;
   private sending = new Set<string>();
   private creating = new Set<string>();
@@ -248,10 +250,12 @@ export class Connection {
    * durable `read` event, and a mark not shared yet is resent on the next open stream.
    */
   read(thread: ThreadId, upTo: number) {
-    if (this.store.connState !== "open" || (this.readsInFlight.get(thread) ?? 0) >= upTo) return;
+    if (this.readUnsupported || this.store.connState !== "open" || (this.readsInFlight.get(thread) ?? 0) >= upTo) return;
     this.readsInFlight.set(thread, upTo);
-    const sent = this.request({ type: "req", id: this.id(), op: "read", thread, upTo }, () => {
+    const sent = this.request({ type: "req", id: this.id(), op: "read", thread, upTo }, (res) => {
       if (this.readsInFlight.get(thread) === upTo) this.readsInFlight.delete(thread);
+      // A mark the gateway will never take (a thread or cursor it no longer has) stops being offered.
+      if (res && !res.ok && res.error === "bad_request") this.store.settleRead(thread, upTo);
     });
     if (!sent) this.readsInFlight.delete(thread);
   }
@@ -503,6 +507,8 @@ export class Connection {
 
   private closed(code: number) {
     this.ws = null;
+    if (code === CLOSE.protocol && this.readsInFlight.size > 0) this.readUnsupported = true;
+    this.readsInFlight.clear();
     for (const handler of this.pending.values()) void handler();
     this.pending.clear();
     clearTimeout(this.pingWatch);
