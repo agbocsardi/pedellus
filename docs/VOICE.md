@@ -1,0 +1,116 @@
+# Voice calls (app channel)
+
+A voice call is a hands-free conversation with the agent from the installed app. It is a thin
+layer on the app channel: speech becomes an ordinary owner `send` on one thread, and the agent's
+streamed answer becomes speech. The agent loop, its authority and its transcript are unchanged.
+
+Status: experimental, English only, Mistral only. The provider protocol is implemented from
+Mistral's documentation and exercised against a local fake. A live call against Mistral has not
+been verified yet.
+
+## Shape
+
+```
+PWA (mic 16 kHz PCM, speaker)
+  │  GET /v1/voice — WebSocket, same device cookie as /v1/stream; binary audio frames, nothing durable
+  ▼
+gateway voice session (src/channels/app-voice.ts)
+  ├─ Mistral realtime STT socket ── turn.end ──▶ admitSend(device, thread, text, voice) — the normal path
+  │                                                         │
+  │                                          Durable run, unchanged (whenBusy: steer)
+  │                                                         │
+  └─ Mistral realtime TTS socket ◀── sentences ◀── the delivery's live partials (100 ms commits)
+```
+
+- **Authority.** A spoken utterance is admitted by the same `admitSend` as a typed `send` from the
+  same paired device: same bounds, echo event, pending record, idempotency key and question
+  settlement. The voice socket grants nothing else. There is no second model, no speech-to-speech
+  brain and no audio in the transcript; only text reaches Durable.
+- **Input framing.** The pending (model-facing) text gets a fixed prefix saying the input was
+  spoken, transcribed automatically (may be misheard) and that the reply will be read aloud, so it
+  should be brief spoken prose without markdown, code or URLs, with one short sentence before slow
+  tool work. After a barge-in the prefix also says the previous spoken reply was cut off. The
+  durable echo keeps the owner's exact words.
+- **Busy mode.** Voice sends always ask for `whenBusy: "steer"`; the shared owner-run check still
+  decides, exactly as for a configured `followUpMode: "steer"`.
+- **Output.** While a call is open on a thread, the app delivery that owns that thread's live run
+  feeds every committed partial (not the 700 ms preview coalescing) to the call, and the settled
+  answer last. The call speaks only complete sentences, per generation, with markdown removed;
+  fenced code is replaced by one "the code is in the chat" sentence. Text before a tool call is
+  spoken when its generation commits it. The chat still gets the normal `preview`, `activity` and
+  final `message` events, so the call doubles as a written record.
+- **Barge-in.** When the first words of a new utterance arrive while the app is still playing, the gateway closes the
+  TTS socket (Mistral documents no cancel message) and sends `stop`; the app drops its playback
+  queue. The rest of that generation is never spoken. The next utterance is marked interrupted.
+- **Fillers.** None from the gateway; the app plays a soft tone while the thread is `thinking` or
+  `tool` and nothing is playing. No model call is made for them.
+
+## Configuration
+
+```json
+"app": {
+  "voice": {
+    "apiKeyEnv": "MISTRAL_API_KEY",
+    "voice": "voice_1787"
+  }
+}
+```
+
+Absent `app.voice` keeps every voice code path unloaded, `hello` omits `voice` and `/v1/voice`
+closes `4404`. Fields:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `apiKeyEnv` | required | Environment variable holding the Mistral API key, read when a call starts |
+| `sttModel` | `voxtral-mini-transcribe-realtime-3-0` | Realtime transcription model |
+| `ttsModel` | `voxtral-mini-tts-3-0` | Realtime speech model |
+| `voice` | `voice_447` | Preset voice id |
+| `streamingDelayMs` | `480` | STT `target_streaming_delay_ms` (80–1200 in steps of 80, or 2400) |
+| `maxCallMinutes` | `60` | A call is ended after this long |
+
+The language is fixed to English (`language: "en"`). Turn detection uses Mistral's defaults.
+
+## Wire protocol (`GET /v1/voice`)
+
+The upgrade is always completed; an unknown or revoked cookie closes `4401`, a malformed frame
+`4400`, and a gateway without `app.voice` closes `4404`. One call per gateway: a second call
+closes the older one with `4409`.
+
+App → gateway:
+
+- Text `{"type":"start","thread":"<id>"}` first, exactly once. The thread must be open.
+- Binary frames: PCM s16le, 16 kHz, mono, at most 32 000 bytes (1 s) each, only after `ready`.
+- Text `{"type":"idle"}` whenever the app's playback queue has drained, so the gateway knows a
+  new utterance is not a barge-in.
+- Text `{"type":"end"}` hangs up (closing the socket does the same).
+
+Gateway → app:
+
+- `{"type":"ready"}` once both provider sessions are configured.
+- `{"type":"heard","text":"…","final":false|true}` the current utterance as a caption; `final`
+  when it was admitted.
+- `{"type":"format","sampleRate":N}` before the first audio of each format change.
+- Binary frames: PCM s16le mono at the last announced rate.
+- `{"type":"stop"}` drop everything queued for playback (barge-in).
+- `{"type":"error","error":"unavailable"|"provider"|"thread"|"limit"}` then close `1000`.
+
+## Bounds and failure
+
+- The API key is read from `apiKeyEnv` at call start and only sent in the provider's
+  `Authorization` header. It never reaches a frame, log line, transcript or model.
+- Nothing is retried. A provider failure ends the call with `error: "provider"`; an utterance is
+  admitted at most once (its key is derived from the call id and turn index), so a drop after
+  admission leaves an ordinary turn whose answer lands in the chat.
+- An utterance is bounded to `LIMITS.sendTextChars`; a longer one is cut at that bound.
+- No audio is stored anywhere.
+
+## Known gaps
+
+- Not yet verified against the live Mistral API; Mistral's TTS PCM sample format is not
+  documented, so the gateway requests WAV and reads each generation's header.
+- iOS stops a web app's audio when the screen locks or the app is backgrounded; a call needs the
+  screen on. There is no system call UI.
+- What the owner actually heard before a barge-in is approximate: the transcript keeps the whole
+  generated reply.
+- Owner questions (`ask_user`) during a call are shown in the app, not spoken.
+- Scheduled results and notices arriving during a call are not spoken.

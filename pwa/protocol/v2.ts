@@ -80,6 +80,26 @@ export const CLOSE = {
   replaced: 4409,
 } as const;
 
+/** Voice calls over `GET /v1/voice` (v2.md, Voice calls). */
+export const VOICE = {
+  /** App → gateway audio: PCM s16le mono at this rate. */
+  inputSampleRate: 16_000,
+  /** One binary audio frame from the app; one second of input. */
+  maxAudioFrameBytes: 32_000,
+  /** One text frame in either direction. */
+  maxTextFrameBytes: 4_096,
+  /** Close code for a gateway without `app.voice`. */
+  notConfigured: 4404,
+} as const;
+export type VoiceClientFrame = { type: "start"; thread: ThreadId } | { type: "idle" } | { type: "end" };
+export type VoiceError = "unavailable" | "provider" | "thread" | "limit";
+export type VoiceServerFrame =
+  | { type: "ready" }
+  | { type: "heard"; text: string; final: boolean }
+  | { type: "format"; sampleRate: number }
+  | { type: "stop" }
+  | { type: "error"; error: VoiceError };
+
 export type ErrorCode = "bad_request" | "too_large" | "unsupported" | "not_ready" | "internal";
 export type ControlCommand = string;
 export type CommandInfo = { name: string; args?: string; summary: string; usage: string };
@@ -119,7 +139,11 @@ export type PushKeyResult = { key: string };
 /** Content-free Web Push payload; never message text. */
 export type PushPayload = { v: 2; thread: ThreadId; unread: number };
 
-export type HelloResult = { v: 2; device: string; head: number | null; agent: string; commands: CommandInfo[]; presets: PresetInfo[]; uploads: boolean };
+export type HelloResult = {
+  v: 2; device: string; head: number | null; agent: string; commands: CommandInfo[]; presets: PresetInfo[]; uploads: boolean;
+  /** Present and true only when the gateway accepts voice calls on `GET /v1/voice`. */
+  voice?: true;
+};
 export type SendResult = { duplicate: boolean };
 export type ThreadsResult = { threads: ThreadInfo[] };
 export type ThreadCreateResult = { thread: ThreadId; duplicate: boolean };
