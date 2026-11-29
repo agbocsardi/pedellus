@@ -147,6 +147,8 @@ export function startApp(store, options = {}) {
     ...(options.restart === undefined ? {} : { restart: options.restart }),
     ...(options.push === undefined ? {} : { push: options.push }),
     ...(media === undefined ? {} : { media }),
+    ...(options.voice === undefined ? {} : { voice: options.voice }),
+    ...(options.voiceProvider === undefined ? {} : { voiceProvider: options.voiceProvider }),
     now: () => clock.now,
     onListening: (bound) => portResolve(bound),
   }, scope.context);
