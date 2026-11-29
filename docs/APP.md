@@ -47,6 +47,7 @@ listener is loaded.
 | `avatarDir` | Optional absolute directory holding custom avatar sprites and app icons. Absent uses the built-in default robot avatar and icons. |
 | `threadBadges` | Optional boolean, default `false`. Explicit opt-in for classifier badges on side threads (`ThreadInfo.badge`); requires `classifierModel` and fails config load without it. |
 | `push` | Optional Web Push block: `{subject, publicKey, privateKeyEnv}`. Absent (or a private key variable that is unset at start) leaves every `push.*` request `unsupported` and sends nothing. `subject` is a `mailto:` or `https:` contact, `publicKey` is the base64url uncompressed P-256 VAPID public key, and `privateKeyEnv` names the environment variable holding the private key — the key itself is never in config. |
+| `voice` | Optional voice-call block (`docs/VOICE.md`): `{apiKeyEnv, sttModel?, ttsModel?, voice?, streamingDelayMs?, maxCallMinutes?}`. Absent leaves `hello.voice` out and closes `/v1/voice` with `4404`. The Mistral key is named by `apiKeyEnv` and read when a call starts. |
 
 Uploads and attachments are the existing top-level `media` opt-in — the same block Telegram uses —
 not a new `app` key: with it configured, `hello.uploads` is `true` and originals live under

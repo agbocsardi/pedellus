@@ -45,6 +45,12 @@ gateway voice session (src/channels/app-voice.ts)
 - **Fillers.** None from the gateway; the app plays a soft tone while the thread is `thinking` or
   `tool` and nothing is playing. No model call is made for them.
 
+Code: `src/channels/app-voice.ts` (the call), `src/channels/voice-mistral.ts` (provider sockets
+and WAV reading), `src/channels/voice-speech.ts` (sentences and markdown removal), the `/v1/voice`
+upgrade in `src/channels/app-listener.ts`, and two hooks in `src/channels/app.ts` (`admitSend`'s
+spoken framing, and the delivery's live/answer taps). Offline check:
+`tests/app-voice.behavior.test.mjs`.
+
 ## Configuration
 
 ```json

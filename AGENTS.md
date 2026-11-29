@@ -38,7 +38,7 @@ raw exceptions/payloads.
   `src/context/`, `src/execution/`, `src/auth/`, `src/help/`, `src/init/`, `src/doctor/` — one subsystem each.
 - `pwa/` — the installable web app for the `app` channel and the shared wire
   protocol (`pwa/protocol/`); its own notes are in `pwa/AGENTS.md`.
-- `docs/` — user onboarding (`docs/GETTING_STARTED.md`, `docs/SETUP_PROMPT.md`) and topic contracts (`docs/MCP.md`, `docs/WORKERS.md`, `docs/CRON.md`, `docs/MEMORY_RECALL.md`, `docs/HISTORY.md`, `docs/MODELS.md`, `docs/PROVIDERS.md`, `docs/CODEMODE.md`, `docs/WEB.md`, `docs/TOOLS.md`, `docs/EXECUTION.md`, …). Read the relevant one before changing a subsystem and keep it in sync.
+- `docs/` — user onboarding (`docs/GETTING_STARTED.md`, `docs/SETUP_PROMPT.md`) and topic contracts (`docs/MCP.md`, `docs/WORKERS.md`, `docs/CRON.md`, `docs/MEMORY_RECALL.md`, `docs/HISTORY.md`, `docs/MODELS.md`, `docs/PROVIDERS.md`, `docs/CODEMODE.md`, `docs/WEB.md`, `docs/TOOLS.md`, `docs/EXECUTION.md`, `docs/VOICE.md`, …). Read the relevant one before changing a subsystem and keep it in sync.
 - `plan/` — historical evidence, not a work queue.
 
 ## Core invariants
