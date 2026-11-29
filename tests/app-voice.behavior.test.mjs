@@ -180,10 +180,11 @@ test('/v1/voice refuses without a cookie and closes 4404 when voice is not confi
   });
 });
 
-test('a call admits spoken turns as owner sends and speaks the answer, and a barge-in stops it', { timeout: 30_000 }, async () => {
-  const fake = await fakeMistral({ utterances: [['What is ', 'the weather?'], ['Actually, ', 'never mind.']] });
+test('a call admits spoken turns as owner sends and speaks the answer, and a barge-in stops it', { timeout: 30_000 }, async (t) => {
+  const fake = await fakeMistral({ utterances: [['What is ', 'the weather?'], ['Actually, ', 'never mind.'], ['Stop.'], ['Thanks.']] });
+  const journal = collectJournal(t);
   try {
-    await withVoiceChannel('voice-call', { configured: true, baseUrl: fake.url }, async ({ store, base, cookie }) => {
+    await withVoiceChannel('voice-call', { configured: true, baseUrl: fake.url }, async ({ store, base, cookie, timers }) => {
       store.setAnswer('It is **sunny** today. See https://weather.example for more.');
       const call = await voiceClient(base, cookie);
       call.send({ type: 'start', thread: 'main' });
@@ -211,17 +212,37 @@ test('a call admits spoken turns as owner sends and speaks the answer, and a bar
       assert.doesNotMatch(firstInput, /interrupted/u);
       assert.match(firstInput, /\[emotion=X\] and\/or \[pace=Y\].*Emotions: amused,.*Sounds: um,/u);
 
-      // Speaking again before the app reported its playback drained is a barge-in.
+      // Speaking over the agent's audio no longer cuts it off: the fragment is dropped whole.
       store.setAnswer('Okay.');
+      call.sendAudio(Buffer.alloc(3_200));
+      await until(() => journal.of('app.voice.utterance_dropped').length === 1, 'the overlap dropped');
+      assert.deepEqual(journal.of('app.voice.utterance_dropped')[0].attributes, { reason: 'during_playback' });
+      assert.equal(call.frames.some((frame) => frame.type === 'stop'), false, 'no barge-in on stray words');
+      assert.equal(call.frames.filter((frame) => frame.type === 'heard' && frame.final).length, 1,
+        'and it is never admitted');
+      assert.equal(JSON.stringify(call.frames).includes('never mind'), false, 'nor captioned');
+
+      // A bare "stop" over the agent is the one spoken barge-in: it cuts the reply off and is
+      // never a turn itself.
       const ttsSessions = fake.ttsSessions;
       call.sendAudio(Buffer.alloc(3_200));
       await call.waitFor((frame) => frame.type === 'stop', 'stop');
+      await until(() => journal.of('app.voice.interrupted').length === 1, 'the keyword barge-in journaled');
+      assert.deepEqual(journal.of('app.voice.interrupted')[0].attributes, { reason: 'keyword' });
       await until(() => fake.ttsSessions > ttsSessions, 'a fresh speech session after the barge-in');
-      await call.waitFor((frame) => frame.type === 'heard' && frame.final && frame.text === 'Actually, never mind.',
-        'second utterance admitted');
+      assert.equal(call.frames.filter((frame) => frame.type === 'heard' && frame.final).length, 1,
+        '"stop" is never admitted');
+
+      // The app's drain answering the `stop` arms no echo tail (nothing played out), so speech
+      // right after it is an ordinary turn, marked as following the interrupted reply.
+      call.send({ type: 'idle', frames: call.audio.length });
+      call.sendAudio(Buffer.alloc(3_200));
+      await call.waitFor((frame) => frame.type === 'heard' && frame.final && frame.text === 'Thanks.',
+        'quiet utterance admitted');
       await until(() => userTexts(store.captured).length >= 2, 'second model input');
       assert.match(userTexts(store.captured).at(-1), /interrupted your previous spoken reply/u);
       await until(() => fake.spoken.includes('Okay.'), 'the next answer is spoken on the fresh session');
+      assert.equal(journal.of('app.voice.utterance_dropped').length, 1, 'a quiet utterance is not dropped');
 
       call.send({ type: 'end' });
       await call.waitClosed();
@@ -485,7 +506,7 @@ test('handback is unavailable when a placed owner input has no proven original b
           return gateway.beforeOwnerInput(session, id, content, ctx);
         },
       }),
-    }, async ({ store, base, cookie }) => {
+    }, async ({ store, base, cookie, timers }) => {
       const device = deviceClient(base, cookie);
       await device.open();
       let call;
@@ -497,10 +518,17 @@ test('handback is unavailable when a placed owner input has no proven original b
         await device.wait(echo, 'queued send echoed');
         await handbackRequest(device, 'ack', 'ack', { cursor: echo().cursor });
         assert.equal((await appState(store.gateway)).events.some((event) => event.id === 'send:queued'), false);
+        store.setAnswer('Noted.');
         call = await voiceClient(base, cookie);
         call.send({ type: 'start', thread });
         await call.waitFor((frame) => frame.type === 'ready', 'call ready before input placement');
         release.resolve();
+        // The pre-call input's answer is spoken first: wait for playback to drain (and its echo
+        // tail to pass) so the spoken input below is an ordinary turn, not an overlap.
+        await until(() => call.audio.length >= 1, 'the placed answer spoken');
+        call.send({ type: 'idle', frames: call.audio.length });
+        await until(() => timers.pending(80).length === 1, 'the echo tail armed');
+        timers.fire(80);
         call.sendAudio(Buffer.alloc(3_200));
         await call.waitFor((frame) => frame.type === 'heard' && frame.final, 'admitted spoken input');
         call.send({ type: 'end' });
@@ -571,7 +599,7 @@ test('a call speaks text before a tool call, repeats equal replies, drops a call
   try {
     await withVoiceChannel('voice-tools', {
       configured: true, baseUrl: fake.url, store: { tools: ['read'], files: { 'note.md': 'synthetic note\n' } },
-    }, async ({ store, base, cookie }) => {
+    }, async ({ store, base, cookie, timers }) => {
       store.script([
         () => fauxAssistantMessage([
           { type: 'text', text: 'Let me check.' },
@@ -590,6 +618,8 @@ test('a call speaks text before a tool call, repeats equal replies, drops a call
       assert.deepEqual(fake.spoken, ['Let me check.', 'Okay.'], 'the sentence before the tool call is spoken first');
       await until(() => call.audio.length >= 2, 'agent audio');
       call.send({ type: 'idle', frames: call.audio.length });
+      await until(() => timers.pending(80).length === 1, 'the echo tail armed');
+      timers.fire(80);
 
       // The callback-shaped utterance is closed by the next turn's start and dropped whole.
       call.sendAudio(Buffer.alloc(3_200));
@@ -599,6 +629,8 @@ test('a call speaks text before a tool call, repeats equal replies, drops a call
       await until(() => fake.spoken.filter((text) => text === 'Okay.').length === 2, 'the repeated reply');
       await until(() => call.audio.length >= 3, 'agent audio');
       call.send({ type: 'idle', frames: call.audio.length });
+      await until(() => timers.pending(80).length === 1, 'the echo tail armed again');
+      timers.fire(80);
 
       call.sendAudio(Buffer.alloc(3_200));
       await call.waitFor((frame) => frame.type === 'heard' && frame.final && frame.text.endsWith('end'), 'long utterance');
@@ -621,8 +653,9 @@ test('a call speaks text before a tool call, repeats equal replies, drops a call
   }
 });
 
-test('a dead speech session is replaced, a receive error closes only its socket, and a revoke ends the call', { timeout: 30_000 }, async () => {
+test('a dead speech session is replaced, a receive error closes only its socket, and a revoke ends the call', { timeout: 30_000 }, async (t) => {
   const fake = await fakeMistral({ utterances: [['Hello.'], ['Again.']], badAudioFlushes: 1 });
+  const journal = collectJournal(t);
   try {
     await withVoiceChannel('voice-failures', { configured: true, baseUrl: fake.url }, async ({ store, base, cookie }) => {
       // An oversized frame is a receive error on the gateway's socket: it closes, nothing crashes.
@@ -642,6 +675,12 @@ test('a dead speech session is replaced, a receive error closes only its socket,
       call.sendAudio(Buffer.alloc(3_200));
       await until(() => fake.spoken.length >= 2, 'second answer spoken');
       assert.ok(fake.ttsSessions > sessions, 'a fresh speech session for the next answer');
+      // The dropped session's lost sentences are counted, never named.
+      const dropped = journal.of('app.voice.tts_dropped');
+      assert.equal(dropped.length, 1);
+      assert.equal(typeof dropped[0].attributes['sentences.in_flight'], 'number');
+      assert.equal(typeof dropped[0].attributes['sentences.queued'], 'number');
+      assert.equal(journal.lines().join('\n').includes('Okay.'), false, 'no spoken text in a diagnostic');
       await until(() => call.audio.length >= 1, 'audio from the fresh session');
 
       assert.equal(await store.gateway.appConsole.console().revoke('phone'), 'revoked');
@@ -702,10 +741,11 @@ for (const saturated of [false, true]) {
     });
 }
 
-test('a stale idle does not disable barge-in, and a miscounted idle or bad audio is a protocol close', { timeout: 30_000 }, async () => {
-  const fake = await fakeMistral({ utterances: [['Hi.'], ['Wait.'], ['Third.']] });
+test('a stale idle arms no echo tail, "stop" still interrupts, and a miscounted idle or bad audio is a protocol close', { timeout: 30_000 }, async (t) => {
+  const fake = await fakeMistral({ utterances: [['Hi.'], ['Wait.'], ['stop'], ['Third.']] });
+  const journal = collectJournal(t);
   try {
-    await withVoiceChannel('voice-idle', { configured: true, baseUrl: fake.url }, async ({ store, base, cookie }) => {
+    await withVoiceChannel('voice-idle', { configured: true, baseUrl: fake.url }, async ({ store, base, cookie, timers }) => {
       // Audio before `ready` (here: before `start`) breaks the contract.
       const early = await voiceClient(base, cookie);
       early.sendAudio(Buffer.alloc(3_200));
@@ -718,20 +758,29 @@ test('a stale idle does not disable barge-in, and a miscounted idle or bad audio
       await call.waitFor((frame) => frame.type === 'ready', 'ready');
       call.sendAudio(Buffer.alloc(3_200));
       await until(() => call.audio.length >= 1, 'agent audio');
-      // An idle that predates the frame just received says nothing about it: still a barge-in.
+      // An idle that predates the frame just received says nothing about it: playback goes on, so
+      // the next fragment is an overlap and is dropped rather than barging in.
       call.send({ type: 'idle', frames: call.audio.length - 1 });
       call.sendAudio(Buffer.alloc(3_200));
-      await call.waitFor((frame) => frame.type === 'stop', 'barge-in despite the stale idle');
-      await until(() => fake.spoken.filter((text) => text === 'Okay.').length === 2, 'second answer spoken');
-      await until(() => call.audio.length >= 2, 'second answer audio');
+      await until(() => journal.of('app.voice.utterance_dropped').length === 1, 'the overlap dropped');
+      assert.deepEqual(journal.of('app.voice.utterance_dropped')[0].attributes, { reason: 'during_playback' });
+      assert.equal(call.frames.some((frame) => frame.type === 'stop'), false, 'a stray word does not barge in');
+      assert.equal(fake.spoken.filter((text) => text === 'Okay.').length, 1, 'and the answer is not spoken twice');
 
-      // An idle covering every frame sent ends playback: the next utterance is not a barge-in.
+      // "stop", though, still cuts the audible answer off, stale idle or not.
+      call.sendAudio(Buffer.alloc(3_200));
+      await call.waitFor((frame) => frame.type === 'stop', 'barge-in despite the stale idle');
+      assert.deepEqual(journal.of('app.voice.interrupted').map((event) => event.attributes.reason), ['keyword']);
+
+      // The drain answering the barge-in arms no echo tail: the next utterance is an ordinary
+      // turn, marked as following the interrupted reply.
       call.send({ type: 'idle', frames: call.audio.length });
       call.sendAudio(Buffer.alloc(3_200));
       await call.waitFor((frame) => frame.type === 'heard' && frame.final && frame.text === 'Third.', 'third utterance');
-      await until(() => userTexts(store.captured).length >= 3, 'third model input');
-      assert.doesNotMatch(userTexts(store.captured).at(-1), /interrupted/u);
+      await until(() => userTexts(store.captured).length >= 2, 'third model input');
+      assert.match(userTexts(store.captured).at(-1), /interrupted/u);
       assert.equal(call.frames.filter((frame) => frame.type === 'stop').length, 1);
+      assert.equal(journal.of('app.voice.utterance_dropped').length, 1, 'only the overlap was dropped');
 
       // Odd-length audio is not whole 16-bit samples.
       call.sendAudio(Buffer.alloc(3_201));
@@ -750,6 +799,118 @@ test('a stale idle does not disable barge-in, and a miscounted idle or bad audio
   }
 });
 
+test('the interrupt button cuts the reply off through the same barge-in as a spoken "stop"', { timeout: 30_000 }, async (t) => {
+  const fake = await fakeMistral({ utterances: [['Start.'], ['Again.']] });
+  const journal = collectJournal(t);
+  try {
+    await withVoiceChannel('voice-interrupt', { configured: true, baseUrl: fake.url }, async ({ store, base, cookie, timers }) => {
+      store.setAnswer('Okay.');
+      const call = await voiceClient(base, cookie);
+      call.send({ type: 'start', thread: 'main' });
+      await call.waitFor((frame) => frame.type === 'ready', 'ready');
+      call.sendAudio(Buffer.alloc(3_200));
+      await call.waitFor((frame) => frame.type === 'heard' && frame.final, 'utterance admitted');
+      await until(() => call.audio.length >= 1, 'agent audio');
+
+      // The tap while the answer plays is a barge-in, journalled as the button rather than a word.
+      const sessions = fake.ttsSessions;
+      call.send({ type: 'interrupt' });
+      await call.waitFor((frame) => frame.type === 'stop', 'stop');
+      await until(() => journal.of('app.voice.interrupted').length === 1, 'the button barge-in journaled');
+      assert.deepEqual(journal.of('app.voice.interrupted')[0].attributes, { reason: 'button' });
+      await until(() => fake.ttsSessions > sessions, 'a fresh speech session after it');
+
+      // The app's drain answering the `stop` played nothing out: no echo tail, so a question
+      // asked right away is a turn. A tap with nothing playing does nothing at all.
+      call.send({ type: 'idle', frames: call.audio.length });
+      call.send({ type: 'interrupt' });
+      call.sendAudio(Buffer.alloc(3_200));
+      await call.waitFor((frame) => frame.type === 'heard' && frame.final && frame.text === 'Again.', 'the next turn');
+      await until(() => userTexts(store.captured).length >= 2, 'the next model input');
+      assert.match(userTexts(store.captured).at(-1), /interrupted your previous spoken reply/u);
+      assert.equal(call.frames.filter((frame) => frame.type === 'stop').length, 1, 'a quiet tap stops nothing');
+      assert.equal(journal.of('app.voice.interrupted').length, 1, 'and is not journalled');
+      assert.equal(timers.pending(80).length, 0, 'no echo tail after a barge-in drain');
+      assert.equal(journal.of('app.voice.speech_played').length, 0, 'a cut-off reply is not reported as played');
+      call.send({ type: 'end' });
+      await call.waitClosed();
+    });
+  } finally {
+    await fake.close();
+  }
+});
+
+test('speech inside the playback echo tail is dropped, and a quiet "stop" is an ordinary turn', { timeout: 30_000 }, async (t) => {
+  const fake = await fakeMistral({ utterances: [['First.'], ['Echo.'], ['Stop.']] });
+  const journal = collectJournal(t);
+  try {
+    await withVoiceChannel('voice-echo', { configured: true, baseUrl: fake.url }, async ({ store, base, cookie, timers }) => {
+      store.setAnswer('Noted.');
+      const call = await voiceClient(base, cookie);
+      call.send({ type: 'start', thread: 'main' });
+      await call.waitFor((frame) => frame.type === 'ready', 'ready');
+      call.sendAudio(Buffer.alloc(3_200));
+      await call.waitFor((frame) => frame.type === 'heard' && frame.final, 'first utterance admitted');
+      await until(() => call.audio.length >= 1, 'agent audio');
+
+      // The app reported the drain; for one streaming delay the room may still echo it.
+      call.send({ type: 'idle', frames: call.audio.length });
+      await until(() => timers.pending(80).length === 1, 'the echo tail armed');
+      call.sendAudio(Buffer.alloc(3_200));
+      await until(() => journal.of('app.voice.utterance_dropped').length === 1, 'the tail fragment dropped');
+      assert.deepEqual(journal.of('app.voice.utterance_dropped')[0].attributes, { reason: 'during_playback' });
+      assert.equal(JSON.stringify(call.frames).includes('Echo'), false, 'and never captioned');
+
+      // Past the tail the owner is plainly talking: a bare "stop" is then an ordinary turn.
+      timers.fire(80);
+      call.sendAudio(Buffer.alloc(3_200));
+      await call.waitFor((frame) => frame.type === 'heard' && frame.final && frame.text === 'Stop.', 'quiet stop admitted');
+      await until(() => userTexts(store.captured).length >= 2, 'its model input');
+      assert.doesNotMatch(userTexts(store.captured).at(-1), /interrupted/u);
+      assert.equal(call.frames.some((frame) => frame.type === 'stop'), false, 'no barge-in on a quiet stop');
+      assert.equal(journal.of('app.voice.interrupted').length, 0);
+      call.send({ type: 'end' });
+      await call.waitClosed();
+    });
+  } finally {
+    await fake.close();
+  }
+});
+
+test('voice diagnostics are content-free and report one generation per reply', { timeout: 30_000 }, async (t) => {
+  const fake = await fakeMistral({ utterances: [['Private words here.']] });
+  const journal = collectJournal(t);
+  try {
+    await withVoiceChannel('voice-journal', { configured: true, baseUrl: fake.url }, async ({ store, base, cookie }) => {
+      store.setAnswer('A spoken answer.');
+      const call = await voiceClient(base, cookie);
+      call.send({ type: 'start', thread: 'main' });
+      await call.waitFor((frame) => frame.type === 'ready', 'ready');
+      call.sendAudio(Buffer.alloc(3_200));
+      await until(() => journal.of('app.voice.speech_started').length === 1, 'first audio reported');
+      await until(() => call.audio.length >= 1, 'agent audio');
+      call.send({ type: 'idle', frames: call.audio.length });
+      await until(() => journal.of('app.voice.speech_played').length === 1, 'playback reported');
+
+      const opened = journal.of('app.voice.tts_opened');
+      assert.equal(opened.length, 1, 'one handshake for one reply');
+      assert.equal(typeof opened[0].attributes['handshake.ms'], 'number');
+      assert.equal(typeof journal.of('app.voice.speech_started')[0].attributes['elapsed.ms'], 'number');
+      const played = journal.of('app.voice.speech_played')[0].attributes;
+      assert.equal(typeof played['elapsed.ms'], 'number');
+      assert.equal(played.frames, 1, 'one audio frame for the one spoken sentence');
+      // Numbers and fixed names only: no transcript, no answer text, no audio, no provider payload.
+      const lines = journal.lines().join('\n');
+      for (const secret of ['Private words here', 'A spoken answer']) assert.equal(lines.includes(secret), false, secret);
+      assert.equal(/audio_data|input_text|speech\.audio|NOTAWAVEFILE/u.test(lines), false, 'no provider payload');
+      call.send({ type: 'end' });
+      await call.waitClosed();
+    });
+  } finally {
+    await fake.close();
+  }
+});
+
 test('overlong and long callback-shaped utterances are dropped whole, and captions are neither resent nor overwritten', { timeout: 30_000 }, async () => {
   // Over the callback check's own length bound but within the send bound.
   const longCallback = `https://login.example/cb?state=s1&code=LONG-SECRET&pad=${'a'.repeat(9_000)}`;
@@ -761,7 +922,7 @@ test('overlong and long callback-shaped utterances are dropped whole, and captio
       ['Alpha.'], ['Beta', ' words.']],
   });
   try {
-    await withVoiceChannel('voice-long', { configured: true, baseUrl: fake.url }, async ({ store, base, cookie }) => {
+    await withVoiceChannel('voice-long', { configured: true, baseUrl: fake.url }, async ({ store, base, cookie, timers }) => {
       store.setAnswer('Okay.');
       const call = await voiceClient(base, cookie);
       call.send({ type: 'start', thread: 'main' });
@@ -783,7 +944,12 @@ test('overlong and long callback-shaped utterances are dropped whole, and captio
       assert.deepEqual(hello.map((frame) => frame.text), ['Hello', 'Hello there.']);
 
       // The next utterance's words arrive while this one is still being admitted: its own
-      // final caption must not overwrite them.
+      // final caption must not overwrite them. Playback of the answer drained first, and its echo
+      // tail passed, so these two are ordinary speech and not an overlap.
+      await until(() => call.audio.length >= 1, 'the answer audio');
+      call.send({ type: 'idle', frames: call.audio.length });
+      await until(() => timers.pending(80).length === 1, 'the echo tail armed');
+      timers.fire(80);
       const seen = call.frames.length;
       call.sendAudio(Buffer.alloc(3_200));
       call.sendAudio(Buffer.alloc(3_200));
@@ -1048,6 +1214,8 @@ test('a slow answer gets one spoken acknowledgement, a fast one none, and no fil
       await until(() => fake.spoken.includes('Okay.'), 'the answer after it');
       await until(() => call.audio.length >= 2, 'both played');
       call.send({ type: 'idle', frames: call.audio.length });
+      await until(() => timers.pending(80).length === 1, 'the echo tail armed');
+      timers.fire(80);
 
       store.setAnswer('Fine.');
       call.sendAudio(Buffer.alloc(3_200));
@@ -1164,6 +1332,20 @@ function holdFirstSettlement(gateway, release) {
       return key === APP_CHAT_SESSION_KEY ? chat(conversation) : conversation;
     },
   });
+}
+
+/**
+ * Journal events from the gateway's `console.info` lines (docs/VOICE.md, Diagnostics), so a check
+ * waits on a diagnostic instead of on elapsed time.
+ */
+function collectJournal(t) {
+  const events = [];
+  t.mock.method(console, 'info', (line) => {
+    const text = String(line);
+    if (!text.startsWith('pedellus journal: ')) return;
+    events.push(JSON.parse(text.slice('pedellus journal: '.length)));
+  });
+  return { events, lines: () => events.map((event) => JSON.stringify(event)), of: (name) => events.filter((event) => event.event === name) };
 }
 
 /**

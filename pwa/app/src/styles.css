@@ -2613,6 +2613,13 @@ input#pair-code {
   background: var(--danger);
   color: #fff;
 }
+/* Three controls on a narrow phone (mute, interrupt, hang up): tighten the gap rather than push
+   past the safe-area padding. */
+@media (max-width: 360px) {
+  .call-controls {
+    gap: 18px;
+  }
+}
 .call-done {
   min-height: 52px;
   padding: 0 30px;

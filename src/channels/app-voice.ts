@@ -169,6 +169,14 @@ interface Generation {
   muted: boolean;
   /** Its committed entry was fed; later frames of it are stale. */
   done: boolean;
+  /** When its first answer sentence was queued (`undefined` for a generation that never spoke). */
+  queuedAt?: number | undefined;
+  /** When its first audio frame left for the app; also the start of the playback diagnostic. */
+  firstAudioAt?: number | undefined;
+  /** Audio frames sent to the app while this was the live generation (a filler's included). */
+  audioFrames: number;
+  /** Its playback-complete drain was journalled; it is not reported again. */
+  reported: boolean;
 }
 
 interface Call {
@@ -189,6 +197,11 @@ interface Call {
   connection?: MistralConnection;
   /** Text of the utterance being heard, whitespace included. */
   heard: string;
+  /**
+   * Its first words arrived over agent audio or the playback echo tail: it never barges in on them
+   * and is never captioned; at its end it is dropped, unless it said nothing but "stop".
+   */
+  overlapped: boolean;
   /** Index of the utterance being heard; bumped when one is finalized. */
   utterance: number;
   /** The utterance whose caption the app shows; an older one's final caption is not sent over it. */
@@ -205,6 +218,10 @@ interface Call {
   readonly admissions: Map<string, Promise<boolean>>;
   /** Agent audio was sent and the app has not reported its playback drained since. */
   audible: boolean;
+  /** Playback drained less than the echo tail ago: an utterance starting now is still overlapped. */
+  echoTail: boolean;
+  /** The pending echo-tail deadline; cleared by new audio, another drain, or the end of the call. */
+  cancelEcho?: (() => void) | undefined;
   /** Binary audio frames sent to the app; an `idle` counting fewer predates some of them. */
   sentFrames: number;
   interruptedNext: boolean;
@@ -235,6 +252,17 @@ function urlShaped(text: string): boolean {
   if (/\s/u.test(text)) return false;
   return /^https?:\/\//iu.test(text) || "https://".startsWith(text.slice(0, 8).toLowerCase()) ||
     "http://".startsWith(text.slice(0, 7).toLowerCase());
+}
+
+/**
+ * An utterance that says nothing but the barge-in word: "stop", "Stop.", "stop stop!". Punctuation
+ * and whitespace (including a comma or hyphen between repeats) are ignored; any other word makes
+ * it ordinary speech.
+ */
+function saysStop(text: string): boolean {
+  const words = text.toLowerCase().replace(/[\p{P}\s]+/gu, " ").trim();
+  if (words === "") return false;
+  return words.split(" ").every((word) => word === "stop");
 }
 
 /**
@@ -284,6 +312,8 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
     call.cancelAck?.();
     call.cancelProgress?.();
     call.progressHold?.();
+    call.cancelEcho?.();
+    call.cancelEcho = undefined;
     clearSynthesis(call);
     call.abort.abort();
     host.finished?.(call.id);
@@ -316,6 +346,9 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
   };
 
   const openTts = (call: Call): Promise<MistralTts> => {
+    const openingAt = performance.now();
+    // Whether the handshake completed: only a session that was established "drops".
+    let established = false;
     const opening = MistralTts.open(call.connection!, { model: config.ttsModel, voice: config.voice }, {
       onAudio(pcm, sampleRate) {
         if (call.ended || call.tts !== opening) return;
@@ -327,6 +360,20 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
         if (!call.socket.sendAudio(pcm)) return end(call, "limit");
         call.sentFrames += 1;
         call.audible = true;
+        // Audio is playing again: the previous drain's echo tail is over.
+        call.cancelEcho?.();
+        call.cancelEcho = undefined;
+        call.echoTail = false;
+        const generation = call.generation;
+        if (generation !== undefined) {
+          generation.audioFrames += 1;
+          if (generation.firstAudioAt === undefined && generation.queuedAt !== undefined) {
+            generation.firstAudioAt = performance.now();
+            journalEvent("app.voice.speech_started", {
+              "elapsed.ms": Math.round(generation.firstAudioAt - generation.queuedAt),
+            });
+          }
+        }
         syncProgress(call);
       },
       onDone() {
@@ -339,9 +386,15 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
         syncProgress(call);
       },
       // An established speech session that drops (an idle close included) is only discarded: the
-      // next sentence opens a new one, and only a failed open ends the call.
+      // next sentence opens a new one, and only a failed open ends the call. The sentences it was
+      // holding are lost with it, so their counts go out; never any of their text.
       onFailure() {
         if (call.tts !== opening) return;
+        if (established) {
+          journalEvent("app.voice.tts_dropped", {
+            "sentences.queued": call.queued, "sentences.in_flight": call.inFlight,
+          });
+        }
         call.tts = undefined;
         call.inFlight = 0;
         clearSynthesis(call);
@@ -350,7 +403,10 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
     });
     call.tts = opening;
     call.inFlight = 0;
-    opening.catch(() => {
+    opening.then(() => {
+      established = true;
+      journalEvent("app.voice.tts_opened", { "handshake.ms": Math.round(performance.now() - openingAt) });
+    }, () => {
       if (call.tts === opening) end(call, "provider");
     });
     return opening;
@@ -369,6 +425,10 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
       // The answer is being heard: no acknowledgement is needed any more.
       call.cancelAck?.();
       call.cancelAck = undefined;
+      // The generation's speaking latency is measured from its first answer sentence.
+      if (call.generation !== undefined && call.generation.queuedAt === undefined) {
+        call.generation.queuedAt = performance.now();
+      }
     }
     const answers = call.answerSentences;
     call.queued += 1;
@@ -396,8 +456,11 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
 
   /** Nothing of the agent is playing or waiting to be spoken. */
   const quiet = (call: Call): boolean => !call.audible && call.queued === 0 && call.inFlight === 0;
-  /** The owner is mid-utterance: no filler talks over them. */
-  const ownerTalking = (call: Call): boolean => /\S/u.test(call.heard);
+  /**
+   * The owner is mid-utterance: no filler talks over them. Speech heard over agent audio is echo or
+   * a misrecognition, not the owner talking, so it neither cancels a filler nor holds one back.
+   */
+  const ownerTalking = (call: Call): boolean => !call.overlapped && /\S/u.test(call.heard);
 
   const filler = (call: Call, line: string): void => {
     call.lastFiller = line;
@@ -441,9 +504,12 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
     }, PROGRESS_AFTER_MS);
   };
 
-  /** The owner started talking over the agent: silence it and drop the rest of its generation. */
-  const bargeIn = (call: Call): void => {
-    if (!call.audible) return;
+  /**
+   * The agent's audio is cut off: silence it and drop the rest of its generation. `false` when
+   * nothing was playing, which is the whole of a barge-in then.
+   */
+  const bargeIn = (call: Call): boolean => {
+    if (!call.audible) return false;
     call.audible = false;
     call.interruptedNext = true;
     call.epoch += 1;
@@ -460,6 +526,7 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
     call.speech = call.speech.then(() => {
       if (!call.ended && call.tts === undefined) void openTts(call).catch(() => undefined);
     });
+    return true;
   };
 
   const finalize = async (call: Call): Promise<void> => {
@@ -469,9 +536,11 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
     }
     const text = call.heard.trim();
     const overflowed = call.heardOverflow;
+    const overlapped = call.overlapped;
     const utterance = call.utterance++;
     call.heard = "";
     call.heardOverflow = false;
+    call.overlapped = false;
     syncProgress(call);
     if (call.ended || !call.ready || call.thread === undefined) return;
     // Cutting an utterance could change what it is (a long URL cut short), so it is dropped whole.
@@ -480,6 +549,14 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
       return;
     }
     if (text === "") return;
+    // Heard over the agent's own audio: the one spoken barge-in is "stop", and nothing else is a
+    // turn. Either way it is never admitted, captioned or sent to the model.
+    if (overlapped) {
+      if (saysStop(text)) {
+        if (bargeIn(call)) journalEvent("app.voice.interrupted", { reason: "keyword" });
+      } else journalEvent("app.voice.utterance_dropped", { reason: "during_playback" });
+      return;
+    }
     // A callback-shaped utterance is dropped whole, as a typed one never becomes a turn: no echo,
     // no model input, no caption. (A spoken URL is implausible; the check keeps the invariant.)
     // A URL-shaped one too long for the check to classify is dropped the same way.
@@ -542,7 +619,15 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
         // Only whitespace: the caption is unchanged.
         if (!/\S/u.test(text)) return;
         if (fresh) {
-          bargeIn(call);
+          // Decided once, at the first words: they arrived over agent audio, or within the echo tail
+          // after the app reported its playback drained. Such an utterance never barges in on them;
+          // `finalize` drops it, or takes a bare "stop" as the barge-in.
+          call.overlapped = call.audible || call.echoTail;
+        }
+        // An overlapped utterance is never captioned live, and never cancels a filler: it is echo
+        // or a misrecognition, not the owner taking a turn.
+        if (call.overlapped) return;
+        if (fresh) {
           // The owner is talking again: no filler for the previous utterance talks over them.
           call.cancelAck?.();
           call.cancelAck = undefined;
@@ -597,6 +682,9 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
     if (frame.type === "start" && call.thread === undefined && typeof frame.thread === "string") {
       if (call.startTimer !== undefined) clearTimeout(call.startTimer);
       void start(call, frame.thread).catch(() => end(call, "provider"));
+    } else if (frame.type === "interrupt") {
+      // The app's interrupt button: the same barge-in, and a no-op when nothing is playing.
+      if (bargeIn(call)) journalEvent("app.voice.interrupted", { reason: "button" });
     } else if (frame.type === "idle" && call.thread !== undefined) {
       const frames = (frame as { readonly frames?: unknown }).frames;
       if (typeof frames !== "number" || !Number.isSafeInteger(frames) || frames < 0 || frames > call.sentFrames) {
@@ -604,7 +692,31 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
       }
       // A drain that predates audio sent since then says nothing about what is playing now.
       if (frames === call.sentFrames) {
+        // Already silent: the drain that answers a barge-in's `stop`, or a repeat. Nothing played
+        // out, so no echo tail; the owner's next words after an interrupt are a turn.
+        const played = call.audible;
         call.audible = false;
+        if (played) {
+          // The room may still echo what just played: for one streaming delay, an utterance that
+          // starts now is still an overlap, not the owner taking a turn.
+          call.cancelEcho?.();
+          call.echoTail = true;
+          call.cancelEcho = schedule(() => {
+            call.cancelEcho = undefined;
+            call.echoTail = false;
+          }, config.streamingDelayMs);
+        }
+        // Playback complete: the generation's entry was fed and nothing of it is left to speak. A
+        // drain between its sentences, or after a barge-in muted it, is not a completion.
+        const generation = call.generation;
+        if (played && generation !== undefined && generation.firstAudioAt !== undefined && !generation.reported &&
+          generation.done && !generation.muted && call.queued === 0 && call.inFlight === 0) {
+          generation.reported = true;
+          journalEvent("app.voice.speech_played", {
+            "elapsed.ms": Math.round(performance.now() - generation.firstAudioAt),
+            frames: generation.audioFrames,
+          });
+        }
         syncProgress(call);
       }
     } else if (frame.type === "end") {
@@ -631,7 +743,9 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
   /** The generation after `after`, started fresh when it is not the one in progress. */
   const generationAfter = (call: Call, after: number): Generation => {
     if (call.generation?.after !== after) {
-      call.generation = { after, segmenter: new SpeechSegmenter(), muted: false, done: false };
+      call.generation = {
+        after, segmenter: new SpeechSegmenter(), muted: false, done: false, audioFrames: 0, reported: false,
+      };
     }
     return call.generation;
   };
@@ -646,6 +760,7 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
       const call: Call = {
         socket, id: randomBytes(9).toString("base64url"), abort: new AbortController(), ready: false, ended: false,
         speech: Promise.resolve(), epoch: 0, heard: "", heardOverflow: false, turns: 0, audible: false,
+        echoTail: false, overlapped: false,
         utterance: 0, captioned: -1, sentFrames: 0, interruptedNext: false, watermark: -1, finishedThrough: -1,
         readyAt: 0, admitted: false, admissions: new Map(),
         queued: 0, inFlight: 0, answerSentences: 0,

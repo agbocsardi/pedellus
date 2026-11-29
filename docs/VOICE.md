@@ -81,11 +81,26 @@ gateway voice session (src/channels/app-voice.ts)
   durable text and transcript keep the tags, so the model sees its own; the app hides exactly the
   valid forms (outside code spans and fenced blocks) when it renders an assistant message, an
   origin card or a search snippet.
-- **Barge-in.** When the first words of a new utterance arrive while the app is still playing (it
-  has not reported `idle` for every audio frame sent), the gateway closes the
-  TTS socket (Mistral documents no cancel message) and sends `stop`; the app drops its playback
-  queue. The rest of that generation, and every sentence already queued for speech, is never
-  spoken; one fresh session replaces the closed one. The next utterance is marked interrupted.
+- **Barge-in.** Nothing said over the agent cuts it off by accident. An utterance is
+  *overlapped* when its first words arrive while agent audio is audible (the app has not reported
+  `idle` for every audio frame sent), or within one `streamingDelayMs` echo tail after the app's
+  last `idle` — the room's echo of what just played. An overlapped utterance never barges in on
+  its first words, is never captioned live, and is never a filler's concern: it neither cancels
+  nor holds back an acknowledgement or a progress line. When it ends:
+  - said nothing but "stop" (any case, repeated, punctuation and spaces ignored: "Stop.",
+    "stop stop!") → the barge-in below if the agent is still audible, nothing at all otherwise;
+  - anything else → dropped whole: no echo, no model input, no caption, and one
+    `app.voice.utterance_dropped` with reason `during_playback` (`too_long` if it outgrew the
+    send bound, which is checked first).
+
+  A barge-in closes the TTS socket (Mistral documents no cancel message) and sends `stop`; the
+  app drops its playback queue. The rest of that generation, and every sentence already queued
+  for speech, is never spoken; one fresh session replaces the closed one. It is journalled as
+  `app.voice.interrupted` (`keyword`, or `button` for the app's interrupt button) and the next
+  admitted utterance is marked interrupted. An utterance whose first words arrive while the agent
+  is quiet is an ordinary turn, "stop" included. The call screen's interrupt button sends
+  `{"type":"interrupt"}` and stops local playback at once: the same barge-in, and a no-op when
+  nothing is playing.
 - **Fillers.** The gateway speaks fixed short lines, chosen from `ACK_FILLERS` and
   `PROGRESS_FILLERS` in `src/channels/app-voice.ts`, so a slow answer does not sound like a dropped line. No model
   call is made for them and they exist only as speech: never in the transcript, the channel state,
@@ -101,8 +116,9 @@ gateway voice session (src/channels/app-voice.ts)
     the owner and gets none. Progress stops when the step ends, so it never runs into the answer.
   - The model's own words win: a filler still queued when an answer sentence is queued is
     dropped, the answer cancels a pending acknowledgement, a barge-in drops a queued filler by
-    epoch, and the owner starting to talk cancels a pending one. Fillers never move the
-    watermark or finish a generation. The app plays no tone of its own.
+    epoch, and the owner starting to talk cancels a pending one. Speech heard over the agent
+    counts as echo, so it neither cancels a pending filler nor holds one back. Fillers never move
+    the watermark or finish a generation. The app plays no tone of its own.
 
 Code: `src/channels/app-voice.ts` (the call), `src/channels/voice-mistral.ts` (provider sockets
 and WAV reading), `src/channels/voice-speech.ts` (sentences and markdown removal), the `/v1/voice`
@@ -195,7 +211,10 @@ App → gateway:
   knows a new utterance is not a barge-in. `N` counts the binary audio frames the app has received
   on this socket since it opened (played or not). An idle with `N` below the frames the gateway
   has sent predates audio still to play and is ignored; `N` above it, or not a non-negative
-  integer, closes `4400`.
+  integer, closes `4400`. A drain that covers every frame arms a one-`streamingDelayMs` echo tail
+  after which speech is a turn again (Barge-in).
+- Text `{"type":"interrupt"}` cuts the agent's speech off now: the same barge-in as a spoken
+  "stop", and a no-op (nothing sent, nothing journalled) when nothing is playing.
 - Text `{"type":"end"}` hangs up (closing the socket does the same).
 
 Gateway → app:
@@ -208,7 +227,7 @@ Gateway → app:
   until the utterance is complete. An unchanged caption is not sent again.
 - `{"type":"format","sampleRate":N}` before the first audio of each format change.
 - Binary frames: PCM s16le mono at the last announced rate.
-- `{"type":"stop"}` drop everything queued for playback (barge-in).
+- `{"type":"stop"}` drop everything queued for playback (a barge-in, spoken or tapped).
 - `{"type":"error","error":"unavailable"|"provider"|"thread"|"limit"}` then close `1000`.
 
 ## Bounds and failure
@@ -251,6 +270,32 @@ Gateway → app:
   socket; it is not logged.
 - No audio is stored anywhere.
 
+## Diagnostics
+
+Every call event goes through `journalEvent` (`src/observability.ts`) as a content-free line: a
+fixed event name, allowlisted numbers and fixed reasons. No transcript text, sentence text, audio,
+session id or provider payload is ever journalled, and the volume is a few lines per reply.
+
+- `app.voice.started`, `app.voice.ended` (`reason` when it ended with an error), and
+  `app.voice.admit_failed` (with the diagnostic, not the message) — the call's own lifecycle.
+- `app.voice.utterance_dropped`: `reason` `too_long`, `callback`, or `during_playback` for speech
+  heard over the agent.
+- `app.voice.interrupted`: `reason` `keyword` (a bare "stop" was heard) or `button`. Only a barge-
+  in that actually stopped playback is journalled.
+- `app.voice.tts_opened`: `handshake.ms`, once per speech session opened: at call start, after a
+  barge-in, and after a drop. A session is reused across replies.
+- `app.voice.tts_dropped`: when an established speech session dropped or failed on its own.
+  `sentences.in_flight` were handed to it and are lost; `sentences.queued` were still waiting
+  and are spoken on the replacement session the next of them opens.
+- `app.voice.speech_started`: `elapsed.ms` from the generation's first answer sentence queued to its
+  first audio frame sent to the app.
+- `app.voice.speech_played`: `elapsed.ms` from that first audio frame to playback complete — the
+  `idle` covering everything sent, once the generation's entry was fed and none of its sentences
+  is queued or being synthesized — and `frames`: the audio frames sent while it was the live
+  generation (a filler's included). Once per generation; a drain between sentences is not
+  reported, nor is a generation cut off by a barge-in (that is `app.voice.interrupted`), nor one
+  whose last drain came before its entry was fed.
+
 ## Known gaps
 
 - A crash before the handback notice is durably queued can lose it. Unknown summary outcomes
@@ -276,8 +321,15 @@ Gateway → app:
 - What the owner actually heard before a barge-in is approximate: the transcript keeps the whole
   generated reply.
 - Owner questions (`ask_user`) during a call are shown in the app, not spoken.
-- Barge-in needs agent audio to have been sent since the app last reported `idle` for all of it:
-  speaking while the first sentence is still being synthesized does not cancel it.
+- Speech over the agent is discarded unless it is a bare "stop": a question asked while the reply
+  plays never reaches the model or the chat, and the owner has to wait it out (or tap interrupt)
+  and ask again. The reply is not shortened to make room.
+- The echo tail is one `streamingDelayMs` after the app reports its playback drained (not after
+  the drain that answers a barge-in, so an immediate question after "stop" or the button is a
+  turn), so echo the
+  app's own cancellation still lets through behind it is taken for the owner's speech. That cuts
+  both ways: the assistant saying "stop" on its own — or the recognizer hearing it that way — is
+  still read as the barge-in word.
 - Scheduled results and notices arriving during a call are not spoken.
 - Speech tags are documented for Mistral's speech API, not specifically for the realtime socket
   the gateway uses; that they take effect there is unverified. Voxtral 2 `en_*`/`gb_*` voices

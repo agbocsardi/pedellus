@@ -328,6 +328,17 @@ export class VoiceCall {
     if (!this.closed) this.finish(null);
   }
 
+  /**
+   * The interrupt button: cut the agent off mid-answer. Local playback stops at once and the
+   * gateway is told, so it drops the rest of that reply exactly as for a spoken barge-in. The
+   * button only exists while audio plays, so there is nothing to do once the queue has drained.
+   */
+  interrupt() {
+    if (this.closed || this.snapshot.phase !== "speaking") return;
+    this.send({ type: "interrupt" });
+    this.stopPlayback();
+  }
+
   // -- audio out ---------------------------------------------------------
 
   private onAudio(data: ArrayBuffer) {
