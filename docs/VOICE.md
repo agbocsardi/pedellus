@@ -42,10 +42,15 @@ gateway voice session (src/channels/app-voice.ts)
   by Durable's transcript, not its text: every generation ends by committing one assistant entry,
   so it is named by the newest assistant entry before it and finished, at most once, by its own
   entry. Text before a tool call is spoken when its tool-calling entry commits; the settled
-  answer is spoken once however many steered inputs share it. Each live frame first feeds the
-  previous generation's committed entry, so a queued run's first words never overtake the end of
-  the answer before it (the settlement tap stays as an idempotent fallback); an entry committed
-  before the call followed any generation, and an aborted or failed attempt, is not spoken. The chat still gets the normal `preview`, `activity` and
+  answer is spoken once however many steered inputs share it. When the call becomes ready it
+  records the thread's newest transcript entry as its watermark: no assistant entry at or below
+  it is ever spoken (a generation already streaming then is, from its live text on). Every tap
+  offers the committed assistant entries it can see in entry order, each finished at most once:
+  a live frame first offers every entry in the watched window, the settled answer every entry of
+  one bounded page through it. A live frame is spoken only once the entry naming its generation
+  was finished, so a fast reply that never showed a partial, or a previous run whose settlement
+  is late, is spoken before the next generation's first words. An aborted or failed attempt
+  finishes its generation unspoken. The chat still gets the normal `preview`, `activity` and
   final `message` events, so the call doubles as a written record.
 - **Expressive speech.** `voxtral-mini-tts-3-0` reads inline tags: `[emotion=<value>]` and
   `[pace=<value>]` before the words they apply to (one of each may be combined), and one-off
@@ -173,10 +178,11 @@ Gateway → app:
 - What the owner actually heard before a barge-in is approximate: the transcript keeps the whole
   generated reply.
 - Owner questions (`ask_user`) during a call are shown in the app, not spoken.
-- An answer's generation is looked up within the 200 entries before it, and the live one within
-  the watched transcript window; a tool round with more entries than that makes the answer be
-  spoken from its start again. A call that starts while a tool runs speaks that generation's text
-  before the tool.
+- A settled answer's predecessors are read from the 200 entries through it, and a live frame's
+  from the watched transcript window; an answer whose previous assistant entry lies beyond that
+  is spoken from its start again, and an unspoken entry that fell out of both (a tool round of
+  more entries than that) is skipped once a newer one is finished. A call that starts while a
+  tool runs speaks that generation's text before the tool.
 - Barge-in needs agent audio to have been sent since the app last reported `idle` for all of it:
   speaking while the first sentence is still being synthesized does not cancel it.
 - Scheduled results and notices arriving during a call are not spoken.

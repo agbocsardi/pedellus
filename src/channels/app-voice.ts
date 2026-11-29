@@ -31,6 +31,8 @@ const START_DEADLINE_MS = 10_000;
 export interface VoiceCallHost {
   /** Whether `thread` is an open thread that can take a send now. */
   threadOpen(thread: string): boolean;
+  /** The newest transcript entry of `thread`'s conversation (`-1` for none); read once, at `ready`. */
+  watermark(thread: string): Promise<number>;
   /**
    * Admit one utterance as an owner send from `deviceId`; `false` when it was refused, including
    * when the device is no longer live at the admission commit.
@@ -58,7 +60,10 @@ export interface VoiceCallOptions {
  * generation ends by committing one assistant entry (its answer, a tool-calling answer, or an
  * aborted or failed attempt), and entry ids are store-wide and increasing. So a generation is named
  * by the newest assistant entry before it (`after`, `-1` for none), and it is finished, at most
- * once, by its own committed entry (`entry`).
+ * once, by its own committed entry (`entry`). The taps offer every committed assistant entry in
+ * entry order before a live frame of the generation after it; the call speaks each one newer than
+ * its watermark (the newest entry when it became ready) exactly once, and a live frame only once
+ * the entry naming its generation was finished, so answers are spoken in transcript order.
  */
 export interface VoiceCalls {
   onSocket(socket: AppVoiceSocket, hooks: AppVoiceHooks): void;
@@ -67,11 +72,11 @@ export interface VoiceCalls {
   /** The committed partial text of the live generation after assistant entry `after`. */
   live(thread: string, after: number, text: string): void;
   /**
-   * The committed text of the generation after `after`: its answer, or its text before a tool
-   * call. `followed` (a successor's committed view): only when the call has already followed a
-   * generation, so an answer committed before the call started is never spoken.
+   * Committed assistant entry `entry`, the end of the generation after `after`: its answer, or its
+   * text before a tool call. Offered in entry order; one at or below the watermark, or already
+   * finished, is ignored. A `broken` one (an aborted or failed attempt) finishes it unspoken.
    */
-  final(thread: string, entry: number, after: number, text: string, followed?: boolean): void;
+  final(thread: string, entry: number, after: number, text: string, broken?: boolean): void;
   /** End the call of a revoked device. */
   closeDevice(deviceId: string): void;
   /** End any call; the adapter is stopping. */
@@ -137,6 +142,8 @@ interface Call {
   sentFrames: number;
   interruptedNext: boolean;
   generation?: Generation;
+  /** The newest transcript entry when the call became ready; no entry at or below it is spoken. */
+  watermark: number;
   /** The newest assistant entry already finished; anything at or before it is stale. */
   finishedThrough: number;
   sampleRate?: number;
@@ -338,11 +345,19 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
       void sttOpening.then((stt) => stt.close(), () => undefined);
       return end(call, "provider");
     }
+    let watermark: number;
+    try {
+      watermark = await host.watermark(thread);
+    } catch {
+      call.stt.close();
+      return end(call, "thread");
+    }
     // A hang-up after the sessions opened found no transcription session to close.
     if (call.ended) {
       call.stt.close();
       return;
     }
+    call.watermark = watermark;
     call.ready = true;
     call.limitTimer = setTimeout(() => end(call, "limit"), config.maxCallMinutes * 60_000);
     call.limitTimer.unref?.();
@@ -381,9 +396,13 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
     return call !== undefined && call.ready && !call.ended && call.thread === thread ? call : undefined;
   };
 
-  /** A frame or entry of a generation older than one already finished or in progress. */
+  /**
+   * A live frame of a generation older than one already finished or in progress, or of one after an
+   * entry newer than the watermark that was never finished (its answer must be spoken first).
+   */
   const stale = (call: Call, after: number): boolean =>
-    after < call.finishedThrough || (call.generation !== undefined && after < call.generation.after);
+    after < call.finishedThrough || (call.generation !== undefined && after < call.generation.after) ||
+    (after > call.finishedThrough && after > call.watermark);
 
   /** The generation after `after`, started fresh when it is not the one in progress. */
   const generationAfter = (call: Call, after: number): Generation => {
@@ -403,7 +422,7 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
       const call: Call = {
         socket, id: randomBytes(9).toString("base64url"), abort: new AbortController(), ready: false, ended: false,
         speech: Promise.resolve(), epoch: 0, heard: "", heardOverflow: false, turns: 0, audible: false,
-        sentFrames: 0, interruptedNext: false, finishedThrough: -1,
+        sentFrames: 0, interruptedNext: false, watermark: -1, finishedThrough: -1,
       };
       // One call per gateway: the newer one wins, like a second stream for the same device.
       if (current !== undefined) end(current, undefined, APP_CLOSE.replaced);
@@ -433,12 +452,13 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
       if (generation.done) return;
       speakAll(call, generation, generation.segmenter.update(text, false));
     },
-    final(thread, entry, after, text, followed = false) {
+    final(thread, entry, after, text, broken = false) {
       const call = callOn(thread);
-      // Each entry is finished at most once: a steered sibling's or a late delivery's copy is stale.
-      if (call === undefined || entry <= call.finishedThrough || stale(call, after)) return;
-      if (followed && call.generation === undefined && call.finishedThrough < 0) return;
+      // Each entry is finished at most once: a steered sibling's or a late delivery's copy is stale,
+      // and one committed before the call became ready is never spoken.
+      if (call === undefined || entry <= call.watermark || entry <= call.finishedThrough) return;
       call.finishedThrough = entry;
+      if (broken) return;
       const generation = generationAfter(call, after);
       if (generation.done) return;
       generation.done = true;

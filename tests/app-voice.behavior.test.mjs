@@ -8,9 +8,11 @@ import { test } from 'node:test';
 import { WebSocketServer } from 'ws';
 
 import {
+  APP_CHAT_SESSION_KEY,
   APP_LIMITS,
   WebSocket,
   appState,
+  context,
   fauxAssistantMessage,
   fauxToolCall,
   openAppStore,
@@ -18,6 +20,7 @@ import {
   postPair,
   startApp,
   until,
+  untilAsync,
   userTexts,
 } from './fixtures/app-harness.mjs';
 
@@ -409,7 +412,7 @@ test('an app that stops reading its captions is cut off at the shared outbound b
   }
 });
 
-test('a queued run never overtakes the end of the answer before it', { timeout: 30_000 }, async () => {
+test('a call speaks committed answers once, in entry order, and none from before it was ready', { timeout: 30_000 }, async () => {
   const fake = await fakeMistral({ utterances: [] });
   const frames = [];
   const handlers = {};
@@ -417,7 +420,8 @@ test('a queued run never overtakes the end of the answer before it', { timeout: 
     config: {
       apiKeyEnv: 'SYNTHETIC_VOICE_KEY', sttModel: 'stt', ttsModel: 'tts', voice: 'v', streamingDelayMs: 80, maxCallMinutes: 1,
     },
-    host: { threadOpen: () => true, admit: async () => true },
+    // Entry 5 is the newest transcript entry when the call becomes ready.
+    host: { threadOpen: () => true, admit: async () => true, watermark: async () => 5 },
     baseUrl: fake.url,
     env: { SYNTHETIC_VOICE_KEY: API_KEY },
   });
@@ -433,45 +437,130 @@ test('a queued run never overtakes the end of the answer before it', { timeout: 
       onAudio: (handler) => { handlers.audio = handler; },
       onClosed: (handler) => { handlers.closed = handler; },
     });
-    // An answer committed before the call followed anything is not spoken from a later view.
     handlers.text(JSON.stringify({ type: 'start', thread: 'main' }));
     await until(() => frames.some((frame) => frame.type === 'ready'), 'ready');
-    calls.final('main', 3, 1, 'Old answer.', true);
+    // Answers committed before the call was ready are never spoken, from any tap.
+    calls.final('main', 3, 1, 'Old answer.');
+    calls.final('main', 5, 3, 'Older answer.');
 
     // Run A (after entry 5) streams; its last sentence is held back until its entry commits.
     calls.live('main', 5, 'First one. Second');
     await until(() => fake.spoken.length >= 1, 'first sentence');
-    // Run B's first frame sees A's committed entry 9 before A's settlement tap has run.
-    calls.final('main', 9, 5, 'First one. Second one.', true);
+    // A later frame offers A's committed entry 9 before the next generation's partial.
+    calls.final('main', 9, 5, 'First one. Second one.');
     calls.live('main', 9, 'Next answer. ');
     // The late settlement tap is an idempotent fallback.
     calls.final('main', 9, 5, 'First one. Second one.');
     await until(() => fake.spoken.length >= 3, 'all sentences');
     assert.deepEqual(fake.spoken, ['First one.', 'Second one.', 'Next answer.']);
 
+    // A partial after an entry the call has not finished is not spoken ahead of that entry.
+    calls.live('main', 12, 'Too early. ');
     // The speech socket gets the tags; each sentence restates the generation's emotion and pace,
     // and a new generation starts plain.
     calls.final('main', 12, 9, 'Next answer. [emotion=sad][pace=slow] Sorry. Truly.');
     calls.live('main', 12, 'Fresh start. ');
-    await until(() => fake.spoken.length >= 6, 'tagged sentences');
+    // An aborted attempt finishes its generation unspoken; the one after it is spoken.
+    calls.final('main', 14, 12, 'Fresh start. Cut off.', true);
+    calls.live('main', 14, 'After it. ');
+    await until(() => fake.spoken.length >= 7, 'tagged sentences');
     assert.deepEqual(fake.spoken.slice(3),
-      ['[emotion=sad][pace=slow] Sorry.', '[emotion=sad][pace=slow] Truly.', 'Fresh start.']);
+      ['[emotion=sad][pace=slow] Sorry.', '[emotion=sad][pace=slow] Truly.', 'Fresh start.', 'After it.']);
   } finally {
     calls.close();
     await fake.close();
   }
 });
 
-/** A channel with one paired device; `configured` adds `app.voice` pointed at the fake. */
-async function withVoiceChannel(label, { configured, baseUrl, store: storeOptions = {} }, body) {
+test('a fast reply with no partials is spoken before the steered input after it', { timeout: 30_000 }, async () => {
+  const fake = await fakeMistral({ utterances: [['First question.'], ['Second question.']] });
+  // The first input's settlement is held until the second answer was spoken, so only the run's
+  // committed entries can put the first answer first.
+  const firstSettled = Promise.withResolvers();
+  try {
+    await withVoiceChannel('voice-order', {
+      configured: true, baseUrl: fake.url, gateway: (gateway) => holdFirstSettlement(gateway, firstSettled.promise),
+    }, async ({ store, base, cookie }) => {
+      // Both replies come back whole (the faux provider streams instantly), so no live partial
+      // of either is ever committed.
+      store.script([() => fauxAssistantMessage('First answer.'), () => fauxAssistantMessage('Second answer.')]);
+      const call = await voiceClient(base, cookie);
+      call.send({ type: 'start', thread: 'main' });
+      await call.waitFor((frame) => frame.type === 'ready', 'ready');
+
+      const entered = store.gate.hold();
+      call.sendAudio(Buffer.alloc(3_200));
+      await entered;
+      // The second utterance arrives while the first is generating and steers into its run.
+      call.sendAudio(Buffer.alloc(3_200));
+      await call.waitFor((frame) => frame.type === 'heard' && frame.final && frame.text === 'Second question.',
+        'second utterance admitted');
+      const chat = await store.gateway.conversationFor(APP_CHAT_SESSION_KEY, context);
+      const second = (await appState(store.gateway)).pending.find((item) => item.text.endsWith('Second question.'));
+      await untilAsync(async () =>
+        (await chat.commit((tx) => tx.submissionByRequest(chat.id, `app:send:${second.key}`), context)) !== undefined,
+      'the second input submitted');
+      store.gate.release();
+
+      await until(() => fake.spoken.includes('Second answer.'), 'the second answer spoken');
+      firstSettled.resolve();
+      await untilAsync(async () => (await appState(store.gateway)).pending.length === 0, 'both inputs settled');
+      assert.deepEqual(fake.spoken, ['First answer.', 'Second answer.']);
+      call.send({ type: 'end' });
+      await call.waitClosed();
+    });
+  } finally {
+    firstSettled.resolve();
+    await fake.close();
+  }
+});
+
+/** `gateway` whose main chat's first submission settles only once `release` resolves. */
+function holdFirstSettlement(gateway, release) {
+  const bind = (target, prop) => {
+    const value = Reflect.get(target, prop, target);
+    return typeof value === 'function' ? value.bind(target) : value;
+  };
+  let first = true;
+  const held = (submission) => new Proxy(submission, {
+    get: (target, prop) => prop !== 'wait' ? bind(target, prop) : async (ctx) => {
+      const settled = await target.wait(ctx);
+      await release;
+      return settled;
+    },
+  });
+  const chat = (conversation) => new Proxy(conversation, {
+    get: (target, prop) => prop !== 'submit' ? bind(target, prop) : async (draft, ctx) => {
+      const submission = await target.submit(draft, ctx);
+      if (!first) return submission;
+      first = false;
+      return held(submission);
+    },
+  });
+  return new Proxy(gateway, {
+    get: (target, prop) => prop !== 'conversationFor' ? bind(target, prop) : async (key, ctx) => {
+      const conversation = await target.conversationFor(key, ctx);
+      return key === APP_CHAT_SESSION_KEY ? chat(conversation) : conversation;
+    },
+  });
+}
+
+/**
+ * A channel with one paired device; `configured` adds `app.voice` pointed at the fake, `gateway`
+ * wraps the gateway the adapter runs on.
+ */
+async function withVoiceChannel(label, { configured, baseUrl, store: storeOptions = {}, gateway }, body) {
   const store = await openAppStore(label, {
     ...storeOptions,
     appBlock: configured ? { voice: { apiKeyEnv: 'SYNTHETIC_VOICE_KEY', streamingDelayMs: 80 } } : {},
   });
-  const app = startApp(store, configured ? {
-    voice: store.config.app.voice,
-    voiceProvider: { baseUrl, env: { SYNTHETIC_VOICE_KEY: API_KEY } },
-  } : {});
+  const app = startApp(store, {
+    ...(configured ? {
+      voice: store.config.app.voice,
+      voiceProvider: { baseUrl, env: { SYNTHETIC_VOICE_KEY: API_KEY } },
+    } : {}),
+    ...(gateway === undefined ? {} : { gateway: gateway(store.gateway) }),
+  });
   try {
     const base = `http://127.0.0.1:${await app.port}`;
     const created = await store.gateway.appConsole.console().pair('phone');
