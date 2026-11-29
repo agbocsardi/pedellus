@@ -2487,7 +2487,8 @@ input#pair-code {
 
 /* Voice call: a modal dialog over the whole screen, like the artifact viewer, so the chat
    behind stays where it was. The identity sits centred in the upper half, the caption in the
-   space below it, and the two controls at the bottom where a thumb reaches them. */
+   space below it, and the two controls at the bottom where a thumb reaches them. Only the
+   caption region shrinks (and scrolls), so a long caption never pushes the controls away. */
 .call-layer {
   position: fixed;
   inset: 0;
@@ -2510,11 +2511,13 @@ input#pair-code {
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
+  box-sizing: border-box;
   height: 100%;
   padding: calc(var(--inset-top) + 32px) var(--gutter) calc(var(--inset-bottom) + 32px);
   text-align: center;
 }
 .call-who {
+  flex: none;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2542,12 +2545,16 @@ input#pair-code {
   color: var(--muted-ink);
 }
 .call-said {
+  flex: 0 1 auto;
+  align-self: stretch;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 10px;
   min-height: 4.5em;
   margin: 18px 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 /* Reserved height keeps the buttons still while captions come and go. */
 .call-caption {
@@ -2568,6 +2575,7 @@ input#pair-code {
   color: var(--danger);
 }
 .call-controls {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: center;
