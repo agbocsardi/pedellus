@@ -170,6 +170,8 @@ export class VoiceCall {
   private nextTime = 0;
   /** Something played since the last `idle`, so a drain is worth reporting. */
   private played = false;
+  /** Binary audio frames received on this call; `idle` reports it so a stale drain is ignored. */
+  private framesReceived = 0;
   /** The gateway said `ready`: frames may be sent from here on. */
   private ready = false;
   /** The microphone is captured and the audio context runs: the call can hear and be heard. */
@@ -359,7 +361,7 @@ export class VoiceCall {
   private reportIdle() {
     if (!this.played) return;
     this.played = false;
-    this.send({ type: "idle" });
+    this.send({ type: "idle", frames: this.framesReceived });
   }
 
   // -- capture -----------------------------------------------------------
@@ -423,7 +425,11 @@ export class VoiceCall {
     ws.onopen = () => this.send({ type: "start", thread: this.thread });
     ws.onmessage = (event: MessageEvent<unknown>) => {
       if (typeof event.data === "string") this.onFrame(event.data);
-      else if (event.data instanceof ArrayBuffer) this.onAudio(event.data);
+      else if (event.data instanceof ArrayBuffer) {
+        // Counted on arrival, played or not: `idle` says how much audio the drain covers.
+        this.framesReceived++;
+        this.onAudio(event.data);
+      }
     };
     // A failed socket is followed by its close, which carries the reason.
     ws.onerror = () => {};

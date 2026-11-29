@@ -92,8 +92,12 @@ App → gateway:
 
 - Text `{"type":"start","thread":"<id>"}` first, exactly once. The thread must be open.
 - Binary frames: PCM s16le, 16 kHz, mono, at most 32 000 bytes (1 s) each, only after `ready`.
-- Text `{"type":"idle"}` whenever the app's playback queue has drained, so the gateway knows a
-  new utterance is not a barge-in.
+  A frame before `ready` or of odd length closes `4400`; nothing received after a close is relayed.
+- Text `{"type":"idle","frames":N}` whenever the app's playback queue has drained, so the gateway
+  knows a new utterance is not a barge-in. `N` counts the binary audio frames the app has received
+  on this socket since it opened (played or not). An idle with `N` below the frames the gateway
+  has sent predates audio still to play and is ignored; `N` above it, or not a non-negative
+  integer, closes `4400`.
 - Text `{"type":"end"}` hangs up (closing the socket does the same).
 
 Gateway → app:
@@ -101,7 +105,8 @@ Gateway → app:
 - `{"type":"ready"}` once both provider sessions are configured.
 - `{"type":"heard","text":"…","final":false|true}` the current utterance as a caption; `final`
   only after it was admitted. A caption longer than the frame bound shows its newest words. A
-  caption that could be the start of a URL is withheld until the utterance is complete.
+  caption that could be the start of a URL is withheld until the utterance is complete. An
+  unchanged caption is not sent again.
 - `{"type":"format","sampleRate":N}` before the first audio of each format change.
 - Binary frames: PCM s16le mono at the last announced rate.
 - `{"type":"stop"}` drop everything queued for playback (barge-in).
@@ -117,14 +122,18 @@ Gateway → app:
   the next sentence opens a new one (the sentence in flight may be lost); an utterance is
   admitted at most once (its key is derived from the call id and turn index), so a drop after
   admission leaves an ordinary turn whose answer lands in the chat.
-- An utterance is bounded to `LIMITS.sendTextChars`; a longer one is cut at that bound.
+- An utterance is bounded to `LIMITS.sendTextChars`; a longer one is dropped whole when it ends
+  (never cut, which could change what it is), with no further captions once it outgrew the bound.
 - An utterance is admitted only while its device is live, checked in the admission commit. One
   shaped like an OAuth callback URL is dropped whole, as a typed one never becomes a turn: no
-  echo, no model input, no caption.
-- Backpressure ends the call instead of growing buffers: agent audio the app has not read
-  (4 MiB queued on its socket) ends it with `error: "limit"`; microphone audio Mistral has not
-  taken (1 MiB queued) fails transcription (`"provider"`). Provider messages are capped at 8 MiB
-  and a WAV header at 64 KiB.
+  echo, no model input, no caption. The full utterance is classified; a whitespace-free URL-shaped
+  one too long for the callback check is dropped the same way.
+- Backpressure ends the call instead of growing buffers: one 4 MiB budget covers every text and
+  audio frame queued on the app's socket, and a frame that would exceed it terminates the socket
+  (the call ends as `"limit"`; no error frame can reach an app that is not reading); microphone
+  audio Mistral has not taken (1 MiB queued) fails transcription (`"provider"`). Provider messages
+  are capped at 8 MiB and a WAV header at 64 KiB, however it arrives; a generation that ends
+  (`speech.audio.done`) inside its header fails that speech session.
 - A hang-up while the provider sessions are still opening abandons their handshakes.
 - A receive error on `/v1/voice` or `/v1/stream` (an oversized or invalid frame) closes that
   socket; it is not logged.
@@ -143,6 +152,6 @@ Gateway → app:
   the watched transcript window; a tool round with more entries than that makes the answer be
   spoken from its start again. A call that starts while a tool runs speaks that generation's text
   before the tool.
-- Barge-in needs agent audio to have played since the app last reported `idle`: speaking while
-  the first sentence is still being synthesized does not cancel it.
+- Barge-in needs agent audio to have been sent since the app last reported `idle` for all of it:
+  speaking while the first sentence is still being synthesized does not cancel it.
 - Scheduled results and notices arriving during a call are not spoken.

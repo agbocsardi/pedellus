@@ -208,7 +208,7 @@ test('a call speaks text before a tool call, repeats equal replies, drops a call
       await until(() => fake.spoken.includes('Okay.'), 'the answer after the tool');
       assert.deepEqual(fake.spoken, ['Let me check.', 'Okay.'], 'the sentence before the tool call is spoken first');
       await until(() => call.audio.length >= 2, 'agent audio');
-      call.send({ type: 'idle' });
+      call.send({ type: 'idle', frames: call.audio.length });
 
       // The callback-shaped utterance is closed by the next turn's start and dropped whole.
       call.sendAudio(Buffer.alloc(3_200));
@@ -217,7 +217,7 @@ test('a call speaks text before a tool call, repeats equal replies, drops a call
       // A second, separate "Okay." is a new generation and is spoken again.
       await until(() => fake.spoken.filter((text) => text === 'Okay.').length === 2, 'the repeated reply');
       await until(() => call.audio.length >= 3, 'agent audio');
-      call.send({ type: 'idle' });
+      call.send({ type: 'idle', frames: call.audio.length });
 
       call.sendAudio(Buffer.alloc(3_200));
       await call.waitFor((frame) => frame.type === 'heard' && frame.final && frame.text.endsWith('end'), 'long utterance');
@@ -272,6 +272,122 @@ test('a dead speech session is replaced, a receive error closes only its socket,
   }
 });
 
+test('a stale idle does not disable barge-in, and a miscounted idle or bad audio is a protocol close', { timeout: 30_000 }, async () => {
+  const fake = await fakeMistral({ utterances: [['Hi.'], ['Wait.'], ['Third.']] });
+  try {
+    await withVoiceChannel('voice-idle', { configured: true, baseUrl: fake.url }, async ({ store, base, cookie }) => {
+      // Audio before `ready` (here: before `start`) breaks the contract.
+      const early = await voiceClient(base, cookie);
+      early.sendAudio(Buffer.alloc(3_200));
+      await early.waitClosed();
+      assert.equal(early.closedCode(), 4400);
+
+      store.setAnswer('Okay.');
+      const call = await voiceClient(base, cookie);
+      call.send({ type: 'start', thread: 'main' });
+      await call.waitFor((frame) => frame.type === 'ready', 'ready');
+      call.sendAudio(Buffer.alloc(3_200));
+      await until(() => call.audio.length >= 1, 'agent audio');
+      // An idle that predates the frame just received says nothing about it: still a barge-in.
+      call.send({ type: 'idle', frames: call.audio.length - 1 });
+      call.sendAudio(Buffer.alloc(3_200));
+      await call.waitFor((frame) => frame.type === 'stop', 'barge-in despite the stale idle');
+      await until(() => fake.spoken.filter((text) => text === 'Okay.').length === 2, 'second answer spoken');
+      await until(() => call.audio.length >= 2, 'second answer audio');
+
+      // An idle covering every frame sent ends playback: the next utterance is not a barge-in.
+      call.send({ type: 'idle', frames: call.audio.length });
+      call.sendAudio(Buffer.alloc(3_200));
+      await call.waitFor((frame) => frame.type === 'heard' && frame.final && frame.text === 'Third.', 'third utterance');
+      await until(() => userTexts(store.captured).length >= 3, 'third model input');
+      assert.doesNotMatch(userTexts(store.captured).at(-1), /interrupted/u);
+      assert.equal(call.frames.filter((frame) => frame.type === 'stop').length, 1);
+
+      // Odd-length audio is not whole 16-bit samples.
+      call.sendAudio(Buffer.alloc(3_201));
+      await call.waitClosed();
+      assert.equal(call.closedCode(), 4400);
+
+      const counted = await voiceClient(base, cookie);
+      counted.send({ type: 'start', thread: 'main' });
+      await counted.waitFor((frame) => frame.type === 'ready', 'ready');
+      counted.send({ type: 'idle', frames: 1 });
+      await counted.waitClosed();
+      assert.equal(counted.closedCode(), 4400, 'an idle counting audio never sent');
+    });
+  } finally {
+    await fake.close();
+  }
+});
+
+test('overlong and long callback-shaped utterances are dropped whole, and an unchanged caption is not resent', { timeout: 30_000 }, async () => {
+  // Over the callback check's own length bound but within the send bound.
+  const longCallback = `https://login.example/cb?state=s1&code=LONG-SECRET&pad=${'a'.repeat(9_000)}`;
+  const overlong = Array.from({ length: 30 }, (_, i) => `word${i % 10} `.repeat(100));
+  const fake = await fakeMistral({
+    utterances: [[longCallback.slice(0, 40), longCallback.slice(40)], overlong, ['Hello', ' ', '', 'there.']],
+  });
+  try {
+    await withVoiceChannel('voice-long', { configured: true, baseUrl: fake.url }, async ({ store, base, cookie }) => {
+      store.setAnswer('Okay.');
+      const call = await voiceClient(base, cookie);
+      call.send({ type: 'start', thread: 'main' });
+      await call.waitFor((frame) => frame.type === 'ready', 'ready');
+      // Each frame is one scripted utterance; the next one's turn start closes the previous.
+      call.sendAudio(Buffer.alloc(3_200));
+      call.sendAudio(Buffer.alloc(3_200));
+      call.sendAudio(Buffer.alloc(3_200));
+      await call.waitFor((frame) => frame.type === 'heard' && frame.final, 'an utterance admitted');
+      const finals = call.frames.filter((frame) => frame.type === 'heard' && frame.final);
+      assert.deepEqual(finals.map((frame) => frame.text), ['Hello there.'], 'only the ordinary utterance is admitted');
+      const serialized = JSON.stringify(call.frames);
+      assert.equal(serialized.includes('LONG-SECRET') || serialized.includes('login.example'), false, 'no caption');
+      assert.equal(userTexts(store.captured).some((text) => text.includes('LONG-SECRET') || text.includes('word9')), false,
+        'neither dropped utterance reaches the model');
+      const state = await appState(store.gateway);
+      assert.equal(JSON.stringify(state.events).includes('LONG-SECRET'), false, 'no echo');
+      // Whitespace deltas leave the caption unchanged, so it is sent once.
+      const hello = call.frames.filter((frame) => frame.type === 'heard' && !frame.final && frame.text.startsWith('Hello'));
+      assert.deepEqual(hello.map((frame) => frame.text), ['Hello', 'Hello there.']);
+      call.send({ type: 'end' });
+      await call.waitClosed();
+    });
+  } finally {
+    await fake.close();
+  }
+});
+
+test('an app that stops reading its captions is cut off at the shared outbound budget', { timeout: 60_000 }, async (t) => {
+  const ended = [];
+  t.mock.method(console, 'info', (line) => {
+    const text = String(line);
+    if (!text.startsWith('pedellus journal: ')) return;
+    const event = JSON.parse(text.slice('pedellus journal: '.length));
+    if (event.event === 'app.voice.ended') ended.push(event.attributes?.reason);
+  });
+  // Overlong utterances are dropped whole, so nothing reaches the model: only captions flow, each
+  // a little longer than the last (distinct, so none is deduplicated away).
+  const utterance = Array.from({ length: 1_100 }, () => 'abcdefghijklmn ');
+  // Speech is silent, so only text can fill the socket.
+  const fake = await fakeMistral({ utterances: Array.from({ length: 12 }, () => utterance), silentSpeech: true });
+  try {
+    await withVoiceChannel('voice-budget', { configured: true, baseUrl: fake.url }, async ({ base, cookie }) => {
+      const call = await voiceClient(base, cookie);
+      call.send({ type: 'start', thread: 'main' });
+      await call.waitFor((frame) => frame.type === 'ready', 'ready');
+      // The app stops reading: nothing more leaves the kernel's receive buffer.
+      call.pauseReading();
+      for (let i = 0; i < 12; i += 1) call.sendAudio(Buffer.alloc(3_200));
+      await until(() => ended.length >= 1, 'the call ended', 45_000);
+      assert.deepEqual(ended, ['limit'], 'ended on the outbound budget');
+      await until(() => fake.sttClosed >= 1, 'its transcription session closed with it');
+      call.terminate();
+    });
+  } finally {
+    await fake.close();
+  }
+});
+
 /** A channel with one paired device; `configured` adds `app.voice` pointed at the fake. */
 async function withVoiceChannel(label, { configured, baseUrl, store: storeOptions = {} }, body) {
   const store = await openAppStore(label, {
@@ -316,6 +432,9 @@ async function voiceClient(base, cookie) {
     closedCode: () => closed,
     send: (frame) => socket.send(JSON.stringify(frame)),
     sendAudio: (pcm) => socket.send(pcm, { binary: true }),
+    // `ws` keeps its TCP socket private; pausing it is the only way to model an app that stops reading.
+    pauseReading: () => socket._socket.pause(),
+    terminate: () => socket.terminate(),
     waitFor: (predicate, label) => until(() => frames.some(predicate) || closed !== undefined, label)
       .then(() => assert.ok(frames.some(predicate), `${label}: the call closed ${closed}`)),
     waitClosed: () => closing,
@@ -323,7 +442,7 @@ async function voiceClient(base, cookie) {
 }
 
 /** A minimal fake of both Mistral realtime sockets, following the documented session protocol. */
-async function fakeMistral({ utterances, badAudioFlushes = 0 }) {
+async function fakeMistral({ utterances, badAudioFlushes = 0, silentSpeech = false }) {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await new Promise((resolve) => server.once('listening', resolve));
   const fake = {
@@ -331,6 +450,7 @@ async function fakeMistral({ utterances, badAudioFlushes = 0 }) {
     authorizations: [],
     spoken: [],
     ttsSessions: 0,
+    sttClosed: 0,
     async close() {
       for (const client of server.clients) client.terminate();
       await new Promise((resolve) => server.close(resolve));
@@ -342,6 +462,7 @@ async function fakeMistral({ utterances, badAudioFlushes = 0 }) {
     fake.authorizations.push(request.headers.authorization);
     const tts = request.url.startsWith('/v1/audio/speech/realtime');
     if (tts) fake.ttsSessions += 1;
+    else ws.on('close', () => { fake.sttClosed += 1; });
     ws.send(JSON.stringify({ type: 'session.created', session: {} }));
     let pending = '';
     ws.on('message', (data) => {
@@ -359,6 +480,7 @@ async function fakeMistral({ utterances, badAudioFlushes = 0 }) {
       if (tts && message.type === 'input_text.flush') {
         fake.spoken.push(pending);
         pending = '';
+        if (silentSpeech) return send({ type: 'speech.audio.done', usage: {} });
         if (flushes++ < badAudioFlushes) {
           return send({ type: 'speech.audio.delta', audio_data: Buffer.from('NOTAWAVEFILE....').toString('base64') });
         }

@@ -9,7 +9,7 @@
 
 import { randomBytes } from "node:crypto";
 import type { AppVoiceConfig } from "../config.js";
-import { looksLikeOAuthCallback } from "../mcp/surface.js";
+import { looksLikeOAuthCallback, OAUTH_CALLBACK_MAX_CHARS } from "../mcp/surface.js";
 import { journalEvent } from "../observability.js";
 import type { AppVoiceHooks, AppVoiceSocket } from "./app-listener.js";
 import { APP_CLOSE, APP_LIMITS } from "./app-protocol.js";
@@ -112,11 +112,17 @@ interface Call {
   connection?: MistralConnection;
   /** Text of the utterance being heard. */
   heard: string;
+  /** The utterance outgrew the send bound: it is dropped whole when it ends, never cut. */
+  heardOverflow: boolean;
+  /** The last `heard` frame sent; an unchanged caption is not sent again. */
+  caption?: string;
   finalizeTimer?: ReturnType<typeof setTimeout> | undefined;
   startTimer?: ReturnType<typeof setTimeout>;
   turns: number;
   /** Agent audio was sent and the app has not reported its playback drained since. */
   audible: boolean;
+  /** Binary audio frames sent to the app; an `idle` counting fewer predates some of them. */
+  sentFrames: number;
   interruptedNext: boolean;
   generation?: Generation;
   /** The newest assistant entry already finished; anything at or before it is stale. */
@@ -154,14 +160,23 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
   const baseUrl = options.baseUrl ?? MISTRAL_REALTIME_BASE;
   let current: Call | undefined;
 
-  const send = (call: Call, frame: VoiceServerFrame): void => {
-    if (!call.ended) call.socket.sendText(JSON.stringify(frame));
+  /** An app that stops reading its socket ends the call rather than growing a buffer. */
+  const sendText = (call: Call, text: string): void => {
+    if (!call.ended && !call.socket.sendText(text)) end(call, "limit");
+  };
+  const send = (call: Call, frame: VoiceServerFrame): void => sendText(call, JSON.stringify(frame));
+  /** One `heard` frame, unless it repeats the last one (a delta can leave the caption unchanged). */
+  const caption = (call: Call, frame: string): void => {
+    if (frame === call.caption) return;
+    call.caption = frame;
+    sendText(call, frame);
   };
 
   const end = (call: Call, error?: VoiceError, code: number = 1000): void => {
     if (call.ended) return;
-    if (error !== undefined) send(call, { type: "error", error });
     call.ended = true;
+    // Best effort: a socket over its budget is terminated already and takes nothing more.
+    if (error !== undefined) call.socket.sendText(JSON.stringify({ type: "error", error } satisfies VoiceServerFrame));
     if (current === call) current = undefined;
     if (call.finalizeTimer !== undefined) clearTimeout(call.finalizeTimer);
     if (call.limitTimer !== undefined) clearTimeout(call.limitTimer);
@@ -180,10 +195,11 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
         if (call.sampleRate !== sampleRate) {
           call.sampleRate = sampleRate;
           send(call, { type: "format", sampleRate });
+          if (call.ended) return;
         }
+        if (!call.socket.sendAudio(pcm)) return end(call, "limit");
+        call.sentFrames += 1;
         call.audible = true;
-        // An app that stops reading its audio ends the call rather than growing a buffer.
-        if (!call.socket.sendAudio(pcm)) end(call, "limit");
       },
       // An established speech session that drops (an idle close included) is only discarded: the
       // next sentence opens a new one, and only a failed open ends the call.
@@ -232,12 +248,21 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
       clearTimeout(call.finalizeTimer);
       call.finalizeTimer = undefined;
     }
-    const text = call.heard.trim().slice(0, APP_LIMITS.sendTextChars);
+    const text = call.heard.trim();
+    const overflowed = call.heardOverflow;
     call.heard = "";
-    if (text === "" || call.ended || call.thread === undefined) return;
+    call.heardOverflow = false;
+    if (call.ended || call.thread === undefined) return;
+    // Cutting an utterance could change what it is (a long URL cut short), so it is dropped whole.
+    if (overflowed) {
+      journalEvent("app.voice.utterance_dropped", { reason: "too_long" });
+      return;
+    }
+    if (text === "") return;
     // A callback-shaped utterance is dropped whole, as a typed one never becomes a turn: no echo,
     // no model input, no caption. (A spoken URL is implausible; the check keeps the invariant.)
-    if (looksLikeOAuthCallback(text)) {
+    // A URL-shaped one too long for the check to classify is dropped the same way.
+    if (looksLikeOAuthCallback(text) || (text.length > OAUTH_CALLBACK_MAX_CHARS && urlShaped(text))) {
       journalEvent("app.voice.utterance_dropped", { reason: "callback" });
       return;
     }
@@ -251,7 +276,7 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
       journalEvent("app.voice.admit_failed", {}, error);
     }
     if (!admitted) return end(call, "thread");
-    if (!call.ended) call.socket.sendText(heardFrame(text, true));
+    caption(call, heardFrame(text, true));
   };
 
   const start = async (call: Call, thread: string): Promise<void> => {
@@ -274,13 +299,20 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
         call.finalizeTimer.unref?.();
       },
       onText(text) {
-        if (call.ended) return;
+        if (call.ended || call.heardOverflow) return;
         const fresh = call.heard.trim() === "";
-        call.heard = (call.heard + text).slice(0, APP_LIMITS.sendTextChars);
-        const shown = call.heard.trim();
+        const heard = call.heard + text;
+        const shown = heard.trim();
+        // Past the send bound the utterance is only waited out: no more text, no more captions.
+        if (shown.length > APP_LIMITS.sendTextChars) {
+          call.heardOverflow = true;
+          call.heard = "";
+          return;
+        }
+        call.heard = heard;
         if (shown === "") return;
         if (fresh) bargeIn(call);
-        if (!urlShaped(shown)) call.socket.sendText(heardFrame(shown, false));
+        if (!urlShaped(shown)) caption(call, heardFrame(shown, false));
       },
       onFailure() { end(call, "provider"); },
     });
@@ -318,7 +350,12 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
       if (call.startTimer !== undefined) clearTimeout(call.startTimer);
       void start(call, frame.thread).catch(() => end(call, "provider"));
     } else if (frame.type === "idle" && call.thread !== undefined) {
-      call.audible = false;
+      const frames = (frame as { readonly frames?: unknown }).frames;
+      if (typeof frames !== "number" || !Number.isSafeInteger(frames) || frames < 0 || frames > call.sentFrames) {
+        return end(call, undefined, APP_CLOSE.protocol);
+      }
+      // A drain that predates audio sent since then says nothing about what is playing now.
+      if (frames === call.sentFrames) call.audible = false;
     } else if (frame.type === "end") {
       end(call);
     } else {
@@ -353,8 +390,8 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
     onSocket(socket, hooks) {
       const call: Call = {
         socket, id: randomBytes(9).toString("base64url"), abort: new AbortController(), ready: false, ended: false,
-        speech: Promise.resolve(), epoch: 0, heard: "", turns: 0, audible: false, interruptedNext: false,
-        finishedThrough: -1,
+        speech: Promise.resolve(), epoch: 0, heard: "", heardOverflow: false, turns: 0, audible: false,
+        sentFrames: 0, interruptedNext: false, finishedThrough: -1,
       };
       // One call per gateway: the newer one wins, like a second stream for the same device.
       if (current !== undefined) end(current, undefined, APP_CLOSE.replaced);
@@ -367,7 +404,10 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
         if (!call.ended) onText(call, text);
       });
       hooks.onAudio((pcm) => {
-        if (call.ready && !call.ended) call.stt?.append(pcm);
+        if (call.ended) return;
+        // Audio before `ready`, or not whole 16-bit samples, breaks the contract.
+        if (!call.ready || pcm.length % 2 !== 0) return end(call, undefined, APP_CLOSE.protocol);
+        call.stt?.append(pcm);
       });
       hooks.onClosed(() => end(call));
     },

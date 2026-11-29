@@ -51,6 +51,9 @@ export function createMcpSurfaceRegistry(): McpSurfaceRegistry {
   };
 }
 
+/** Longer text is never classified as a callback; a caller that must not admit one checks the length too. */
+export const OAUTH_CALLBACK_MAX_CHARS = 8_192;
+
 /**
  * Whether a message is an OAuth authorization response rather than ordinary chat input.
  *
@@ -59,7 +62,7 @@ export function createMcpSurfaceRegistry(): McpSurfaceRegistry {
  * foreign callback cannot carry an authorization code or state into a transcript or prompt.
  */
 export function looksLikeOAuthCallback(text: string): boolean {
-  if (text.length === 0 || text.length > 8_192) return false;
+  if (text.length === 0 || text.length > OAUTH_CALLBACK_MAX_CHARS) return false;
   const trimmed = text.trim();
   if (!/^https?:\/\//i.test(trimmed) || /\s/.test(trimmed)) return false;
   let url: URL;

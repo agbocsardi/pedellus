@@ -28,8 +28,11 @@ import { VOICE, type AttachmentInfo } from "./generated/protocol-v2.js";
 /** A refused upload body is read at most this far before the connection is dropped. */
 const REFUSED_BODY_DRAIN_BYTES = 64 * 1024;
 
-/** Agent audio queued on a voice socket beyond this means the app stopped reading (over a minute at 24 kHz). */
-const VOICE_MAX_BUFFERED_AUDIO_BYTES = 4 * 1024 * 1024;
+/**
+ * Text and audio queued on a voice socket beyond this means the app stopped reading (over a
+ * minute of audio at 24 kHz); one budget covers both, so captions cannot grow it either.
+ */
+const VOICE_MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 
 const HOST = "127.0.0.1";
 const NOT_FOUND_BODY = JSON.stringify({ error: "not_found" });
@@ -81,8 +84,12 @@ export interface AppDeviceSession {
 /** One live authenticated voice call socket (docs/VOICE.md); binary frames carry audio. */
 export interface AppVoiceSocket {
   readonly deviceId: string;
-  sendText(text: string): void;
-  /** `false` (nothing sent) when the app is not reading what was already sent. */
+  /**
+   * `false` when the frame would overflow the socket's outbound budget (the app is not reading
+   * what was already sent): nothing is sent and the socket is terminated.
+   */
+  sendText(text: string): boolean;
+  /** As `sendText`, for one binary audio frame. */
   sendAudio(pcm: Buffer): boolean;
   close(code: number, reason?: string): void;
   isOpen(): boolean;
@@ -274,23 +281,31 @@ export async function startAppListener(options: {
     let audioHandler: ((pcm: Buffer) => void) | undefined;
     let closeHandler: (() => void) | undefined;
     let didClose = false;
+    /** Closed from this side: nothing received after it reaches the call. */
+    let closing = false;
+    /** One outbound budget for text and audio; an app that stops reading is cut off at once. */
+    const sendFrame = (data: string | Buffer, bytes: number): boolean => {
+      if (ws.readyState !== WebSocket.OPEN) return true;
+      if (ws.bufferedAmount + bytes > VOICE_MAX_BUFFERED_BYTES) {
+        closing = true;
+        ws.terminate();
+        return false;
+      }
+      ws.send(data, { binary: typeof data !== "string" });
+      return true;
+    };
     const voice: AppVoiceSocket = {
       deviceId: device.deviceId,
       isOpen: () => ws.readyState === WebSocket.OPEN,
-      sendText(text) {
-        if (ws.readyState === WebSocket.OPEN) ws.send(text);
-      },
-      sendAudio(pcm) {
-        if (ws.readyState !== WebSocket.OPEN) return true;
-        if (ws.bufferedAmount > VOICE_MAX_BUFFERED_AUDIO_BYTES) return false;
-        ws.send(pcm, { binary: true });
-        return true;
-      },
+      sendText: (text) => sendFrame(text, Buffer.byteLength(text)),
+      sendAudio: (pcm) => sendFrame(pcm, pcm.length),
       close(code, reason) {
+        closing = true;
         ws.close(code, reason);
       },
     };
     ws.on("message", (data, isBinary) => {
+      if (closing) return;
       // Both frame bounds are enforced here, before the call sees a byte.
       const bytes = frameBytes(data);
       if (bytes > (isBinary ? VOICE.maxAudioFrameBytes : VOICE.maxTextFrameBytes)) {
