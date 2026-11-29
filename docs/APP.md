@@ -415,6 +415,23 @@ quiet always-present button on touch, hover-visible with a fine pointer; no long
 A badge appears only once the durable `reaction` event arrives — there is no optimistic local state
 — and tapping the emoji already shown sends `emoji: null`.
 
+## Read state
+
+Unread state is shared by every paired device. `read {thread, upTo}` says the owner has seen a known
+thread (open or archived) up to durable cursor `upTo`; the gateway keeps the highest `upTo` per
+thread in the app channel state (`reads`) and, only when it rises, appends one durable
+`read {cursor, thread, upTo}` event that every device replays. A lower or equal `upTo` is a bare
+`ok` with no durable change. An unknown thread or an `upTo` that is not a cursor below
+the head is `bad_request`. A read never admits input and never starts a turn.
+
+The PWA sends `read` when it marks a thread viewed past the shared cursor, and after each reconnect
+resends the view marks the gateway does not have yet (viewed offline, or before this existed). A
+`read` event raises the device's own view mark, stored with the shared cursor in its `view` row
+rather than the event log, so local retention never drops it. A device paired after the gateway
+trimmed a thread's `read` event sees that thread's older messages as unread. A mark the gateway
+refuses with `bad_request` is treated as shared and not resent; a stream closed with `4400` while a
+`read` was in flight (an older gateway without the op) stops the app sending `read` until reload.
+
 ## Controls
 
 The `control` op takes `command` (a name from `hello.commands`) and optional `args` (≤ 1 000
@@ -590,7 +607,8 @@ contract is in `pwa/protocol/v2.md`; this section is the gateway's behavior.
 - After a durable `message` with role `assistant` or `notice` is appended, each subscribed device
   without an open, `hello`'d stream is sent one push. The payload is content-free JSON
   `{"v":2,"thread":"<id>","unread":<n>}` — never message text. `unread` counts that device's
-  durable `assistant`/`notice` messages above its acked cursor, capped at 99.
+  durable `assistant`/`notice` messages above its acked cursor and above their thread's shared read
+  cursor (see Read state), capped at 99.
 - The `Topic` header is a 22-character base64url hash of the thread id, so a newer push for the same
   thread replaces an undelivered older one; TTL is 24 hours and urgency `normal`.
 - Sends are bounded: a request timeout, at most one in flight per device, and one coalesced follow-up

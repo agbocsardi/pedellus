@@ -72,7 +72,7 @@ export type AppPresetInfo = PresetInfo;
 export const APP_REQUEST_OPS: readonly string[] = [
   "hello", "send", "ack", "control", "ping", "history", "tasks", "task.cancel", "answer",
   "threads", "thread.create", "thread.rename", "thread.archive",
-  "push.key", "push.subscribe", "push.unsubscribe", "react",
+  "push.key", "push.subscribe", "push.unsubscribe", "react", "read",
 ];
 
 /** One `answer.option`: exactly the four durable option ids, never a label from the client. */

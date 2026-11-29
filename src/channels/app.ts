@@ -227,6 +227,8 @@ export type AppChannelState = {
    * thread's next ordinary owner message in the same commit that admits it.
    */
   reactions?: Record<string, AppReactionNote[]>;
+  /** The owner's read cursor per thread, shared by every device; only ever rises. */
+  reads?: Record<string, number>;
   /** Bounded call summaries, consumed on the destination's next ordinary owner admission. */
   callSummaries?: Record<string, CallSummaryNote[]>;
   /**
@@ -921,8 +923,10 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       const acked = state.acks[deviceId] ?? 0;
       let unread = 0;
       for (const event of state.events) {
-        // A split message counts once (its first part), as v2.md's "first part only" says.
-        if (event.event === "message" && event.role !== "user" && event.cursor > acked && !(event.part?.i)) unread += 1;
+        // A split message counts once (its first part), as v2.md's "first part only" says; one the
+        // owner already read on another device is not unread here either.
+        if (event.event === "message" && event.role !== "user" && event.cursor > acked && !(event.part?.i) &&
+            event.cursor > (state.reads?.[threadOf(event)] ?? 0)) unread += 1;
       }
       return { subscription, payload: pushPayload(thread, unread) };
     },
@@ -1169,6 +1173,9 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
           return await handlePushUnsubscribe(socket, sendOk, sendError);
         case "react":
           await handleReactFrame(frame, sendOk, sendError);
+          return;
+        case "read":
+          await handleReadFrame(frame, sendOk, sendError);
           return;
         case "ping":
           sendOk();
@@ -1741,6 +1748,48 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     if (blocked !== undefined) return sendError(blocked);
     sendOk();
     pushEventsToSockets();
+  }
+
+  /**
+   * `read`: the owner has seen a known thread (open or archived) up to one durable cursor on some
+   * device. Only a rise is recorded, as one durable `read` event every device applies; it never
+   * admits input and never starts a turn.
+   */
+  async function handleReadFrame(
+    frame: Record<string, unknown>,
+    sendOk: (body?: Record<string, unknown>) => void,
+    sendError: (error: AppErrorCode) => void,
+  ): Promise<void> {
+    const thread = parseThreadId(frame.thread);
+    const upTo = frame.upTo;
+    if (thread === undefined || typeof upTo !== "number" || !Number.isSafeInteger(upTo) || upTo < 1) {
+      return sendError("bad_request");
+    }
+    // Already read that far: no commit at all. The commit below rechecks, so a race only repeats this.
+    if ((thread === APP_MAIN_THREAD || threadInfo(state, thread) !== undefined) && upTo < state.nextCursor &&
+        upTo <= (state.reads?.[thread] ?? 0)) return sendOk();
+    let blocked = false;
+    let appended = false;
+    try {
+      await mutateState((doc) => {
+        if ((thread !== APP_MAIN_THREAD && threadInfo(doc, thread) === undefined) || upTo >= doc.nextCursor) {
+          blocked = true;
+          return;
+        }
+        if (upTo <= (doc.reads?.[thread] ?? 0)) return;
+        doc.reads = { ...doc.reads, [thread]: upTo };
+        appendEvent(doc, { event: "read", thread, upTo });
+        appended = true;
+      });
+    } catch (error) {
+      if (stopping || signal?.aborted) return;
+      journalEvent("app.read.failed", {}, error);
+      sendError("internal");
+      return;
+    }
+    if (blocked) return sendError("bad_request");
+    sendOk();
+    if (appended) pushEventsToSockets();
   }
 
   // ── Delivery of admitted work ─────────────────────────────────────────────

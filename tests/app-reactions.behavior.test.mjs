@@ -228,3 +228,35 @@ test('reaction context is bounded, ages out, and refuses bad or archived targets
     await device.close();
   });
 });
+
+test('read state is shared: one rise is one durable read event every device sees', { timeout: 30_000 }, async () => {
+  await withChannel('read-shared', async ({ store, base }) => {
+    const phone = await connectV2(base, await pairedDevice(store, base, 'phone'));
+    const laptop = await connectV2(base, await pairedDevice(store, base, 'laptop'));
+    await sendAndSettle(phone, 'k1', 'message k1');
+    const answer = phone.events('message').find((event) => event.role === 'assistant');
+    assert.ok(answer);
+
+    assert.equal((await request(phone, 'read-1', 'read', { thread: 'main', upTo: answer.cursor })).ok, true);
+    await laptop.wait(() => laptop.events('read').length === 1, 'read event on the other device');
+    const read = laptop.events('read')[0];
+    assert.deepEqual({ thread: read.thread, upTo: read.upTo }, { thread: 'main', upTo: answer.cursor });
+    assert.ok(read.cursor > answer.cursor);
+    assert.equal((await appState(store.gateway)).reads.main, answer.cursor);
+
+    // Not a rise: accepted, nothing appended.
+    assert.equal((await request(laptop, 'read-2', 'read', { thread: 'main', upTo: answer.cursor })).ok, true);
+    assert.equal((await request(laptop, 'read-3', 'read', { thread: 'main', upTo: 1 })).ok, true);
+    // Unknown thread, a cursor at or past the head, or no cursor at all.
+    assert.equal((await request(laptop, 'read-4', 'read', { thread: 't_missing', upTo: 1 })).error, 'bad_request');
+    assert.equal((await request(laptop, 'read-5', 'read', { thread: 'main', upTo: 10_000 })).error, 'bad_request');
+    assert.equal((await request(laptop, 'read-6', 'read', { thread: 'main' })).error, 'bad_request');
+    assert.equal((await appState(store.gateway)).events.filter((event) => event.event === 'read').length, 1);
+    assert.equal(store.captured.length, 1, 'reading never starts a turn');
+
+    // A device paired later replays the shared read state.
+    const tablet = await connectV2(base, await pairedDevice(store, base, 'tablet'));
+    await tablet.wait(() => tablet.events('read').length === 1, 'read replayed');
+    await Promise.all([phone.close(), laptop.close(), tablet.close()]);
+  });
+});

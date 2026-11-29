@@ -30,6 +30,7 @@ export type Identity = {
  * is the gateway VAPID key that subscription was made with.
  */
 export type PushState = { endpoint?: string; key?: string; gatewayUnsupported?: boolean };
+export type ViewMark = { thread: ThreadId; cursor: number; shared?: number };
 export type StoredFile = { id: string; name: string; type: string; size: number; blob: Blob };
 
 export interface Db extends DBSchema {
@@ -38,7 +39,8 @@ export interface Db extends DBSchema {
   files: { key: string; value: StoredFile };
   threads: { key: string; value: ThreadInfo };
   creates: { key: string; value: ThreadCreate };
-  view: { key: string; value: { thread: ThreadId; cursor: number } };
+  /** `cursor`: this device's view mark; `shared`: the highest `read.upTo` the gateway sent. */
+  view: { key: string; value: ViewMark };
   settings: {
     key: "openThread" | "resumeCursor" | "identity" | "push";
     value: ThreadId | number | Identity | PushState;
