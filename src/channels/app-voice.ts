@@ -26,6 +26,45 @@ import { SPEECH_EMOTIONS, SPEECH_PACES, SPEECH_SOUNDS, SpeechSegmenter } from ".
 const TURN_TEXT_GRACE_MS = 200;
 /** A socket that has not sent `start` within this long is closed as a protocol violation. */
 const START_DEADLINE_MS = 10_000;
+/** An admitted utterance with nothing of its answer spoken this long after gets one acknowledgement. */
+const ACK_AFTER_MS = 1_200;
+/** Silence during a tool step this long gets one progress line. */
+const PROGRESS_AFTER_MS = 4_500;
+/** A progress line is spoken at most this often. */
+const PROGRESS_EVERY_MS = 9_000;
+
+/** Spoken acknowledgements (VOICE.md, Fillers): never the model's words, never in the transcript. */
+export const ACK_FILLERS: readonly string[] = [
+  "[um] Let me think.", "Hmm, one sec.", "[breath] Okay, let me see.", "Give me a second.", "[uh] Right, let me check.",
+];
+/** Progress lines for a tool step, by tool family; any other tool gets a generic line. */
+export const PROGRESS_FILLERS = {
+  web: "Looking that up.",
+  memory: "Checking my notes.",
+  other: ["Still on it.", "Working on it."],
+} as const;
+
+/** The progress line for `tool`, never `last` when there is another to say. */
+function progressLine(tool: string, last: string | undefined): string {
+  if (tool.startsWith("web_")) return PROGRESS_FILLERS.web;
+  if (tool.startsWith("memory_")) return PROGRESS_FILLERS.memory;
+  return PROGRESS_FILLERS.other.find((line) => line !== last) ?? PROGRESS_FILLERS.other[0];
+}
+
+/** A random acknowledgement other than `last`. */
+function ackLine(last: string | undefined): string {
+  const choices = ACK_FILLERS.filter((line) => line !== last);
+  return choices[Math.floor(Math.random() * choices.length)]!;
+}
+
+/** Start a filler timer; returns its cancel. */
+export type VoiceSchedule = (run: () => void, ms: number) => () => void;
+
+const realSchedule: VoiceSchedule = (run, ms) => {
+  const timer = setTimeout(run, ms);
+  timer.unref?.();
+  return () => clearTimeout(timer);
+};
 
 /** What the adapter offers a call: exactly the owner-send admission of one device. */
 export interface VoiceCallHost {
@@ -53,6 +92,8 @@ export interface VoiceCallOptions {
   readonly baseUrl?: string;
   /** Where `config.apiKeyEnv` is read at call start; defaults to `process.env`. */
   readonly env?: Readonly<Record<string, string | undefined>>;
+  /** Filler timers; tests drive them by hand. Defaults to unref'd `setTimeout`. */
+  readonly schedule?: VoiceSchedule;
 }
 
 /**
@@ -77,6 +118,11 @@ export interface VoiceCalls {
    * finished, is ignored. A `broken` one (an aborted or failed attempt) finishes it unspoken.
    */
   final(thread: string, entry: number, after: number, text: string, broken?: boolean): void;
+  /**
+   * The thread's run is in a tool step (or waiting between generations) running `tool` (`""` when
+   * no running tool is known), or not (`undefined`): it drives the spoken progress line.
+   */
+  working(thread: string, tool: string | undefined): void;
   /** End the call of a revoked device. */
   closeDevice(deviceId: string): void;
   /** End any call; the adapter is stopping. */
@@ -95,7 +141,8 @@ export function voiceInputPrefix(interrupted: boolean): string {
   return "[Voice call: the owner said this aloud; it was transcribed automatically and may contain " +
     "recognition errors. Your reply is read aloud by text-to-speech: answer in brief, natural spoken " +
     "sentences with no markdown, lists, tables, code or URLs (the written chat keeps anything they " +
-    "need to read). Before slow tool work, first say one short sentence about what you are doing." +
+    "need to read). Before any tool call, first write one short spoken line saying what you are about " +
+    "to do (it may start with a sound like [um] or [breath]), so the owner is not left in silence." +
     SPEECH_TAGS_GUIDE +
     (interrupted ? " The owner interrupted your previous spoken reply, so they did not hear all of it." : "") +
     "]";
@@ -152,6 +199,18 @@ interface Call {
   finishedThrough: number;
   sampleRate?: number;
   limitTimer?: ReturnType<typeof setTimeout>;
+  /** Sentences waiting in `speech`, and ones handed to the current speech session not yet done. */
+  queued: number;
+  inFlight: number;
+  /** Answer sentences queued so far; a filler queued before a newer one is dropped. */
+  answerSentences: number;
+  /** The running tool step's tool (`""` unknown), `undefined` outside a tool step. */
+  tool?: string | undefined;
+  lastFiller?: string;
+  cancelAck?: (() => void) | undefined;
+  cancelProgress?: (() => void) | undefined;
+  /** A progress line was spoken within `PROGRESS_EVERY_MS`; cancels that hold. */
+  progressHold?: (() => void) | undefined;
 }
 
 /** A caption could be the start of a URL: it is withheld until the utterance is checked whole. */
@@ -181,6 +240,7 @@ function heardFrame(text: string, final: boolean): string {
 export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
   const { config, host } = options;
   const baseUrl = options.baseUrl ?? MISTRAL_REALTIME_BASE;
+  const schedule = options.schedule ?? realSchedule;
   let current: Call | undefined;
 
   /** An app that stops reading its socket ends the call rather than growing a buffer. */
@@ -204,6 +264,9 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
     if (call.finalizeTimer !== undefined) clearTimeout(call.finalizeTimer);
     if (call.limitTimer !== undefined) clearTimeout(call.limitTimer);
     if (call.startTimer !== undefined) clearTimeout(call.startTimer);
+    call.cancelAck?.();
+    call.cancelProgress?.();
+    call.progressHold?.();
     call.abort.abort();
     call.stt?.close();
     void call.tts?.then((tts) => tts.close(), () => undefined);
@@ -223,28 +286,106 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
         if (!call.socket.sendAudio(pcm)) return end(call, "limit");
         call.sentFrames += 1;
         call.audible = true;
+        syncProgress(call);
+      },
+      onDone() {
+        if (call.ended || call.tts !== opening) return;
+        call.inFlight = Math.max(0, call.inFlight - 1);
+        syncProgress(call);
       },
       // An established speech session that drops (an idle close included) is only discarded: the
       // next sentence opens a new one, and only a failed open ends the call.
       onFailure() {
-        if (call.tts === opening) call.tts = undefined;
+        if (call.tts !== opening) return;
+        call.tts = undefined;
+        call.inFlight = 0;
+        syncProgress(call);
       },
     });
     call.tts = opening;
+    call.inFlight = 0;
     opening.catch(() => {
       if (call.tts === opening) end(call, "provider");
     });
     return opening;
   };
 
-  const speak = (call: Call, sentence: string): void => {
+  /**
+   * Queue one sentence for speech. A `filler` is dropped when an answer sentence was queued after
+   * it, so it never delays the model's own words; a barge-in drops either.
+   */
+  const speak = (call: Call, sentence: string, filler = false): void => {
     const epoch = call.epoch;
+    if (!filler) {
+      call.answerSentences += 1;
+      // The answer is being heard: no acknowledgement is needed any more.
+      call.cancelAck?.();
+      call.cancelAck = undefined;
+    }
+    const answers = call.answerSentences;
+    call.queued += 1;
+    syncProgress(call);
     call.speech = call.speech.then(async () => {
-      if (call.ended || call.epoch !== epoch) return;
-      const tts = await (call.tts ?? openTts(call));
+      const live = () => !call.ended && call.epoch === epoch && (!filler || call.answerSentences === answers);
+      if (!live()) return;
+      const session = call.tts ?? openTts(call);
+      const tts = await session;
       // A barge-in while the session opened drops this sentence too.
-      if (!call.ended && call.epoch === epoch) tts.speak(sentence);
-    }).catch(() => undefined);
+      if (!live()) return;
+      tts.speak(sentence);
+      // Counted until its generation is done, unless the session was discarded meanwhile.
+      if (call.tts === session) call.inFlight += 1;
+    }).catch(() => undefined).finally(() => {
+      call.queued -= 1;
+      syncProgress(call);
+    });
+  };
+
+  /** Nothing of the agent is playing or waiting to be spoken. */
+  const quiet = (call: Call): boolean => !call.audible && call.queued === 0 && call.inFlight === 0;
+  /** The owner is mid-utterance: no filler talks over them. */
+  const ownerTalking = (call: Call): boolean => /\S/u.test(call.heard);
+
+  const filler = (call: Call, line: string): void => {
+    call.lastFiller = line;
+    speak(call, line, true);
+  };
+
+  /**
+   * One acknowledgement for the utterance just admitted, unless an answer sentence was queued since
+   * `answers` (the count when admission began, so a reply faster than the admission still counts).
+   */
+  const armAck = (call: Call, answers: number): void => {
+    call.cancelAck?.();
+    call.cancelAck = undefined;
+    if (call.ended || call.answerSentences !== answers) return;
+    call.cancelAck = schedule(() => {
+      call.cancelAck = undefined;
+      if (call.ended || call.answerSentences !== answers || !quiet(call) || ownerTalking(call)) return;
+      filler(call, ackLine(call.lastFiller));
+    }, ACK_AFTER_MS);
+  };
+
+  /** Arm the progress line while a tool step is silent; disarm on anything else. */
+  const syncProgress = (call: Call): void => {
+    const want = call.ready && !call.ended && call.tool !== undefined && call.progressHold === undefined &&
+      quiet(call) && !ownerTalking(call);
+    if (!want) {
+      call.cancelProgress?.();
+      call.cancelProgress = undefined;
+      return;
+    }
+    if (call.cancelProgress !== undefined) return;
+    call.cancelProgress = schedule(() => {
+      call.cancelProgress = undefined;
+      const tool = call.tool;
+      if (call.ended || tool === undefined || !quiet(call) || ownerTalking(call)) return;
+      call.progressHold = schedule(() => {
+        call.progressHold = undefined;
+        syncProgress(call);
+      }, PROGRESS_EVERY_MS);
+      filler(call, progressLine(tool, call.lastFiller));
+    }, PROGRESS_AFTER_MS);
   };
 
   /** The owner started talking over the agent: silence it and drop the rest of its generation. */
@@ -256,6 +397,7 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
     if (call.generation !== undefined) call.generation.muted = true;
     const stale = call.tts;
     call.tts = undefined;
+    call.inFlight = 0;
     void stale?.then((tts) => tts.close(), () => undefined);
     send(call, { type: "stop" });
     // A fresh session is opened now so the next answer does not wait for the handshake. It is
@@ -276,6 +418,7 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
     const utterance = call.utterance++;
     call.heard = "";
     call.heardOverflow = false;
+    syncProgress(call);
     if (call.ended || call.thread === undefined) return;
     // Cutting an utterance could change what it is (a long URL cut short), so it is dropped whole.
     if (overflowed) {
@@ -293,6 +436,7 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
     const key = `v_${call.id}_${call.turns++}`;
     const interrupted = call.interruptedNext;
     call.interruptedNext = false;
+    const answers = call.answerSentences;
     let admitted = false;
     try {
       admitted = await host.admit({ deviceId: call.socket.deviceId, thread: call.thread, key, text, interrupted });
@@ -300,6 +444,7 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
       journalEvent("app.voice.admit_failed", {}, error);
     }
     if (!admitted) return end(call, "thread");
+    armAck(call, answers);
     // The next utterance may be captioned already (its words arrived while this one was admitted).
     if (call.captioned > utterance) return;
     call.captioned = utterance;
@@ -338,7 +483,13 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
         call.heard += text;
         // Only whitespace: the caption is unchanged.
         if (!/\S/u.test(text)) return;
-        if (fresh) bargeIn(call);
+        if (fresh) {
+          bargeIn(call);
+          // The owner is talking again: no filler for the previous utterance talks over them.
+          call.cancelAck?.();
+          call.cancelAck = undefined;
+          syncProgress(call);
+        }
         const shown = call.heard.trim();
         if (urlShaped(shown)) return;
         call.captioned = call.utterance;
@@ -393,7 +544,10 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
         return end(call, undefined, APP_CLOSE.protocol);
       }
       // A drain that predates audio sent since then says nothing about what is playing now.
-      if (frames === call.sentFrames) call.audible = false;
+      if (frames === call.sentFrames) {
+        call.audible = false;
+        syncProgress(call);
+      }
     } else if (frame.type === "end") {
       end(call);
     } else {
@@ -434,6 +588,7 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
         socket, id: randomBytes(9).toString("base64url"), abort: new AbortController(), ready: false, ended: false,
         speech: Promise.resolve(), epoch: 0, heard: "", heardOverflow: false, turns: 0, audible: false,
         utterance: 0, captioned: -1, sentFrames: 0, interruptedNext: false, watermark: -1, finishedThrough: -1,
+        queued: 0, inFlight: 0, answerSentences: 0,
       };
       // One call per gateway: the newer one wins, like a second stream for the same device.
       if (current !== undefined) end(current, undefined, APP_CLOSE.replaced);
@@ -474,6 +629,15 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
       if (generation.done) return;
       generation.done = true;
       speakAll(call, generation, generation.segmenter.update(text, true));
+    },
+    working(thread, tool) {
+      const call = callOn(thread);
+      if (call === undefined) return;
+      // An owner question waits on the owner, not on work: "still on it" would mislead.
+      const next = tool === "ask_user" ? undefined : tool;
+      if (call.tool === next) return;
+      call.tool = next;
+      syncProgress(call);
     },
     closeDevice(deviceId) {
       if (current !== undefined && current.socket.deviceId === deviceId) {

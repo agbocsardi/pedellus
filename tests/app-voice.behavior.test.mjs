@@ -4,6 +4,8 @@
 // Real Gateway over a temporary store, faux model provider, real loopback listener, `ws` clients.
 // No network, no paid provider; every wait is event-driven and every handle is closed.
 import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { WebSocketServer } from 'ws';
 
@@ -27,7 +29,10 @@ import {
 
 const { SpeechSegmenter, speakable } = await import(new URL('../dist/channels/voice-speech.js', import.meta.url).href);
 const { WavStream } = await import(new URL('../dist/channels/voice-mistral.js', import.meta.url).href);
-const { createVoiceCalls } = await import(new URL('../dist/channels/app-voice.js', import.meta.url).href);
+const { createVoiceCalls, ACK_FILLERS, PROGRESS_FILLERS } = await import(
+  new URL('../dist/channels/app-voice.js', import.meta.url).href
+);
+const FILLERS = [...ACK_FILLERS, PROGRESS_FILLERS.web, PROGRESS_FILLERS.memory, ...PROGRESS_FILLERS.other];
 
 const BASE = {
   workspace: '/tmp/synthetic-voice-workspace',
@@ -448,6 +453,8 @@ test('a call speaks committed answers once, in entry order, and none from before
   const fake = await fakeMistral({ utterances: [] });
   const frames = [];
   const handlers = {};
+  const timers = manualTimers();
+  let audioFrames = 0;
   const calls = createVoiceCalls({
     config: {
       apiKeyEnv: 'SYNTHETIC_VOICE_KEY', sttModel: 'stt', ttsModel: 'tts', voice: 'v', streamingDelayMs: 80, maxCallMinutes: 1,
@@ -456,12 +463,13 @@ test('a call speaks committed answers once, in entry order, and none from before
     host: { threadOpen: () => true, admit: async () => true, watermark: async () => 5 },
     baseUrl: fake.url,
     env: { SYNTHETIC_VOICE_KEY: API_KEY },
+    schedule: timers.schedule,
   });
   try {
     calls.onSocket({
       deviceId: 'device-1',
       sendText: (text) => { frames.push(JSON.parse(text)); return true; },
-      sendAudio: () => true,
+      sendAudio: () => { audioFrames += 1; return true; },
       close: () => undefined,
       isOpen: () => true,
     }, {
@@ -498,6 +506,30 @@ test('a call speaks committed answers once, in entry order, and none from before
     await until(() => fake.spoken.length >= 7, 'tagged sentences');
     assert.deepEqual(fake.spoken.slice(3),
       ['[emotion=sad][pace=slow] Sorry.', '[emotion=sad][pace=slow] Truly.', 'Fresh start.', 'After it.']);
+
+    // A silent tool step gets one progress line by tool family, at most every 9 s; an owner
+    // question waits on the owner, so it gets none.
+    await until(() => audioFrames >= 7, 'all audio sent');
+    handlers.text(JSON.stringify({ type: 'idle', frames: audioFrames }));
+    calls.working('main', 'ask_user');
+    assert.equal(timers.pending(4_500).length, 0);
+    calls.working('main', 'web_search');
+    await until(() => timers.pending(4_500).length === 1, 'progress armed');
+    timers.fire(4_500);
+    await until(() => fake.spoken.length >= 8, 'progress line');
+    assert.equal(fake.spoken[7], 'Looking that up.');
+    calls.working('main', 'memory_search');
+    await until(() => audioFrames >= 8, 'progress audio');
+    handlers.text(JSON.stringify({ type: 'idle', frames: audioFrames }));
+    assert.equal(timers.pending(4_500).length, 0, 'held after a line');
+    timers.fire(9_000);
+    assert.equal(timers.pending(4_500).length, 1);
+    timers.fire(4_500);
+    await until(() => fake.spoken.length >= 9, 'second progress line');
+    assert.equal(fake.spoken[8], 'Checking my notes.');
+    calls.working('main', undefined);
+    timers.fire(9_000);
+    assert.equal(timers.pending(4_500).length, 0, 'none outside a tool step');
   } finally {
     calls.close();
     await fake.close();
@@ -569,6 +601,115 @@ test('hello reports the call preset', { timeout: 20_000 }, async () => {
   });
 });
 
+test('a slow answer gets one spoken acknowledgement, a fast one none, and no filler is written anywhere', { timeout: 30_000 }, async () => {
+  const fake = await fakeMistral({ utterances: [['Slow question.'], ['Fast question.']] });
+  try {
+    await withVoiceChannel('voice-ack', { configured: true, baseUrl: fake.url }, async ({ store, base, cookie, timers }) => {
+      store.setAnswer('Okay.');
+      const call = await voiceClient(base, cookie);
+      call.send({ type: 'start', thread: 'main' });
+      await call.waitFor((frame) => frame.type === 'ready', 'ready');
+
+      const entered = store.gate.hold();
+      call.sendAudio(Buffer.alloc(3_200));
+      await entered;
+      await until(() => timers.pending(1_200).length === 1, 'the acknowledgement armed');
+      timers.fire(1_200);
+      await until(() => fake.spoken.length === 1, 'the acknowledgement spoken');
+      assert.ok(ACK_FILLERS.includes(fake.spoken[0]), fake.spoken[0]);
+      assert.equal(timers.fire(1_200), 0, 'at most one per utterance');
+      store.gate.release();
+      await until(() => fake.spoken.includes('Okay.'), 'the answer after it');
+      await until(() => call.audio.length >= 2, 'both played');
+      call.send({ type: 'idle', frames: call.audio.length });
+
+      store.setAnswer('Fine.');
+      call.sendAudio(Buffer.alloc(3_200));
+      await call.waitFor((frame) => frame.type === 'heard' && frame.final && frame.text === 'Fast question.', 'admitted');
+      await until(() => fake.spoken.includes('Fine.'), 'the fast answer');
+      assert.equal(timers.pending(1_200).length, 0, 'no acknowledgement once the answer is heard');
+      assert.equal(fake.spoken.length, 3);
+
+      // Speech only: not in the transcript the model reads, the channel state, or a call frame.
+      const written = JSON.stringify(await appState(store.gateway)) +
+        JSON.stringify(store.captured.map((request) => request.messages)) + JSON.stringify(call.frames);
+      for (const line of FILLERS) assert.equal(written.includes(line), false, line);
+      call.send({ type: 'end' });
+      await call.waitClosed();
+    });
+  } finally {
+    await fake.close();
+  }
+});
+
+test('the owner talking again cancels a pending acknowledgement', { timeout: 30_000 }, async () => {
+  const fake = await fakeMistral({ utterances: [['First.'], ['Second.']] });
+  try {
+    await withVoiceChannel('voice-ack-cancel', { configured: true, baseUrl: fake.url }, async ({ store, base, cookie, timers }) => {
+      store.setAnswer('Okay.');
+      const call = await voiceClient(base, cookie);
+      call.send({ type: 'start', thread: 'main' });
+      await call.waitFor((frame) => frame.type === 'ready', 'ready');
+      const entered = store.gate.hold();
+      call.sendAudio(Buffer.alloc(3_200));
+      await entered;
+      await until(() => timers.pending(1_200).length === 1, 'the acknowledgement armed');
+      const [first] = timers.pending(1_200);
+      call.sendAudio(Buffer.alloc(3_200));
+      await call.waitFor((frame) => frame.type === 'heard' && frame.text === 'Second.', 'the next words');
+      assert.equal(first.live, false, 'cancelled by the owner talking');
+      store.gate.release();
+      await until(() => fake.spoken.includes('Okay.'), 'the answer');
+      timers.fire(1_200);
+      assert.equal(fake.spoken.some((text) => FILLERS.includes(text)), false);
+      call.send({ type: 'end' });
+      await call.waitClosed();
+    });
+  } finally {
+    await fake.close();
+  }
+});
+
+test('a silent tool step gets a progress line, and the answer after it follows', { timeout: 40_000 }, async () => {
+  const fake = await fakeMistral({ utterances: [['Look it up.']] });
+  try {
+    await withVoiceChannel('voice-progress', {
+      configured: true, baseUrl: fake.url, store: { tools: ['bash'] },
+    }, async ({ store, base, cookie, timers }) => {
+      // The tool step lasts until the check creates `release` (bounded at 20 s either way).
+      const release = join(store.workspace, 'release');
+      const wait = `for i in $(seq 1 400); do [ -e '${release}' ] && exit 0; sleep 0.05; done; exit 1`;
+      store.script([
+        () => fauxAssistantMessage([
+          { type: 'text', text: 'Let me look.' },
+          fauxToolCall('bash', { command: wait }, { id: 'call-1' }),
+        ], { stopReason: 'toolUse' }),
+        () => fauxAssistantMessage('Found it.'),
+      ]);
+      const call = await voiceClient(base, cookie);
+      call.send({ type: 'start', thread: 'main' });
+      await call.waitFor((frame) => frame.type === 'ready', 'ready');
+      call.sendAudio(Buffer.alloc(3_200));
+      await until(() => fake.spoken.includes('Let me look.'), 'the line before the tool');
+      await until(() => call.audio.length >= 1, 'its audio');
+      call.send({ type: 'idle', frames: call.audio.length });
+      await until(() => timers.pending(4_500).length === 1, 'progress armed in the tool step');
+      timers.fire(4_500);
+      await until(() => fake.spoken.length === 2, 'the progress line');
+      assert.equal(fake.spoken[1], 'Still on it.');
+      assert.equal(timers.pending(9_000).length, 1, 'the next one waits');
+      await writeFile(release, '');
+      await until(() => fake.spoken.includes('Found it.'), 'the answer');
+      assert.deepEqual(fake.spoken, ['Let me look.', 'Still on it.', 'Found it.']);
+      await until(() => timers.pending(4_500).length === 0, 'no progress line after the step');
+      call.send({ type: 'end' });
+      await call.waitClosed();
+    });
+  } finally {
+    await fake.close();
+  }
+});
+
 /** `gateway` whose main chat's first submission settles only once `release` resolves. */
 function holdFirstSettlement(gateway, release) {
   const bind = (target, prop) => {
@@ -600,18 +741,45 @@ function holdFirstSettlement(gateway, release) {
 }
 
 /**
+ * Filler timers driven by hand: nothing fires unless a check fires it, so a filler is never spoken
+ * by accident and never depends on how fast the machine is.
+ */
+function manualTimers() {
+  const timers = [];
+  return {
+    timers,
+    schedule(run, ms) {
+      const timer = { run, ms, live: true };
+      timers.push(timer);
+      return () => { timer.live = false; };
+    },
+    pending: (ms) => timers.filter((timer) => timer.live && timer.ms === ms),
+    /** Run every live timer of `ms` now; returns how many ran. */
+    fire(ms) {
+      const due = timers.filter((timer) => timer.live && timer.ms === ms);
+      for (const timer of due) {
+        timer.live = false;
+        timer.run();
+      }
+      return due.length;
+    },
+  };
+}
+
+/**
  * A channel with one paired device; `configured` adds `app.voice` pointed at the fake (plus
- * `voice` fields), `gateway` wraps the gateway the adapter runs on.
+ * `voice` fields), `gateway` wraps the gateway the adapter runs on. Filler timers are manual.
  */
 async function withVoiceChannel(label, { configured, baseUrl, voice = {}, store: storeOptions = {}, gateway }, body) {
   const store = await openAppStore(label, {
     ...storeOptions,
     appBlock: configured ? { voice: { apiKeyEnv: 'SYNTHETIC_VOICE_KEY', streamingDelayMs: 80, ...voice } } : {},
   });
+  const timers = manualTimers();
   const app = startApp(store, {
     ...(configured ? {
       voice: store.config.app.voice,
-      voiceProvider: { baseUrl, env: { SYNTHETIC_VOICE_KEY: API_KEY } },
+      voiceProvider: { baseUrl, env: { SYNTHETIC_VOICE_KEY: API_KEY }, schedule: timers.schedule },
     } : {}),
     ...(gateway === undefined ? {} : { gateway: gateway(store.gateway) }),
   });
@@ -620,7 +788,7 @@ async function withVoiceChannel(label, { configured, baseUrl, voice = {}, store:
     const created = await store.gateway.appConsole.console().pair('phone');
     const exchange = await postPair(base, created.code, 'phone');
     assert.equal(exchange.status, 204);
-    await body({ store, base, cookie: exchange.cookie.split(';')[0] });
+    await body({ store, base, cookie: exchange.cookie.split(';')[0], timers });
   } finally {
     await app.stop();
     await store.close();

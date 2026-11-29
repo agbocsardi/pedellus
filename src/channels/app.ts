@@ -137,7 +137,7 @@ import {
 import { createAppPushDispatcher, pushPayload, type AppPushDispatcher, type AppPushOptions } from "./app-push.js";
 import { absorbActivity, activityForWire, emptyActivity, type ActivityTally } from "./app-activity.js";
 import { startAppListener, type AppDeviceSession, type AppSessionHooks } from "./app-listener.js";
-import { createVoiceCalls, voiceInputPrefix, type VoiceCalls } from "./app-voice.js";
+import { createVoiceCalls, voiceInputPrefix, type VoiceCalls, type VoiceSchedule } from "./app-voice.js";
 import type { AppShortcutRecord } from "./app-shortcuts.js";
 import {
   AppFileRejected,
@@ -354,7 +354,11 @@ export type AppOptions = {
   /** Opt-in voice calls (docs/VOICE.md); absent keeps `/v1/voice` closing 4404. */
   readonly voice?: AppVoiceConfig;
   /** Offline checks only: the voice provider origin and the environment its key is read from. */
-  readonly voiceProvider?: { readonly baseUrl: string; readonly env: Readonly<Record<string, string | undefined>> };
+  readonly voiceProvider?: {
+    readonly baseUrl: string;
+    readonly env: Readonly<Record<string, string | undefined>>;
+    readonly schedule?: VoiceSchedule;
+  };
 };
 
 type LiveSocket = {
@@ -794,6 +798,17 @@ function assistantText(entry: EntryRecord): { readonly text: string; readonly br
     if (part?.type === "text" && typeof part.text === "string") text += part.text;
   }
   return { text, broken: message.stopReason === "aborted" || message.stopReason === "error" };
+}
+
+/**
+ * The tool a run is waiting on, derived like its activity steps: `undefined` while it generates or
+ * outside a run, else the newest still-running step's tool in `entries` (`""` when none is seen).
+ */
+function liveTool(entries: readonly EntryRecord[], live: Parameters<typeof isLiveGenerating>[0]): string | undefined {
+  if (live?.run === undefined || isLiveGenerating(live)) return undefined;
+  const tally = emptyActivity();
+  absorbActivity(tally, entries, APP_LIMITS.activityToolChars);
+  return tally.steps.findLast((step) => step.state === "running")?.tool ?? "";
 }
 
 /** The entries through `entry` from one bounded page, oldest first (a settled answer's voice tap). */
@@ -1818,6 +1833,8 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     let activityWork: Promise<void> | undefined;
     let activityDirty = false;
     let activitySent: string | undefined;
+    /** This delivery tapped a call with its run's tool steps; it clears them when it ends. */
+    let voiceWorking = false;
     const publishPreview = async (text: string): Promise<void> => {
       if (text.trim() === "" || signal?.aborted) return;
       // A preview must fit one frame; the final message carries the whole answer, so a cut is honest.
@@ -1943,7 +1960,11 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
         if (frame.ownsRun) {
           queueActivity();
           // A call speaks every committed partial, not the coalesced preview (VOICE.md, Output).
-          if (voice?.listening(thread) === true) tapVoice(voice, view.entries, frame.live);
+          if (voice?.listening(thread) === true) {
+            tapVoice(voice, view.entries, frame.live);
+            voice.working(thread, liveTool(view.entries, frame.live));
+            voiceWorking = true;
+          }
         }
       },
       ...(signal === undefined ? {} : { signal }),
@@ -2017,6 +2038,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       await refreshStatus();
     } finally {
       await stopPreviewWatch();
+      if (voiceWorking) voice?.working(thread, undefined);
     }
   };
 
@@ -2618,7 +2640,11 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
 
   voice = options.voice === undefined ? undefined : createVoiceCalls({
     config: options.voice,
-    ...(options.voiceProvider === undefined ? {} : { baseUrl: options.voiceProvider.baseUrl, env: options.voiceProvider.env }),
+    ...(options.voiceProvider === undefined ? {} : {
+      baseUrl: options.voiceProvider.baseUrl,
+      env: options.voiceProvider.env,
+      ...(options.voiceProvider.schedule === undefined ? {} : { schedule: options.voiceProvider.schedule }),
+    }),
     host: {
       threadOpen: (thread) => openThread(state, thread) && !threads.archiving(thread),
       watermark: async (thread) =>

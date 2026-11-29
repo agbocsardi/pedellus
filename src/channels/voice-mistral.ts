@@ -191,6 +191,8 @@ export class MistralStt {
 export interface TtsEvents {
   /** PCM s16le mono samples of the current generation, at `sampleRate`. */
   onAudio(pcm: Buffer, sampleRate: number): void;
+  /** One sentence's generation finished (`speech.audio.done`) as a readable stream. */
+  onDone(): void;
   onFailure(error: VoiceProviderError): void;
 }
 
@@ -229,6 +231,7 @@ export class MistralTts {
       } else if (message.type === "speech.audio.done") {
         // A generation that ended inside its header was not a readable WAV stream.
         if (!wav.reset()) session.fail(new VoiceProviderError("stream"));
+        else events.onDone();
       }
     };
     session = await openSession(
