@@ -7,7 +7,9 @@ automation, channels, providers).
 
 - Independent project: the Python fork at `~/projects/pi-nanobot` is reference
   only — never merge/rebase onto it; port changes by hand.
-- Experimental. Never stop or replace Python's production bot during checks.
+- The running Pedellus gateway is production. Never stop, restart, reconfigure or
+  connect to it during checks; give test listeners their own ephemeral ports. A
+  legacy Python nanobot (an old hobby setup) may also be running; leave it alone.
 - Never install a `nanobot` alias; the executable is `pedellus`.
 
 ## Commands
