@@ -29,7 +29,8 @@ gateway voice session (src/channels/app-voice.ts)
 - **Input framing.** The pending (model-facing) text gets a fixed prefix saying the input was
   spoken, transcribed automatically (may be misheard) and that the reply will be read aloud, so it
   should be brief spoken prose without markdown, code or URLs, with one short sentence before slow
-  tool work. After a barge-in the prefix also says the previous spoken reply was cut off. The
+  tool work. It also lists Mistral's inline speech tags (below) and asks for them sparingly, only
+  where the words alone do not carry the feeling. After a barge-in the prefix also says the previous spoken reply was cut off. The
   durable echo keeps the owner's exact words.
 - **Busy mode.** Voice sends always ask for `whenBusy: "steer"`; the shared owner-run check still
   decides, exactly as for a configured `followUpMode: "steer"`.
@@ -46,6 +47,20 @@ gateway voice session (src/channels/app-voice.ts)
   the answer before it (the settlement tap stays as an idempotent fallback); an entry committed
   before the call followed any generation, and an aborted or failed attempt, is not spoken. The chat still gets the normal `preview`, `activity` and
   final `message` events, so the call doubles as a written record.
+- **Expressive speech.** `voxtral-mini-tts-3-0` reads inline tags: `[emotion=<value>]` and
+  `[pace=<value>]` before the words they apply to (one of each may be combined), and one-off
+  sounds such as `[laugh]`, `[sigh]` or `[throat clearing]`; the values are `SPEECH_TAGS` in
+  `pwa/protocol/v2.ts`. A tag lasts until the next of its kind or the end of the input, and every
+  sentence is its own TTS input, so the gateway restates the generation's current emotion and pace
+  at the start of each following sentence that does not set its own; a new generation starts
+  plain. Valid tags are never stripped as markdown or cut between sentences, and a sentence that
+  is only tags is never spoken: its emotion and pace carry on, its sounds join the next sentence
+  (a sound right after a sentence end stays with that sentence). A `[key=value]` bracket that is
+  not a valid tag (`[emotion=ecstatic]`, `[mood=x]`) is dropped from speech; other bracketed
+  prose is read as is. Tag spelling is matched case-insensitively and sent in lower case. The
+  durable text and transcript keep the tags, so the model sees its own; the app hides exactly the
+  valid forms (outside code spans and fenced blocks) when it renders an assistant message, an
+  origin card or a search snippet.
 - **Barge-in.** When the first words of a new utterance arrive while the app is still playing (it
   has not reported `idle` for every audio frame sent), the gateway closes the
   TTS socket (Mistral documents no cancel message) and sends `stop`; the app drops its playback
@@ -165,3 +180,9 @@ Gateway → app:
 - Barge-in needs agent audio to have been sent since the app last reported `idle` for all of it:
   speaking while the first sentence is still being synthesized does not cancel it.
 - Scheduled results and notices arriving during a call are not spoken.
+- Speech tags are documented for Mistral's speech API, not specifically for the realtime socket
+  the gateway uses; that they take effect there is unverified. Voxtral 2 `en_*`/`gb_*` voices
+  express emotion through per-emotion voice variants instead and may ignore inline tags.
+- A sound tag that arrives in a later live frame than the end of the generation's last sentence
+  is dropped (it has no sentence to join). The app's tag hiding does not recognize indented code
+  blocks, and a tag split across two parts of a long message is shown.
