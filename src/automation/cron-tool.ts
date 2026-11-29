@@ -13,8 +13,13 @@
  * - `origin` runs answer in the conversation that scheduled them.
  *
  * The host may place the calling conversation's jobs in another conversation of the same channel:
- * an app side thread schedules into the app's Main chat. Every action then reads and writes Main's
- * job document with Main's owner, so `list` and `remove` from a side thread address Main's jobs.
+ * an app side thread schedules into the app's Main chat, so `add` from a side thread writes Main's
+ * job document with Main's owner.
+ *
+ * `list` and `remove` reach every current mapped chat the host names (`chats`), whatever its
+ * channel: each chat's jobs are read and cancelled under that chat's own host-recorded owner, never
+ * the caller's. `add` stays in the calling chat (or Main). Capture never depends on which chat is
+ * the origin, so reaching another chat's jobs grants no authority.
  *
  * The tool itself is not grant-gated and is not part of the host coding-tool ceiling: it can only
  * write owner-scoped job records in its origin conversation, and it executes no filesystem or shell
@@ -73,6 +78,12 @@ export interface CronToolOrigin {
   readonly callerOwner?: CronOwner;
 }
 
+/** One mapped chat whose jobs `list` and `remove` may address. */
+export interface CronToolChat {
+  readonly conversationId: ConversationId;
+  readonly owner: CronOwner;
+}
+
 export interface CronToolOptions {
   readonly foundation: CronFoundation;
   /**
@@ -89,6 +100,11 @@ export interface CronToolOptions {
    * recording a job that can only fail. Absent means `digest` is unavailable.
    */
   readonly digestAvailable?: (conversationId: ConversationId) => boolean;
+  /**
+   * The host's current mapped ordinary chats, each with its own host-recorded owner. When present,
+   * `list` and `remove` address all of them instead of only the calling chat's jobs.
+   */
+  readonly chats?: (context: Context) => Promise<readonly CronToolChat[]>;
   /** The open Harness; the extension is registered before `Harness.open()`, so this is late-bound. */
   readonly harness: () => Harness;
   /** IANA zone for calendar expressions that omit `tz`. */
@@ -228,7 +244,8 @@ export function createCronTool(options: CronToolOptions): CronTool {
       "Schedule recurring or one-shot work for this conversation. Use it when the user asks you to " +
       "do something later, repeatedly, or on a calendar schedule (reminders, daily checks, periodic " +
       "reports). Actions: `add` creates a job whose message you will receive as a new turn when due; " +
-      "`list` shows this conversation's jobs, their status and next run; `remove` cancels one job. " +
+      "`list` shows the jobs of every chat on every channel (grouped by chat), their status and next run; " +
+      "`remove` cancels one job by ID, whichever chat owns it. A new job always belongs to this chat. " +
       "A job runs in its own background conversation by default: each recurring job keeps one " +
       "conversation across its runs, one-off jobs share a per-conversation background conversation " +
       "and queue there, and every run starts a fresh episode that does not carry the previous run's " +
@@ -239,7 +256,7 @@ export function createCronTool(options: CronToolOptions): CronTool {
       "answer, so write the message with the reminder or report you expect back, and answer with " +
       "that text when it fires. " +
       "In an app side thread, the job is added to that app's Main chat: it runs and delivers there, " +
-      "and `list`/`remove` address Main's jobs. " +
+      "and it is listed under Main. " +
       "Scheduled runs inherit this conversation's enabled tools; they never " +
       "gain more. `intent: \"digest\"` schedules one bounded memory-digestion run instead of a model " +
       "turn; it needs read/write/edit authority in this conversation and reports through an internal " +
@@ -346,6 +363,35 @@ export function createCronTool(options: CronToolOptions): CronTool {
         commit: <T>(change: (tx: Tx) => T | Promise<T>, ctx: Context) => harness.commit(change, ctx),
       };
       const request = args as unknown as CronToolArguments;
+      if (request.action === "list" && options.chats !== undefined) {
+        let chats: readonly CronToolChat[];
+        try {
+          chats = await options.chats(context);
+        } catch {
+          return text("Could not read scheduled jobs. Nothing was changed.", true);
+        }
+        // This chat's own target first, even when the host listing omits it; then every other chat.
+        const ordered = [
+          { conversationId: originId, owner },
+          ...chats.filter((chat) => chat.conversationId !== originId),
+        ];
+        const sections: string[] = [];
+        for (const chat of ordered) {
+          const own = chat.conversationId === originId;
+          const heading = `== chat ${chat.owner.sessionKey}` + (!own ? ""
+            : origin.label === undefined ? " (this chat)" : ` (${origin.label}, where this chat's jobs go)`);
+          let views: CronJobView[];
+          try {
+            views = await options.foundation.list(harness, chat.conversationId, { owner: chat.owner }, context);
+          } catch {
+            sections.push(`${heading}\nCould not read this chat's jobs.`);
+            continue;
+          }
+          if (views.length > 0) sections.push(`${heading}\n\n${views.map(describe).join("\n\n")}`);
+        }
+        if (sections.length === 0) return text("No scheduled jobs in any chat.");
+        return text(sections.join("\n\n"));
+      }
       if (request.action === "list") {
         let views: CronJobView[];
         try {
@@ -361,9 +407,56 @@ export function createCronTool(options: CronToolOptions): CronTool {
       if (request.action === "remove") {
         const jobId = typeof request.job_id === "string" ? request.job_id.trim() : "";
         if (jobId === "") return text("remove requires job_id; use action `list` to see the IDs.", true);
+        // The job may live in any mapped chat. This chat's own target is tried first; otherwise the ID
+        // must name exactly one job in exactly one other chat, cancelled under that chat's own owner.
+        let targetId = originId;
+        let targetActor = actor;
+        let targetHere = here;
+        let targetPossessive = herePossessive;
+        let elsewhere = redirected;
+        if (options.chats !== undefined) {
+          let own: CronJobView | undefined;
+          let unreadable = false;
+          try {
+            own = await options.foundation.inspect(harness, originId, jobId, actor, context);
+          } catch {
+            unreadable = true;
+          }
+          if (own === undefined) {
+            const matches: CronToolChat[] = [];
+            try {
+              for (const chat of await options.chats(context)) {
+                if (chat.conversationId === originId) continue;
+                try {
+                  const views = await options.foundation.list(harness, chat.conversationId, { owner: chat.owner }, context);
+                  if (views.some((view) => view.job.id === jobId)) matches.push(chat);
+                } catch {
+                  unreadable = true;
+                }
+              }
+            } catch {
+              unreadable = true;
+            }
+            if (matches.length > 1) {
+              return text(`Scheduled job ${jobId} appears in more than one chat; nothing was removed.`, true);
+            }
+            const [match] = matches;
+            if (match !== undefined) {
+              targetId = match.conversationId;
+              targetActor = { owner: match.owner };
+              targetHere = `chat ${match.owner.sessionKey}`;
+              targetPossessive = `chat ${match.owner.sessionKey}'s`;
+              elsewhere = true;
+            } else if (unreadable) {
+              return text(`Could not look up scheduled job ${jobId}. Nothing was changed.`, true);
+            } else {
+              return text(`No scheduled job ${jobId} in any chat.`, true);
+            }
+          }
+        }
         let result: CronCancellation;
         try {
-          result = await options.foundation.cancel(harness, originId, jobId, actor, context);
+          result = await options.foundation.cancel(harness, targetId, jobId, targetActor, context);
         } catch (error) {
           // A thrown cancel may still have committed the cancellation before a task-abort or
           // withdrawal failure. Re-read the job before claiming failure: reporting a durable
@@ -371,21 +464,21 @@ export function createCronTool(options: CronToolOptions): CronTool {
           const reason = reasonText(error);
           let view: CronJobView | undefined;
           try {
-            view = await options.foundation.inspect(harness, originId, jobId, actor, context);
+            view = await options.foundation.inspect(harness, targetId, jobId, targetActor, context);
           } catch {
             view = undefined;
           }
           if (view !== undefined && view.job.cancelledAtMs !== null) {
             return text(
               `Cancelled ${jobId} (${view.job.name}). The cancellation is recorded, but cleaning up ` +
-              `its queued work failed` + (redirected ? "." : `: ${reason}`),
+              `its queued work failed` + (elsewhere ? "." : `: ${reason}`),
             );
           }
-          return text(redirected
-            ? `Could not remove scheduled job ${jobId}. Check ${herePossessive} cron list before retrying.`
+          return text(elsewhere
+            ? `Could not remove scheduled job ${jobId}. Check ${targetPossessive} cron list before retrying.`
             : `Could not remove scheduled job ${jobId}: ${reason}`, true);
         }
-        if (result.status === "not_found") return text(`No scheduled job ${jobId} in ${here}.`, true);
+        if (result.status === "not_found") return text(`No scheduled job ${jobId} in ${targetHere}.`, true);
         if (result.status === "forbidden") return text(`Scheduled job ${jobId} belongs to another owner.`, true);
         if (result.status === "already_terminal") {
           return text(`Scheduled job ${jobId} is already finished or cancelled; nothing to remove.`);
@@ -394,7 +487,8 @@ export function createCronTool(options: CronToolOptions): CronTool {
           ? ""
           : ` The cancellation is recorded, but signalling its queued work failed: ${result.abortError}`;
         return text(
-          `Cancelled ${jobId} (${result.job.name}).` +
+          `Cancelled ${jobId} (${result.job.name})` +
+          (targetId === originId ? "" : ` in ${targetHere}`) + "." +
           (result.job.lastOutcome === null ? "" : " Its last recorded run is kept for reference.") +
           withdrawalText(result.withdrawn) + abortNote,
         );

@@ -55,7 +55,7 @@ import {
   snapshotSlotsUsed,
 } from "./channels/app-runtime.js";
 import { ASK_USER_TOOL_NAME, createAskSurfaceRegistry, createAskUserTool } from "./questions/index.js";
-import { encodedSessionKey, chatScopeMessage, isChatSessionKey } from "./history/scope.js";
+import { encodedSessionKey, chatScopeMessage, isChatSessionKey, type HistoryChatSession } from "./history/scope.js";
 import { parseToolTimeoutSeconds, type PortConfig } from "./config.js";
 import { createVisionHandoffExtension } from "./media/vision-hook.js";
 import type { ModelReference } from "./config.js";
@@ -450,6 +450,8 @@ export async function openGateway(config: PortConfig, context: Context, options:
   // job created in an app side thread re-homes to Main, whose conversation only the gateway's own
   // mapped-chat admission can resolve.
   const appMainRef: { current?: (context: Context) => Promise<Conversation | undefined> } = {};
+  // Every mapped chat's jobs are visible to `cron list`/`remove`; the session scope opens later.
+  const mappedChatsRef: { current?: (context: Context) => Promise<readonly HistoryChatSession[]> } = {};
   const cronHost = cronEnabled ? createCronHost({
     now,
     ownerSteering: config.followUpMode === "steer",
@@ -468,6 +470,7 @@ export async function openGateway(config: PortConfig, context: Context, options:
     ...(config.app === undefined ? {} : {
       appMainConversation: (ctx: Context) => appMainRef.current?.(ctx) ?? Promise.resolve(undefined),
     }),
+    mappedChats: (ctx) => mappedChatsRef.current?.(ctx) ?? Promise.resolve([]),
   }) : undefined;
   // Bounded ordinary background workers. The foundation owns the Durable task, its child conversation
   // and the internal result event; the host supplies capture, model, workspace and retirement. A
@@ -790,6 +793,7 @@ export async function openGateway(config: PortConfig, context: Context, options:
     });
     sessionScopeRef.current = sessions;
     const { mappedChatSessions, existingConversationFor, mappedConversationId, chatConversationIdFor } = sessions;
+    mappedChatsRef.current = mappedChatSessions;
     contextHost.bind({
       harness: openedHarness,
       root,

@@ -7,6 +7,7 @@ import {
   validateMemoryLoadedFiles,
 } from "./context/memory.js";
 import { appPresetInfos, validAppAgentName, validVapidPublicKey, validVapidSubject } from "./channels/app-protocol.js";
+import { SPEECH_TAGS } from "./channels/generated/protocol-v2.js";
 import {
   WorkspaceContextInputError,
   validateWorkspaceMemoryFiles,
@@ -1446,7 +1447,7 @@ function discordConfig(value: unknown): NonNullable<PortConfig["discord"]> {
 /** Exactly the accepted `app` keys; an unknown key is a typo that must not silently widen access. */
 const APP_KEYS = ["port", "staticRoot", "autoArchiveDays", "agentName", "avatarDir", "threadBadges", "push", "voice"] as const;
 const APP_VOICE_KEYS = [
-  "apiKeyEnv", "sttModel", "ttsModel", "voice", "streamingDelayMs", "maxCallMinutes", "preset", "summaryPreset",
+  "apiKeyEnv", "sttModel", "ttsModel", "voice", "streamingDelayMs", "maxCallMinutes", "pace", "preset", "summaryPreset",
 ] as const;
 
 /** `app.voice`: every field but the key variable has a documented default. */
@@ -1457,6 +1458,8 @@ export interface AppVoiceConfig {
   readonly voice: string;
   readonly streamingDelayMs: number;
   readonly maxCallMinutes: number;
+  /** Speech pace every generation and filler starts at (a `SPEECH_TAGS.paces` value); absent is the voice's own. */
+  readonly pace?: string;
   /** Named `modelPresets` entry the app selects on a call's own thread; absent keeps its model. */
   readonly preset?: string;
   /** Named `modelPresets` entry for one optional, tool-free summary on hang-up. */
@@ -1484,6 +1487,10 @@ function appVoiceConfig(value: unknown): AppVoiceConfig {
   if (typeof minutes !== "number" || !Number.isSafeInteger(minutes) || minutes < 1 || minutes > 240) {
     throw new Error("app.voice.maxCallMinutes must be an integer from 1 to 240");
   }
+  const paces: readonly string[] = SPEECH_TAGS.paces;
+  if (v.pace !== undefined && (typeof v.pace !== "string" || !paces.includes(v.pace))) {
+    throw new Error(`app.voice.pace must be one of ${paces.join(", ")}`);
+  }
   return Object.freeze({
     apiKeyEnv: envName(v.apiKeyEnv, "app.voice.apiKeyEnv"),
     sttModel: id("sttModel", "voxtral-mini-transcribe-realtime-3-0"),
@@ -1491,6 +1498,7 @@ function appVoiceConfig(value: unknown): AppVoiceConfig {
     voice: id("voice", "voice_447"),
     streamingDelayMs: delay,
     maxCallMinutes: minutes,
+    ...(v.pace === undefined ? {} : { pace: v.pace as string }),
     ...(v.preset === undefined ? {} : { preset: modelPresetName(v.preset, "app.voice.preset") }),
     ...(v.summaryPreset === undefined ? {} : {
       summaryPreset: modelPresetName(v.summaryPreset, "app.voice.summaryPreset"),

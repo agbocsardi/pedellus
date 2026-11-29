@@ -83,6 +83,11 @@ export class SpeechSegmenter {
   /** Sounds of a chunk that had nothing to say, waiting for the next sentence. */
   #sounds = "";
 
+  /** `pace`: the generation's starting pace tag value, until a `[pace=…]` of its own replaces it. */
+  constructor(pace?: string) {
+    if (pace !== undefined) this.#pace = `[pace=${pace}]`;
+  }
+
   /** New speakable sentences in `text` (the generation's full text so far). */
   update(text: string, final = false): string[] {
     const out: string[] = [];
