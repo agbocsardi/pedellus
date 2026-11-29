@@ -784,9 +784,14 @@ async function readRunActivity(
   return tally;
 }
 
-/** A committed assistant message's text, and whether it ended in a tool call (voice taps). */
-function assistantText(entry: EntryRecord): { readonly text: string; readonly toolCalling: boolean } | undefined {
-  const message = entry.model?.[0] as { readonly role?: unknown; readonly content?: unknown } | undefined;
+/**
+ * A committed assistant message's text, whether it ended in a tool call, and whether it is an
+ * aborted or failed attempt (voice taps).
+ */
+function assistantText(entry: EntryRecord):
+  { readonly text: string; readonly toolCalling: boolean; readonly broken: boolean } | undefined {
+  const message = entry.model?.[0] as
+    { readonly role?: unknown; readonly content?: unknown; readonly stopReason?: unknown } | undefined;
   if (message?.role !== "assistant" || !Array.isArray(message.content)) return undefined;
   let text = "";
   let toolCalling = false;
@@ -794,7 +799,7 @@ function assistantText(entry: EntryRecord): { readonly text: string; readonly to
     if (part?.type === "text" && typeof part.text === "string") text += part.text;
     else if (part?.type === "toolCall") toolCalling = true;
   }
-  return { text, toolCalling };
+  return { text, toolCalling, broken: message.stopReason === "aborted" || message.stopReason === "error" };
 }
 
 /**
@@ -1900,22 +1905,26 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       } });
     }, adapterContext);
     /**
-     * The live generation is named by the newest committed assistant entry before it. When that
-     * entry is itself a tool-calling answer of this run, its text is that generation's final text,
-     * so a sentence held back at the end of a partial ("Let me check.") is spoken before the tool.
+     * The live generation is named by the newest committed assistant entry before it, and that
+     * entry's text is the previous generation's final text: it is fed first, so a sentence held
+     * back at the end of a partial ("Let me check.") is spoken before the tool, or before a queued
+     * run's first words when the previous run's settlement tap has not run yet. An entry of this
+     * run is fed regardless; an older one only once the call has followed a generation, and an
+     * aborted or failed attempt never (its run's settlement does not speak it either).
      */
     const tapVoice = (calls: VoiceCalls, entries: readonly EntryRecord[], live: PreviewFrame["live"]): void => {
       const first = live?.run?.first as number | undefined;
       let before = -1;
-      let newest: { readonly id: number; readonly text: string; readonly toolCalling: boolean } | undefined;
+      let newest: (NonNullable<ReturnType<typeof assistantText>> & { readonly id: number }) | undefined;
       for (const entry of entries) {
         const message = assistantText(entry);
         if (message === undefined) continue;
         if (newest !== undefined) before = newest.id;
         newest = { id: entry.id, ...message };
       }
-      if (newest !== undefined && newest.toolCalling && first !== undefined && newest.id >= first) {
-        calls.final(thread, newest.id, before, newest.text);
+      if (newest !== undefined && !newest.broken) {
+        const ownRun = newest.toolCalling && first !== undefined && newest.id >= first;
+        calls.final(thread, newest.id, before, newest.text, !ownRun);
       }
       calls.live(thread, newest?.id ?? -1, liveGenerationText(live));
     };

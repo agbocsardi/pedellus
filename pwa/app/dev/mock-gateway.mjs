@@ -1150,8 +1150,10 @@ function onVoice(ws, token) {
   let started = false;
   let captured = 0;
   let speaking = false;
-  /** Audio was sent and the app has not reported `idle`: new speech is a barge-in. */
+  /** Audio was sent and the app has not reported `idle` for all of it: new speech is a barge-in. */
   let playing = false;
+  /** Binary audio frames sent; an `idle` counting fewer predates some of them. */
+  let sentFrames = 0;
   let loud = 0;
   /** The reply being streamed; replacing it stops the old one's frames. */
   let speech = null;
@@ -1182,6 +1184,8 @@ function onVoice(ws, token) {
         return;
       }
       ws.send(pcm.subarray(offset, offset + frameBytes));
+      sentFrames++;
+      playing = true;
       offset += frameBytes;
       if (offset >= pcm.length) {
         speaking = false;
@@ -1219,7 +1223,7 @@ function onVoice(ws, token) {
   ws.on("error", () => {});
   ws.on("message", (data, isBinary) => {
     if (isBinary) {
-      if (!started || data.length > VOICE_MAX_AUDIO_BYTES) {
+      if (!started || data.length > VOICE_MAX_AUDIO_BYTES || data.length % 2 !== 0) {
         ws.close(4400);
         return;
       }
@@ -1269,6 +1273,12 @@ function onVoice(ws, token) {
       return;
     }
     if (frame?.type === "idle") {
+      if (!Number.isSafeInteger(frame.frames) || frame.frames < 0 || frame.frames > sentFrames) {
+        ws.close(4400);
+        return;
+      }
+      // A drain that predates frames sent since then says nothing about what is playing now.
+      if (frame.frames < sentFrames) return;
       // Playback drained on the app: speech from here on is a new turn, not a barge-in.
       playing = false;
       loud = 0;

@@ -93,7 +93,14 @@ export const VOICE = {
   /** Close code for a gateway without `app.voice`. */
   notConfigured: 4404,
 } as const;
-export type VoiceClientFrame = { type: "start"; thread: ThreadId } | { type: "idle" } | { type: "end" };
+/**
+ * `idle.frames`: how many binary audio frames the app had received on this socket when its
+ * playback queue drained. An idle that predates audio the gateway sent later is ignored.
+ */
+export type VoiceClientFrame =
+  | { type: "start"; thread: ThreadId }
+  | { type: "idle"; frames: number }
+  | { type: "end" };
 export type VoiceError = "unavailable" | "provider" | "thread" | "limit";
 export type VoiceServerFrame =
   | { type: "ready" }
