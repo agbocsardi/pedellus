@@ -134,9 +134,10 @@ Gateway → app:
 
 - `{"type":"ready"}` once both provider sessions are configured.
 - `{"type":"heard","text":"…","final":false|true}` the current utterance as a caption; `final`
-  only after it was admitted. A caption longer than the frame bound shows its newest words. A
-  caption that could be the start of a URL is withheld until the utterance is complete. An
-  unchanged caption is not sent again.
+  only after it was admitted, and not at all when the next utterance's caption was sent while it
+  was being admitted (a caption never goes back to an older utterance). A caption longer than
+  the frame bound shows its newest words. A caption that could be the start of a URL is withheld
+  until the utterance is complete. An unchanged caption is not sent again.
 - `{"type":"format","sampleRate":N}` before the first audio of each format change.
 - Binary frames: PCM s16le mono at the last announced rate.
 - `{"type":"stop"}` drop everything queued for playback (barge-in).
@@ -152,8 +153,9 @@ Gateway → app:
   the next sentence opens a new one (the sentence in flight may be lost); an utterance is
   admitted at most once (its key is derived from the call id and turn index), so a drop after
   admission leaves an ordinary turn whose answer lands in the chat.
-- An utterance is bounded to `LIMITS.sendTextChars`; a longer one is dropped whole when it ends
-  (never cut, which could change what it is), with no further captions once it outgrew the bound.
+- An utterance is bounded to `LIMITS.sendTextChars`, whitespace included (blank transcription
+  deltas cannot grow it either); a longer one is dropped whole when it ends (never cut, which
+  could change what it is), with no further captions once it outgrew the bound.
 - An utterance is admitted only while its device is live, checked in the admission commit. One
   shaped like an OAuth callback URL is dropped whole, as a typed one never becomes a turn: no
   echo, no model input, no caption. The full utterance is classified; a whitespace-free URL-shaped

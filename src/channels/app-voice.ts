@@ -127,8 +127,12 @@ interface Call {
   /** Bumped by every barge-in: a sentence queued under an older epoch is never spoken. */
   epoch: number;
   connection?: MistralConnection;
-  /** Text of the utterance being heard. */
+  /** Text of the utterance being heard, whitespace included. */
   heard: string;
+  /** Index of the utterance being heard; bumped when one is finalized. */
+  utterance: number;
+  /** The utterance whose caption the app shows; an older one's final caption is not sent over it. */
+  captioned: number;
   /** The utterance outgrew the send bound: it is dropped whole when it ends, never cut. */
   heardOverflow: boolean;
   /** The last `heard` frame sent; an unchanged caption is not sent again. */
@@ -269,6 +273,7 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
     }
     const text = call.heard.trim();
     const overflowed = call.heardOverflow;
+    const utterance = call.utterance++;
     call.heard = "";
     call.heardOverflow = false;
     if (call.ended || call.thread === undefined) return;
@@ -295,6 +300,9 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
       journalEvent("app.voice.admit_failed", {}, error);
     }
     if (!admitted) return end(call, "thread");
+    // The next utterance may be captioned already (its words arrived while this one was admitted).
+    if (call.captioned > utterance) return;
+    call.captioned = utterance;
     caption(call, heardFrame(text, true));
   };
 
@@ -319,19 +327,22 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
       },
       onText(text) {
         if (call.ended || call.heardOverflow) return;
-        const fresh = call.heard.trim() === "";
-        const heard = call.heard + text;
-        const shown = heard.trim();
-        // Past the send bound the utterance is only waited out: no more text, no more captions.
-        if (shown.length > APP_LIMITS.sendTextChars) {
+        // Past the send bound (whitespace included, so blank deltas cannot grow it either) the
+        // utterance is only waited out: no more text, no more captions.
+        if (call.heard.length + text.length > APP_LIMITS.sendTextChars) {
           call.heardOverflow = true;
           call.heard = "";
           return;
         }
-        call.heard = heard;
-        if (shown === "") return;
+        const fresh = !/\S/u.test(call.heard);
+        call.heard += text;
+        // Only whitespace: the caption is unchanged.
+        if (!/\S/u.test(text)) return;
         if (fresh) bargeIn(call);
-        if (!urlShaped(shown)) caption(call, heardFrame(shown, false));
+        const shown = call.heard.trim();
+        if (urlShaped(shown)) return;
+        call.captioned = call.utterance;
+        caption(call, heardFrame(shown, false));
       },
       onFailure() { end(call, "provider"); },
     });
@@ -422,7 +433,7 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
       const call: Call = {
         socket, id: randomBytes(9).toString("base64url"), abort: new AbortController(), ready: false, ended: false,
         speech: Promise.resolve(), epoch: 0, heard: "", heardOverflow: false, turns: 0, audible: false,
-        sentFrames: 0, interruptedNext: false, watermark: -1, finishedThrough: -1,
+        utterance: 0, captioned: -1, sentFrames: 0, interruptedNext: false, watermark: -1, finishedThrough: -1,
       };
       // One call per gateway: the newer one wins, like a second stream for the same device.
       if (current !== undefined) end(current, undefined, APP_CLOSE.replaced);

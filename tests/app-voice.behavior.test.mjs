@@ -344,12 +344,15 @@ test('a stale idle does not disable barge-in, and a miscounted idle or bad audio
   }
 });
 
-test('overlong and long callback-shaped utterances are dropped whole, and an unchanged caption is not resent', { timeout: 30_000 }, async () => {
+test('overlong and long callback-shaped utterances are dropped whole, and captions are neither resent nor overwritten', { timeout: 30_000 }, async () => {
   // Over the callback check's own length bound but within the send bound.
   const longCallback = `https://login.example/cb?state=s1&code=LONG-SECRET&pad=${'a'.repeat(9_000)}`;
   const overlong = Array.from({ length: 30 }, (_, i) => `word${i % 10} `.repeat(100));
+  // Blank deltas count toward the bound too: they cannot grow an utterance past it.
+  const padded = ['Padded', ...Array.from({ length: 20 }, () => ' '.repeat(1_000))];
   const fake = await fakeMistral({
-    utterances: [[longCallback.slice(0, 40), longCallback.slice(40)], overlong, ['Hello', ' ', '', 'there.']],
+    utterances: [[longCallback.slice(0, 40), longCallback.slice(40)], overlong, padded, ['Hello', ' ', '', 'there.'],
+      ['Alpha.'], ['Beta', ' words.']],
   });
   try {
     await withVoiceChannel('voice-long', { configured: true, baseUrl: fake.url }, async ({ store, base, cookie }) => {
@@ -358,21 +361,34 @@ test('overlong and long callback-shaped utterances are dropped whole, and an unc
       call.send({ type: 'start', thread: 'main' });
       await call.waitFor((frame) => frame.type === 'ready', 'ready');
       // Each frame is one scripted utterance; the next one's turn start closes the previous.
-      call.sendAudio(Buffer.alloc(3_200));
-      call.sendAudio(Buffer.alloc(3_200));
-      call.sendAudio(Buffer.alloc(3_200));
+      for (let i = 0; i < 4; i += 1) call.sendAudio(Buffer.alloc(3_200));
       await call.waitFor((frame) => frame.type === 'heard' && frame.final, 'an utterance admitted');
       const finals = call.frames.filter((frame) => frame.type === 'heard' && frame.final);
       assert.deepEqual(finals.map((frame) => frame.text), ['Hello there.'], 'only the ordinary utterance is admitted');
       const serialized = JSON.stringify(call.frames);
       assert.equal(serialized.includes('LONG-SECRET') || serialized.includes('login.example'), false, 'no caption');
-      assert.equal(userTexts(store.captured).some((text) => text.includes('LONG-SECRET') || text.includes('word9')), false,
-        'neither dropped utterance reaches the model');
+      assert.equal(userTexts(store.captured).some((text) =>
+        text.includes('LONG-SECRET') || text.includes('word9') || text.includes('Padded')), false,
+      'no dropped utterance reaches the model');
       const state = await appState(store.gateway);
       assert.equal(JSON.stringify(state.events).includes('LONG-SECRET'), false, 'no echo');
       // Whitespace deltas leave the caption unchanged, so it is sent once.
       const hello = call.frames.filter((frame) => frame.type === 'heard' && !frame.final && frame.text.startsWith('Hello'));
       assert.deepEqual(hello.map((frame) => frame.text), ['Hello', 'Hello there.']);
+
+      // The next utterance's words arrive while this one is still being admitted: its own
+      // final caption must not overwrite them.
+      const seen = call.frames.length;
+      call.sendAudio(Buffer.alloc(3_200));
+      call.sendAudio(Buffer.alloc(3_200));
+      await call.waitFor((frame) => frame.type === 'heard' && frame.final && frame.text === 'Beta words.', 'beta admitted');
+      const captions = call.frames.slice(seen).filter((frame) => frame.type === 'heard');
+      const firstBeta = captions.findIndex((frame) => frame.text.startsWith('Beta'));
+      assert.ok(firstBeta >= 0);
+      assert.equal(captions.slice(firstBeta).some((frame) => frame.text === 'Alpha.'), false,
+        'no caption of the earlier utterance after the later one');
+      await untilAsync(async () => (await appState(store.gateway)).events.some((event) =>
+        event.event === 'message' && event.role === 'user' && event.text === 'Alpha.'), 'alpha admitted');
       call.send({ type: 'end' });
       await call.waitClosed();
     });
