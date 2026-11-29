@@ -1,8 +1,9 @@
 # Voice calls (app channel)
 
 A voice call is a hands-free conversation with the agent from the installed app. It is a thin
-layer on the app channel: speech becomes an ordinary owner `send` on one thread, and the agent's
-streamed answer becomes speech. The agent loop, its authority and its transcript are unchanged.
+layer on the app channel: speech becomes an ordinary owner `send` on the call's own side thread,
+and the agent's streamed answer becomes speech. The agent loop, its authority and its transcript
+are unchanged.
 
 Status: experimental, English only, Mistral only. The provider protocol is implemented from
 Mistral's documentation and exercised against a local fake. A live call against Mistral has not
@@ -22,14 +23,29 @@ gateway voice session (src/channels/app-voice.ts)
   └─ Mistral realtime TTS socket ◀── sentences ◀── the delivery's live partials (100 ms commits)
 ```
 
+- **The call thread.** The app's call button never calls on the thread it is pressed in. It first
+  brings up the microphone (inside the tap, for iOS), then creates a side thread titled
+  "📞 Call" with the ordinary `thread.create`: forked at the current thread's newest answer to a
+  send (an assistant message with a `key`; it always has a committed transcript entry and follows
+  every input it answered), so the call has the whole conversation as context, or a plain new
+  thread when there is no answer yet. With `app.voice.preset` (reported as `hello.voicePreset`)
+  it then sends the ordinary `model <preset>` control on the new thread and waits for the
+  `model` event confirming it. Only then does it open `/v1/voice` with `start` on the new thread
+  and open that thread behind the call screen. A refused or unconfirmed step (10 s each) ends the
+  call with "Couldn’t open a thread for the call" before anything reached `/v1/voice`; a full
+  side-thread list ends it with "Archive a side thread to start a call" before the microphone
+  is asked for. The original thread is untouched and stays selectable (the fork's origin chip
+  leads back to it). No gateway path is added: fork admission, presets and controls are the
+  existing reviewed ones (APP.md).
 - **Authority.** A spoken utterance is admitted by the same `admitSend` as a typed `send` from the
   same paired device: same bounds, echo event, pending record, idempotency key and question
   settlement. The voice socket grants nothing else. There is no second model, no speech-to-speech
   brain and no audio in the transcript; only text reaches Durable.
 - **Input framing.** The pending (model-facing) text gets a fixed prefix saying the input was
   spoken, transcribed automatically (may be misheard) and that the reply will be read aloud, so it
-  should be brief spoken prose without markdown, code or URLs, with one short sentence before slow
-  tool work. It also lists Mistral's inline speech tags (below) and asks for them sparingly, only
+  should be brief spoken prose without markdown, code or URLs, and that before any tool call it
+  should first write one short spoken line about what it is about to do (optionally starting with
+  a sound tag such as `[um]` or `[breath]`). It also lists Mistral's inline speech tags (below) and asks for them sparingly, only
   where the words alone do not carry the feeling. After a barge-in the prefix also says the previous spoken reply was cut off. The
   durable echo keeps the owner's exact words.
 - **Busy mode.** Voice sends always ask for `whenBusy: "steer"`; the shared owner-run check still
@@ -71,13 +87,29 @@ gateway voice session (src/channels/app-voice.ts)
   TTS socket (Mistral documents no cancel message) and sends `stop`; the app drops its playback
   queue. The rest of that generation, and every sentence already queued for speech, is never
   spoken; one fresh session replaces the closed one. The next utterance is marked interrupted.
-- **Fillers.** None from the gateway; the app plays a soft tone while the thread is `thinking` or
-  `tool` and nothing is playing. No model call is made for them.
+- **Fillers.** The gateway speaks fixed short lines, chosen from `ACK_FILLERS` and
+  `PROGRESS_FILLERS` in `src/channels/app-voice.ts`, so a slow answer does not sound like a dropped line. No model
+  call is made for them and they exist only as speech: never in the transcript, the channel state,
+  the chat or a call frame. *Silence* means no agent audio is playing (the app has not reported
+  `idle` for every frame) and no sentence is queued or still being synthesized.
+  - *Acknowledgement:* when an utterance was admitted and no answer sentence has been queued
+    1.2 s later, and it is silent and the owner is not talking, one line such as "[um] Let me
+    think." or "Hmm, one sec." — at most once per utterance, never the same line twice in a row.
+  - *Progress:* while the thread's run waits on a tool (derived from the run's committed entries
+    the same way activity steps are: the newest still-running tool call), after 4.5 s of silence
+    one line by tool family — `web_*` "Looking that up.", `memory_*` "Checking my notes.", any
+    other "Still on it." / "Working on it." (alternating) — then none for 9 s. `ask_user` waits on
+    the owner and gets none. Progress stops when the step ends, so it never runs into the answer.
+  - The model's own words win: a filler still queued when an answer sentence is queued is
+    dropped, the answer cancels a pending acknowledgement, a barge-in drops a queued filler by
+    epoch, and the owner starting to talk cancels a pending one. Fillers never move the
+    watermark or finish a generation. The app plays no tone of its own.
 
 Code: `src/channels/app-voice.ts` (the call), `src/channels/voice-mistral.ts` (provider sockets
 and WAV reading), `src/channels/voice-speech.ts` (sentences and markdown removal), the `/v1/voice`
 upgrade in `src/channels/app-listener.ts`, and two hooks in `src/channels/app.ts` (`admitSend`'s
-spoken framing, and the delivery's live/answer taps). Offline check:
+spoken framing, and the delivery's live/answer/tool-step taps). App side: `pwa/app/src/voice.ts`
+(the call) and `startCall` in `pwa/app/src/Chat.tsx` (the call thread). Offline check:
 `tests/app-voice.behavior.test.mjs`.
 
 ## Configuration
@@ -86,13 +118,14 @@ spoken framing, and the delivery's live/answer taps). Offline check:
 "app": {
   "voice": {
     "apiKeyEnv": "MISTRAL_API_KEY",
-    "voice": "voice_3147"
+    "voice": "voice_3147",
+    "preset": "fast"
   }
 }
 ```
 
-Absent `app.voice` keeps every voice code path unloaded, `hello` omits `voice` and `/v1/voice`
-closes `4404`. Fields:
+Absent `app.voice` keeps every voice code path unloaded, `hello` omits `voice` (and
+`voicePreset`) and `/v1/voice` closes `4404`. Fields:
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -102,6 +135,7 @@ closes `4404`. Fields:
 | `voice` | `voice_447` | Preset voice id of `ttsModel` (see below) |
 | `streamingDelayMs` | `480` | STT `target_streaming_delay_ms` (80–1200 in steps of 80, or 2400) |
 | `maxCallMinutes` | `60` | A call is ended after this long |
+| `preset` | — | Name of a `modelPresets` entry (checked at load) the app selects on each call's own thread, ideally a fast one; absent keeps the thread's model |
 
 English presets of `voxtral-mini-tts-3-0` (Mistral's voice list; `voices.search` in their API
 lists more): `voice_478` Sheila (US, F), `voice_447` Margaret (US, F), `voice_485` Rob (US, M),
@@ -175,6 +209,15 @@ Gateway → app:
 - No audio is stored anywhere.
 
 ## Known gaps
+
+- The call thread forks at the newest answer: an input still running, or one that failed without
+  an answer, is not in the fork, and its answer lands in the original thread. A step that fails
+  after the thread was created leaves that thread as an ordinary empty side thread; so does a
+  hang-up while it is being set up.
+- A filler already handed to the speech provider cannot be recalled: an answer that arrives just
+  after it waits for its few words. Speech tags in fillers are as unverified as the model's.
+- A tool step is seen from the watched transcript window; a run that waits between generations
+  without a running tool (a retry backoff) counts as a tool step and gets the generic line.
 
 - Not yet verified against the live Mistral API; Mistral's TTS PCM sample format is not
   documented, so the gateway requests WAV and reads each generation's header.
