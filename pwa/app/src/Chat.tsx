@@ -3,8 +3,8 @@ import { ArtifactViewer, type AttachmentView } from "./Attachments";
 import { Avatar } from "./Avatar";
 import { CallScreen } from "./CallScreen";
 import {
-  CONFIRM, FALLBACK_COMMANDS, FINE_POINTER, canRun, isRunning, presence, presetName, ready, useStableCallback,
-  type CommandState,
+  CONFIRM, FALLBACK_COMMANDS, FINE_POINTER, canRun, isRunning, isThinking, presence, presetName, ready,
+  useStableCallback, type CommandState,
 } from "./chat-shared";
 import { Composer, type ComposerHandle } from "./Composer";
 import type { Connection } from "./conn";
@@ -375,7 +375,7 @@ export function Chat({ store, conn }: { store: Store; conn: Connection }) {
       {artifact && <ArtifactViewer file={artifact} onClose={() => setArtifact(null)} />}
 
       {call && <CallScreen call={call} agentName={store.agentName} avatar={presence(store, call.thread).avatar}
-        onClose={() => setCall(null)} />}
+        agentBusy={isThinking(store.status(call.thread).state)} onClose={() => setCall(null)} />}
     </div>
   );
 }

@@ -43,6 +43,10 @@ const DEFAULT_OUTPUT_RATE = 24_000;
 const SCHEDULE_LEAD_S = 0.06;
 /** Worklet chunk: 100 ms of input, i.e. 1600 samples and the 3200 bytes the gateway expects. */
 const CAPTURE_CHUNK = 1_600;
+/** Filler blip: one every two seconds, at -30 dB, so slow work is audible but never loud. */
+const FILL_EVERY_MS = 2_000;
+const FILL_GAIN = 0.0316;
+const FILL_HZ = 600;
 
 /**
  * The capture worklet, as an inline module through a Blob URL. It downmixes to mono and
@@ -154,6 +158,9 @@ export class VoiceCall {
   private closed = false;
   /** The `error` frame's reason, kept until the close that follows it. */
   private failure: VoiceFailure | null = null;
+  /** The thread's agent is thinking or working, so the filler tone plays while nothing speaks. */
+  private busy = false;
+  private fillTimer: ReturnType<typeof setInterval> | undefined;
 
   constructor(thread: ThreadId) {
     this.thread = thread;
@@ -231,6 +238,17 @@ export class VoiceCall {
     this.finish(null);
   }
 
+  /**
+   * The agent is `thinking` or working and nothing is playing: a very soft blip every two
+   * seconds, so a slow tool step sounds like work rather than a dropped line (VOICE.md,
+   * Fillers). No model call is involved, and the tone stops the instant agent audio arrives.
+   */
+  setBusy(busy: boolean) {
+    if (this.busy === busy) return;
+    this.busy = busy;
+    this.syncFiller();
+  }
+
   /** Drop the call without a further frame; the socket's close is the hang-up. */
   dispose() {
     if (!this.closed) this.finish(null);
@@ -256,6 +274,8 @@ export class VoiceCall {
     this.nextTime = at + buffer.duration;
     this.playing++;
     this.played = true;
+    // Agent audio displaces the filler at once; it comes back only after this drains.
+    this.syncFiller();
     if (this.snapshot.phase !== "speaking") this.publish({ phase: "speaking" });
     source.onended = () => {
       this.playing = Math.max(0, this.playing - 1);
@@ -272,6 +292,7 @@ export class VoiceCall {
     // The queue is empty either way, so this is the same drain the gateway is waiting for:
     // the next utterance must not be read as a barge-in on audio that is gone.
     this.reportIdle();
+    this.syncFiller();
   }
 
   private clearSources() {
@@ -295,6 +316,7 @@ export class VoiceCall {
     if (this.closed) return;
     if (this.snapshot.phase === "speaking") this.publish({ phase: "listening" });
     this.reportIdle();
+    this.syncFiller();
   }
 
   private reportIdle() {
@@ -384,6 +406,7 @@ export class VoiceCall {
       case "ready":
         this.ready = true;
         if (this.snapshot.phase === "connecting") this.publish({ phase: "listening" });
+        this.syncFiller();
         return;
       case "heard":
         if (typeof frame.text === "string") this.publish({ caption: frame.text, captionFinal: frame.final === true });
@@ -411,6 +434,45 @@ export class VoiceCall {
     this.finish(this.failure ?? closeFailure(code));
   }
 
+  // -- filler ------------------------------------------------------------
+
+  private syncFiller() {
+    const want = this.busy && this.ready && !this.closed && this.playing === 0;
+    if (!want) {
+      if (this.fillTimer !== undefined) {
+        clearInterval(this.fillTimer);
+        this.fillTimer = undefined;
+      }
+      return;
+    }
+    if (this.fillTimer !== undefined) return;
+    this.blip();
+    this.fillTimer = setInterval(() => this.blip(), FILL_EVERY_MS);
+  }
+
+  private blip() {
+    const ctx = this.ctx;
+    const output = this.output;
+    if (!ctx || !output || this.closed) return;
+    const at = ctx.currentTime + 0.02;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.value = FILL_HZ;
+    // Short attack and tail: a soft tick rather than a beep, and never a click.
+    gain.gain.setValueAtTime(0.0001, at);
+    gain.gain.exponentialRampToValueAtTime(FILL_GAIN, at + 0.03);
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.2);
+    osc.connect(gain);
+    gain.connect(output);
+    osc.onended = () => {
+      osc.disconnect();
+      gain.disconnect();
+    };
+    osc.start(at);
+    osc.stop(at + 0.22);
+  }
+
   // -- state and cleanup -------------------------------------------------
 
   private publish(patch: Partial<VoiceSnapshot>) {
@@ -431,6 +493,10 @@ export class VoiceCall {
   }
 
   private cleanup() {
+    if (this.fillTimer !== undefined) {
+      clearInterval(this.fillTimer);
+      this.fillTimer = undefined;
+    }
     this.clearSources();
     this.capture?.node.port.postMessage({ mute: true });
     const capture = this.capture;

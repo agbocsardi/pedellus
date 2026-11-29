@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { Avatar, type AvatarState } from "./Avatar";
 import { Icon } from "./ui";
 import type { VoiceCall, VoiceFailure, VoiceSnapshot } from "./voice";
@@ -39,10 +39,12 @@ const phaseText = (state: VoiceSnapshot, agentName: string) => {
  * heard, and two buttons. Like the artifact viewer it is a modal dialog, so the chat behind stays
  * exactly where it was and every edge respects the safe-area insets.
  */
-export function CallScreen({ call, agentName, avatar, onClose }: {
+export function CallScreen({ call, agentName, avatar, agentBusy, onClose }: {
   call: VoiceCall;
   agentName: string;
   avatar: AvatarState;
+  /** The thread's agent is thinking or using tools; the call fills that silence with a tone. */
+  agentBusy: boolean;
   onClose: () => void;
 }) {
   const state = useSyncExternalStore(call.subscribe, call.getSnapshot);
@@ -56,6 +58,8 @@ export function CallScreen({ call, agentName, avatar, onClose }: {
       if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });
     };
   }, []);
+  // The store owns the thread's status; the call only turns it into sound.
+  useEffect(() => { call.setBusy(agentBusy); }, [call, agentBusy]);
 
   const ended = state.phase === "ended";
   const hangUp = () => {
