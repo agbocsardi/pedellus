@@ -102,8 +102,8 @@ nowhere else:
 - From there the job is Main's in every respect: its document, its `owner` record (`app:chat`), its
   timer and run tasks, its automation conversation's origin, its origin-mode target and its delivery
   session key. Archiving or evicting the side thread touches none of it.
-- `list` and `remove` resolve the same redirected origin, so from a side thread they address Main's
-  jobs. `list` therefore reports Main's jobs, or `No scheduled jobs in Main.`
+- `list` and `remove` are not limited to the redirected origin: they reach every mapped chat (see
+  *Cross-chat list and remove*), and `list` heads Main's group as where this chat's jobs go.
 - The receipt names the redirect (`Scheduled in Main.`), so the model can tell the owner where the
   job went.
 
@@ -122,10 +122,9 @@ Known consequences, all deliberate and documented in APP.md:
   dropped — until the owner sends one authenticated message in Main.
 - Job documents that earlier builds wrote inside side threads are **not migrated**. They keep their
   own document, timer, automation conversation, delivery target and owner for the rest of their
-  life, and no rebuild re-homes them. The redirect changes only a new `cron add`; and because `list`
-  and `remove` now address Main, such a legacy job is no longer visible to the tool from its own
-  thread (its thread's app task sheet still lists it, and its results still arrive there).
-  `pedellus cron cancel <jobId>` (which searches every mapped chat) still cancels it.
+  life, and no rebuild re-homes them. The redirect changes only a new `cron add`. Such a legacy job
+  is listed under its own thread's key by the cross-chat `list`, and `remove` or
+  `pedellus cron cancel <jobId>` cancels it.
 - An `add` the old build committed in a side thread without committing its tool result is not
   duplicated on replay. A redirected `add` first looks for that key in the caller's own job document,
   under the key the old build used (`tool:<provider call ID>`). A key match alone proves nothing, so
@@ -142,10 +141,36 @@ Known consequences, all deliberate and documented in APP.md:
   fails (a replay may already have committed the job, so it must not be answered "nothing was
   scheduled"), and any unexpected failure writing Main's job document. Only the explicit
   request-validation errors the foundation itself raises (a malformed or past schedule, a bad field)
-  stay actionable; `list` answers `Could not read scheduled jobs in Main. Nothing was changed.`, and
-  a `remove` that failed gives `Could not remove scheduled job <id>. Check Main's cron list before
-  retrying.` A conversation whose jobs are not redirected is unchanged: it still gets the
-  foundation's own error text, as it always did.
+  stay actionable; a `remove` of a job in Main that failed gives `Could not remove scheduled job
+  <id>. Check Main's cron list before retrying.` A `remove` in the caller's own (unredirected) chat
+  still gets the foundation's own error text, as it always did.
+
+### Cross-chat list and remove
+
+`list` and `remove` address every current mapped ordinary chat on every channel, not only the
+caller's. The host hands the tool `chats`: the gateway's mapped chat sessions, each kept only when
+the registry names it an origin session (`cronOwner`) under exactly that key. Each chat's jobs are
+read and cancelled under that chat's own recorded owner, never the caller's, so ownership records are
+unchanged and a job stays in, runs in and delivers to the chat that created it.
+
+- `list` prints one group per chat with jobs, headed `== chat <session key>`; the calling chat's own
+  target comes first, marked `(this chat)` (or `(Main, where this chat's jobs go)` in a side thread).
+  A chat whose jobs cannot be read gets one fixed line instead of hiding the others. With no jobs
+  anywhere it answers `No scheduled jobs in any chat.`
+- `remove` tries the calling chat's own target first, then looks for the ID in every other chat. It
+  cancels only when exactly one chat holds it (`Cancelled <id> (<name>) in chat <key>.`); two matches
+  refuse, an unreadable chat with no match answers `Could not look up scheduled job <id>. Nothing was
+  changed.`, and no match answers `No scheduled job <id> in any chat.` Failures in another chat get
+  fixed text, like a redirected call.
+- `add` is unchanged: a new job always belongs to the calling chat, or to Main from a side thread.
+  There is no edit action; changing a job is `remove` plus `add`, which places the new job here.
+
+This grants no authority. Capture depends only on the origin being an authenticated mapped chat, the
+global allowlist and the live MCP set, so cancelling or seeing another chat's job reaches nothing a
+run could not already. It does widen *who* can control a job: anyone admitted to any chat (every
+`allowFrom` user on every channel) can see and cancel every chat's jobs, including their messages.
+That matches the existing model in which every admitted sender already shares the workspace and the
+configured tools. The app task sheet (`task.list`/`task.cancel`) stays per thread.
 
 Automation conversations are a distinct conversation class, not chats: they are ownerless so they
 outlive every run task, they carry a `nanobot.cron.conversation` marker naming their class, origin

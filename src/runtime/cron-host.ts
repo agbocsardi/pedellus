@@ -63,6 +63,8 @@ export interface CronHostOptions {
    * channel is not configured, and then no side-thread key exists either.
    */
   readonly appMainConversation?: (context: Context) => Promise<Conversation | undefined>;
+  /** The gateway's current mapped ordinary chats; late-bound because the session scope opens later. */
+  readonly mappedChats: (context: Context) => Promise<readonly HistoryChatSession[]>;
 }
 
 export function createCronHost(options: CronHostOptions) {
@@ -255,6 +257,13 @@ export function createCronHost(options: CronHostOptions) {
       }
       return { conversationId: main.id, owner: mainOwner, label: "Main", callerOwner: owner };
     },
+    // `list` and `remove` reach every current mapped chat, each under its own registry-recorded
+    // owner; a key the registry does not call an origin session is never addressed.
+    chats: async (ctx) => (await options.mappedChats(ctx)).flatMap((session) => {
+      const owner = registry.cronOwner(session.conversationId);
+      return owner === undefined || owner.sessionKey !== session.sessionKey
+        ? [] : [{ conversationId: session.conversationId, owner }];
+    }),
     harness: options.harness,
     ...(options.timeZone === undefined ? {} : { timeZone: options.timeZone }),
     digestAvailable: (conversationId) => options.digestConfigured

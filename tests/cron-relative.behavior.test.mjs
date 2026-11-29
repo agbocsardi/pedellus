@@ -352,6 +352,48 @@ test("a redirected cron add is keyed by the host task and a replay of that task 
   }
 });
 
+test("cron list and remove reach every mapped chat, each under its own owner", { timeout: 10_000 }, async () => {
+  const dir = await temp("nanobot-cron-cross-chat-");
+  const db = resolve(dir, "probe.sqlite");
+  let harness;
+  try {
+    const foundation = createCronFoundation({ now: () => Date.now() });
+    harness = await openHarness(db, foundation.extension, createModels());
+    const telegram = await harness.createConversation({ ownership: { kind: "ownerless" } }, context);
+    const discord = await harness.createConversation({ ownership: { kind: "ownerless" } }, context);
+    const chats = [
+      { conversationId: telegram.id, owner: { ownerId: "telegram:1", sessionKey: "telegram:1" } },
+      { conversationId: discord.id, owner: { ownerId: "discord:2", sessionKey: "discord:2" } },
+    ];
+    const elsewhere = await foundation.schedule({ owner: chats[1].owner }, conversationWriter(harness, discord), {
+      ...base, name: "discord job", schedule: { kind: "every", everyMs: 3_600_000 }, idempotencyKey: "cross:1",
+    }, context);
+    const { createCronTool } = await load(`${pkg}/dist/automation/cron-tool.js`);
+    const tool = createCronTool({
+      foundation,
+      originFor: () => chats[0],
+      chats: async () => chats,
+      harness: () => harness,
+    }).extension.tools[0];
+    const output = (result) => (result.output ?? []).map((part) => part.text ?? "").join("");
+    const api = { conversationId: telegram.id, taskId: 1, callId: "call-1" };
+
+    const listed = output(await tool.execute({ action: "list" }, api, context));
+    assert.match(listed, /== chat discord:2\n/u);
+    assert.ok(listed.includes(elsewhere.jobId), "another chat's job is listed");
+    const removed = output(await tool.execute({ action: "remove", job_id: elsewhere.jobId }, api, context));
+    assert.match(removed, /^Cancelled .* in chat discord:2\./u);
+    const [job] = await readJobs(harness, discord.id);
+    assert.notEqual(job.cancelledAtMs, null);
+    assert.equal(job.owner.sessionKey, "discord:2", "the owning chat keeps the job");
+    assert.match(output(await tool.execute({ action: "remove", job_id: "cron-missing" }, api, context)),
+      /^No scheduled job cron-missing in any chat\./u);
+  } finally {
+    if (harness !== undefined) await harness.close(context).catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("times beyond the representable date range are refused at admission and settle when stored", async () => {
   const { MAX_DATE_MS, cronScheduleText, materializeCronSchedule, nextCronOccurrence } =
     await load(`${pkg}/dist/automation/cron-schedule.js`);

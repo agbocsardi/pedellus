@@ -618,8 +618,7 @@ Task visibility is not delivery admission. A job appears in the task sheet of th
 as soon as it is committed, so a job placed in `main` from a side thread is listed there before
 `main` has received any input, while its first result still waits in the outbox for that thread's own
 admission evidence. A job an earlier build created inside a side thread keeps its own document, so it
-stays listed in that thread's sheet — where its results still arrive — even though `cron list` in
-that thread now reports Main's jobs instead.
+stays listed in that thread's sheet — where its results still arrive.
 
 `TaskInfo.title` is a bounded one-line label (the worker's instruction or the job's name, never a
 stored prompt body in full), and `detail` is a bounded derived line such as the job's schedule and
@@ -643,8 +642,8 @@ list when the sheet opens and after any durable event in that thread while it st
 A `cron add` made while answering a side thread is placed in `main`, not in that side thread: the job
 document, its owner (`app:chat`), its timer and run tasks, its captured authority, its origin-mode
 answers and every delivery belong to Main, and the model-facing receipt says `Scheduled in Main.`
-`cron list` and `cron remove` in a side thread therefore address Main's jobs, because after this
-change a side thread creates no job document of its own.
+`cron list` and `cron remove` reach every mapped chat (CRON.md, *Cross-chat list and remove*), so a
+side thread sees Main's jobs, headed as where its own jobs go.
 
 The redirect lives in the cron tool's origin resolution and applies only to an authenticated mapped
 app side-thread key. `main` itself, Telegram and Discord keep exactly the origin they have, and no
@@ -681,8 +680,8 @@ Consequences, all deliberate:
   Main never restores the archived side thread. The job outlives the thread because it lives in Main.
 - Jobs created by an earlier build stay inside the side thread that created them: no migration, no
   rewrite, and their results still deliver there. Such a job stays listed in that thread's task sheet,
-  but `cron list` in the thread now reports Main's jobs, so cancelling it goes through
-  `pedellus cron cancel <jobId>`, which searches every mapped chat.
+  and the cross-chat `cron list` shows it under its thread's key; `cron remove` or
+  `pedellus cron cancel <jobId>` cancels it.
 - A replay of an unfinished add from the old build is recognised instead of adding a second job in
   Main: the tool looks for the key the old build used (`tool:<call ID>`) in the caller's own job
   document. A key match alone proves nothing, so the job is reported only when it is exactly the job
