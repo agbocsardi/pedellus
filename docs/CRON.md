@@ -707,8 +707,9 @@ fault document is itself ignored rather than replacing job or outbox data.
 A delivery route is an opt-in, per-job choice of *where* a queued result goes. It exists for
 must-reach jobs whose origin chat may not be seen in time (an app chat on a phone that only shows
 badges, for example). Every job without a route is delivered to its origin exactly as described
-above, and a configuration without `cron.routes` starts no router, runs no probe and offers no
-route to the model.
+above, and a configuration without `cron.routes` runs no probe, no router interval and offers no
+route to the model; it only makes one pass at open to return any `routing` record an earlier
+configuration left behind to its origin.
 
 Routes are configured, never inferred:
 
@@ -729,8 +730,8 @@ Routes are configured, never inferred:
   exact chat session key results go to instead. Both must belong to channels this configuration
   enables (the gateway refuses to open otherwise), and the target must differ from every origin.
 - `probe` is optional. It is a local command run without a shell, with no stdio, an environment of
-  only `PATH` and `HOME`, in its own process group, and killed at `timeoutMs` (100–30000, default
-  5000). Exit 0 means the origin is reachable; any other exit, the timeout, or a command that cannot
+  only `PATH` and `HOME`, in its own process group, which is killed when the probe exits and at
+  `timeoutMs` (100–30000, default 5000). Exit 0 means the origin is reachable; any other exit, the timeout, or a command that cannot
   run means it is not. The probe is the owner's choice of check (a `tailscale ping`, an ICMP `ping`
   or anything else); Pedellus ships none and never probes anything by itself.
 - At most 8 routes; names are 1–32 letters, digits, `_` or `-`.
@@ -749,7 +750,7 @@ What happens to each queued result of a routed job:
    rules) but with status `routing` and the job's route. No channel sends a `routing` record. A
    `silent` job's successful occurrence still queues nothing, so it is never routed or probed; its
    failure notice is routed like any other record.
-2. The gateway's router (a 2 s single-flight scan, started only with configured routes) decides it
+2. The gateway's router (a 2 s single-flight scan, repeating only with configured routes) decides it
    once. `direct` skips the probe. `probe` runs the route's probe at most once per scan however many
    results are waiting on it, one probe at a time.
 3. The decision is one commit, conditioned on the record still being `routing`:
@@ -759,11 +760,17 @@ What happens to each queued result of a routed job:
      full text into the target chat's outbox (`reroutedFrom` names the origin). The target's own
      channel then authorizes it with its own durable admission evidence and sends it with its own
      write-ahead, unknown-outcome and chunking rules.
-   - **route unusable** (no longer configured, origin no longer allowed, target channel disabled,
-     target not a currently mapped chat, target outbox full or malformed): the record returns to
-     `pending` in its origin and a sanitized delivery fault is recorded for the job, shown as `last
-     delivery fault` in `cron list`. Losing a route therefore narrows to the historical behavior;
-     it never widens to a chat the configuration no longer names.
+   - **route unusable** (no longer configured, origin no longer allowed, target not in the session
+     map, target outbox full or malformed): the record returns to `pending` in its origin and a
+     sanitized delivery fault is recorded for the job, shown as `last delivery fault` in `cron
+     list`. Losing a route therefore narrows to the historical behavior; it never widens to a chat
+     the configuration no longer names. A mapped target that fails to resolve (a storage error) is
+     retried for three passes before it counts as unusable. Disabling the target's channel while a
+     route names it is refused at open, not handled here.
+   - **probe dropped**: a `probe`-mode job whose route no longer has a probe still goes to the
+     route's target (the route still authorizes it), with a recorded fault so the change is visible.
+   A routed job whose route is no longer configured when it settles is admitted straight to its
+   origin as `pending` with the same fault, so no new `routing` record can be stranded.
    The decision and its fixed reason stay on the origin record (`routed`), and each one is logged as a
    `gateway.cron.route` journal event carrying only the occurrence key, `origin`/`target` and the reason.
 

@@ -76,21 +76,31 @@ export const runCronRouteProbe: CronRouteProbe = (probe, signal) => new Promise(
     settle("timeout");
   }, probe.timeoutMs);
   child.once("error", () => settle("probe failed"));
-  child.once("exit", (code) => settle(code === 0 ? "reachable" : code === null ? "probe failed" : "unreachable"));
+  child.once("exit", (code) => {
+    // A probe's own background children never outlive it.
+    killGroup();
+    settle(code === 0 ? "reachable" : code === null ? "probe failed" : "unreachable");
+  });
 });
 
 export interface CronRouterOptions {
   readonly harness: Harness;
   readonly root: Conversation;
   readonly now: () => number;
+  /** Every route names only chats of enabled channels; `openGateway` refuses anything else. */
   readonly routes: Readonly<Record<string, CronRouteConfig>>;
-  /** Session prefixes of the channels enabled in this configuration. */
-  readonly deliveryPrefixes: readonly string[];
   readonly sessions: (context: Context) => Promise<readonly HistoryChatSession[]>;
   readonly chatConversationIdFor: (sessionKey: string, context: Context) => Promise<ConversationId>;
+  /** The raw session map lookup, to tell an unmapped target from a transient resolution failure. */
+  readonly mappedConversationId: (sessionKey: string, context: Context) => Promise<ConversationId | undefined>;
   readonly context: Context;
   readonly probe?: CronRouteProbe;
   readonly intervalMs?: number;
+  /**
+   * False runs one pass at start and no interval: with no routes configured, nothing new is ever
+   * admitted as `routing`, so the pass only returns records left by an earlier configuration.
+   */
+  readonly repeat?: boolean;
 }
 
 export interface CronRouter {
@@ -102,9 +112,17 @@ export interface CronRouter {
 
 type Decision =
   | { readonly to: "origin"; readonly reason: CronDeliveryRouteReason; readonly fault?: string }
-  | { readonly to: "target"; readonly reason: CronDeliveryRouteReason; readonly sessionKey: string; readonly conversationId: ConversationId };
+  | {
+    readonly to: "target"; readonly reason: CronDeliveryRouteReason; readonly sessionKey: string;
+    readonly conversationId: ConversationId; readonly fault?: string;
+  };
 
 const OCCURRENCE = /^cron:([^:]+):(-?\d+)$/;
+/** Passes a mapped target may fail to resolve before its record falls back to the origin. */
+const TARGET_RESOLUTION_ATTEMPTS = 3;
+
+/** Fixed fault text for a record the router returned to its origin. */
+export const CRON_ROUTE_NOT_CONFIGURED = "delivery route is no longer configured; returned to origin";
 
 /** Host check of a requested route, for the foundation's `validateRoute`. Fixed text only. */
 export function cronRouteRefusal(
@@ -126,6 +144,7 @@ export function startCronRouter(options: CronRouterOptions): CronRouter {
   const controller = new AbortController();
   let running: Promise<void> | undefined;
   let closed = false;
+  const resolutionFailures = new Map<string, number>();
 
   const decide = async (
     session: HistoryChatSession, record: CronDeliveryRecord, probes: Map<string, CronRouteProbeResult>,
@@ -134,28 +153,44 @@ export function startCronRouter(options: CronRouterOptions): CronRouter {
     const config = route !== undefined && typeof route.name === "string" && Object.hasOwn(options.routes, route.name)
       ? options.routes[route.name] : undefined;
     if (route === undefined || config === undefined) {
-      return { to: "origin", reason: "route unavailable", fault: "delivery route is no longer configured; delivered to origin" };
+      return { to: "origin", reason: "route unavailable", fault: CRON_ROUTE_NOT_CONFIGURED };
     }
     if (record.sessionKey !== session.sessionKey || !config.origins.includes(session.sessionKey)) {
-      return { to: "origin", reason: "route unavailable", fault: "delivery route no longer allows this origin; delivered to origin" };
-    }
-    if (!options.deliveryPrefixes.some((prefix) => config.target.startsWith(prefix))) {
-      return { to: "origin", reason: "route unavailable", fault: "delivery route target channel is not enabled; delivered to origin" };
+      return { to: "origin", reason: "route unavailable", fault: "delivery route no longer allows this origin; returned to origin" };
     }
     let targetId: ConversationId;
     try {
       targetId = await options.chatConversationIdFor(config.target, options.context);
-    } catch {
-      return { to: "origin", reason: "route unavailable", fault: "delivery route target is not a mapped chat; delivered to origin" };
+      resolutionFailures.delete(record.id);
+    } catch (error) {
+      // Only a target that is not in the session map is a settled answer. A mapped target that
+      // failed to resolve (a storage error, or a scope refusal) is retried for a bounded number of
+      // passes, so a one-off read error cannot send a must-reach result to the origin.
+      if (await options.mappedConversationId(config.target, options.context) === undefined) {
+        resolutionFailures.delete(record.id);
+        return { to: "origin", reason: "route unavailable", fault: "delivery route target is not a mapped chat; returned to origin" };
+      }
+      const failures = (resolutionFailures.get(record.id) ?? 0) + 1;
+      if (failures < TARGET_RESOLUTION_ATTEMPTS) {
+        resolutionFailures.set(record.id, failures);
+        throw error;
+      }
+      resolutionFailures.delete(record.id);
+      return { to: "origin", reason: "route unavailable", fault: "delivery route target could not be resolved; returned to origin" };
     }
     if (targetId === session.conversationId) {
-      return { to: "origin", reason: "route unavailable", fault: "delivery route target is its origin; delivered to origin" };
+      return { to: "origin", reason: "route unavailable", fault: "delivery route target is its origin; returned to origin" };
     }
     const target = { to: "target" as const, sessionKey: config.target, conversationId: targetId };
     if (route.mode === "direct") return { ...target, reason: "direct" };
+    // The configuration dropped this route's probe after the job chose probe mode: the route still
+    // authorizes its target, so the result goes there, and the fault makes the change visible.
+    if (config.probe === undefined) {
+      return { ...target, reason: "probe failed", fault: "delivery route has no probe any more; sent to its target" };
+    }
     let result = probes.get(route.name);
     if (result === undefined) {
-      result = config.probe === undefined ? "probe failed" : await probe(config.probe, controller.signal);
+      result = await probe(config.probe, controller.signal);
       probes.set(route.name, result);
     }
     return result === "reachable" ? { to: "origin", reason: "reachable" } : { ...target, reason: result };
@@ -171,7 +206,16 @@ export function startCronRouter(options: CronRouterOptions): CronRouter {
         candidate !== null && typeof candidate === "object" && candidate.id === id);
       // Rechecked in the commit: an earlier pass (or process) may already have decided it.
       if (entry === undefined || entry.status !== "routing") return;
-      let fault = decision.to === "origin" ? decision.fault : undefined;
+      let fault = decision.fault;
+      const recordFault = async (message: string) => {
+        const match = OCCURRENCE.exec(entry.id);
+        recordCronDeliveryFault(await tx.doc(CronDeliveryFaultsDoc, session.conversationId), {
+          jobId: match?.[1] ?? null,
+          scheduledAtMs: match === null ? null : Number(match[2]),
+          recordedAtMs: now,
+          message,
+        });
+      };
       if (decision.to === "target") {
         const admission = admitCronDelivery(await tx.doc(CronDeliveriesDoc, decision.conversationId), {
           id: entry.id,
@@ -188,25 +232,18 @@ export function startCronRouter(options: CronRouterOptions): CronRouter {
           entry.settledAt = now;
           entry.routed = { to: "target", reason: decision.reason, decidedAt: now, sessionKey: decision.sessionKey };
           outcome = { to: "target", reason: decision.reason };
+          if (fault !== undefined) await recordFault(fault);
           return;
         }
         fault = admission === "full"
-          ? "delivery route target outbox is full; delivered to origin"
-          : "delivery route target outbox is malformed; delivered to origin";
+          ? "delivery route target outbox is full; returned to origin"
+          : "delivery route target outbox is malformed; returned to origin";
       }
       entry.status = "pending";
       const reason: CronDeliveryRouteReason = fault === undefined ? decision.reason : "route unavailable";
       entry.routed = { to: "origin", reason, decidedAt: now };
       outcome = { to: "origin", reason };
-      if (fault !== undefined) {
-        const match = OCCURRENCE.exec(entry.id);
-        recordCronDeliveryFault(await tx.doc(CronDeliveryFaultsDoc, session.conversationId), {
-          jobId: match?.[1] ?? null,
-          scheduledAtMs: match === null ? null : Number(match[2]),
-          recordedAtMs: now,
-          message: fault,
-        });
-      }
+      if (fault !== undefined) await recordFault(fault);
     }, options.context);
     if (outcome !== undefined) {
       journalEvent("gateway.cron.route", { "delivery.id": id, outcome: outcome.to, reason: outcome.reason });
@@ -245,14 +282,16 @@ export function startCronRouter(options: CronRouterOptions): CronRouter {
     return running;
   };
 
-  const timer = setInterval(() => { void scan(); }, options.intervalMs ?? ROUTER_INTERVAL_MS);
-  timer.unref?.();
+  const timer = options.repeat === false
+    ? undefined
+    : setInterval(() => { void scan(); }, options.intervalMs ?? ROUTER_INTERVAL_MS);
+  timer?.unref?.();
   void scan();
   return {
     scan,
     async close() {
       closed = true;
-      clearInterval(timer);
+      if (timer !== undefined) clearInterval(timer);
       controller.abort();
       await running;
     },

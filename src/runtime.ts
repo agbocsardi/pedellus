@@ -1111,18 +1111,21 @@ export async function openGateway(config: PortConfig, context: Context, options:
         report: (error) => reportFailure(error, "gateway.idleRollover"),
       });
     }
-    // Routed cron results wait as `routing` until this host decides them; only configured routes
-    // start it, so a configuration without `cron.routes` runs no probe and no extra scan.
-    if (cronHost !== undefined && cronRoutes !== undefined && Object.keys(cronRoutes).length > 0) {
+    // Routed cron results wait as `routing` until this host decides them. Without configured routes
+    // nothing new is admitted that way, so one pass at open only returns records an earlier
+    // configuration left to their origins, and no probe or interval ever runs.
+    if (cronHost !== undefined) {
+      const routes = cronRoutes ?? {};
       cronRouter = startCronRouter({
         harness: openedHarness,
         root,
         now,
-        routes: cronRoutes,
-        deliveryPrefixes: cronDeliveryPrefixes,
+        routes,
         sessions: mappedChatSessions,
         chatConversationIdFor,
+        mappedConversationId,
         context,
+        repeat: Object.keys(routes).length > 0,
       });
     }
     // A worker that finished while the process was gone already committed its outcome and retired its

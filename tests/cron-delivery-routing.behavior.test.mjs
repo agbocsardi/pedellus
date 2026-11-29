@@ -150,7 +150,7 @@ async function open(directory, routes) {
   const faux = fauxProvider({ provider: 'cron-route', models: [{ id: 'synthetic', name: 'Synthetic' }] });
   const models = createModels();
   models.setProvider(faux.provider);
-  const config = parseConfig({ ...base(directory), cron: { enabled: true, routes } }, directory);
+  const config = parseConfig({ ...base(directory), cron: { enabled: true, ...(routes === undefined ? {} : { routes }) } }, directory);
   const gateway = await openGateway(config, context, { models });
   return { gateway, faux };
 }
@@ -239,14 +239,24 @@ test('routed results are decided once: reachable stays, unreachable/timeout/fail
     // A restart neither re-decides a decided record nor duplicates a target copy. An undecided
     // record left behind (a crash before the decision commit) is decided exactly once; one whose
     // route is no longer configured falls back to its origin with a recorded fault.
+    // The same reopen covers a target that was never mapped and a probe the configuration dropped
+    // after a job chose probe mode.
     const { up: _up, ...withoutUp } = ROUTES;
-    ({ gateway } = await open(directory, withoutUp));
+    ({ gateway } = await open(directory, {
+      ...withoutUp,
+      slow: { origins: [APP], target: TELEGRAM },
+      unmapped: { origins: [APP], target: 'telegram:111:chat:777' },
+    }));
     const jobId = byMessage['ROUTE-UP'].id;
+    const routing = (at, text, route) =>
+      ({ id: `cron:${jobId}:${at}`, sessionKey: APP, text, createdAtMs: at, status: 'routing', nextChunkIndex: 0, route });
     await gateway.harness.commit(async (tx) => {
       const doc = await tx.doc(CronDeliveriesDoc, app.id);
       doc.deliveries.push(
-        { id: `cron:${jobId}:1`, sessionKey: APP, text: 'Left behind', createdAtMs: 1, status: 'routing', nextChunkIndex: 0, route: { name: 'down', mode: 'probe' } },
-        { id: `cron:${jobId}:2`, sessionKey: APP, text: 'Route gone', createdAtMs: 2, status: 'routing', nextChunkIndex: 0, route: { name: 'up', mode: 'probe' } },
+        routing(1, 'Left behind', { name: 'down', mode: 'probe' }),
+        routing(2, 'Route gone', { name: 'up', mode: 'probe' }),
+        routing(3, 'Never mapped', { name: 'unmapped', mode: 'direct' }),
+        routing(4, 'Probe dropped', { name: 'slow', mode: 'probe' }),
       );
     }, context);
     await waitFor(gateway.harness, async () => (await deliveries(gateway, app.id)).every((record) => record.status !== 'routing'), 'reopened routing decided');
@@ -259,12 +269,37 @@ test('routed results are decided once: reachable stays, unreachable/timeout/fail
     assert.equal(gone.routed.reason, 'route unavailable');
     assert.equal(reopenedTarget.some((record) => record.id === `cron:${jobId}:2`), false);
     const faults = (await gateway.harness.snapshot(CronDeliveryFaultsDoc, app.id, context)).faults;
-    assert.ok(faults.some((fault) => fault.jobId === jobId && fault.scheduledAtMs === 2
-      && fault.message === 'delivery route is no longer configured; delivered to origin'));
-    assert.equal(reopenedTarget.length, 5, 'earlier copies are untouched and none is duplicated');
+    const faulted = (at, message) => faults.some((fault) => fault.jobId === jobId && fault.scheduledAtMs === at && fault.message === message);
+    assert.ok(faulted(2, 'delivery route is no longer configured; returned to origin'));
+    const unmapped = reopenedOrigin.find((record) => record.id === `cron:${jobId}:3`);
+    assert.equal(unmapped.status, 'pending');
+    assert.equal(unmapped.routed.reason, 'route unavailable');
+    assert.ok(faulted(3, 'delivery route target is not a mapped chat; returned to origin'));
+    const dropped = reopenedOrigin.find((record) => record.id === `cron:${jobId}:4`);
+    assert.equal(dropped.status, 'rerouted');
+    assert.equal(dropped.routed.reason, 'probe failed');
+    assert.ok(faulted(4, 'delivery route has no probe any more; sent to its target'));
+    assert.equal(reopenedTarget.length, 6, 'earlier copies are untouched and none is duplicated');
     for (const record of origin) {
       assert.equal(reopenedOrigin.find((entry) => entry.id === record.id).status, record.status, 'no decided record changes');
     }
+    await gateway.close(context);
+    gateway = undefined;
+
+    // With every route removed no router interval runs, but a record an earlier configuration left
+    // in `routing` is still returned to its origin once at open instead of being stranded.
+    ({ gateway } = await open(directory, undefined));
+    await gateway.harness.commit(async (tx) => {
+      (await tx.doc(CronDeliveriesDoc, app.id)).deliveries.push(routing(5, 'No routes left', { name: 'down', mode: 'probe' }));
+    }, context);
+    await gateway.close(context);
+    gateway = undefined;
+    ({ gateway } = await open(directory, undefined));
+    await waitFor(gateway.harness, async () =>
+      (await deliveries(gateway, app.id)).find((record) => record.id === `cron:${jobId}:5`)?.status === 'pending', 'stranded record returned');
+    const stranded = (await deliveries(gateway, app.id)).find((record) => record.id === `cron:${jobId}:5`);
+    assert.equal(stranded.routed.reason, 'route unavailable');
+    assert.equal((await deliveries(gateway, telegram.id)).length, 6, 'nothing new reaches the target');
   } finally {
     if (gateway !== undefined) await gateway.close(context).catch(() => undefined);
     await rm(directory, { recursive: true, force: true });

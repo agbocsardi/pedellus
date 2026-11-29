@@ -41,7 +41,7 @@ import { extractAssistantText } from "../tasks/background.js";
 import { ConfigToolCaptureDoc } from "../tools/config-authority.js";
 import type { AuthorityPolicy, CommitEffects } from "./authority.js";
 import type { ContextHost } from "./context-host.js";
-import { cronRouteRefusal } from "./cron-router.js";
+import { CRON_ROUTE_NOT_CONFIGURED, cronRouteRefusal } from "./cron-router.js";
 import type { CronRouteConfig } from "../config.js";
 
 export interface CronHostOptions {
@@ -207,6 +207,10 @@ export function createCronHost(options: CronHostOptions) {
       }
       // A corrupt outbox must never fault the run's terminal commit. Invalid data is left as stored;
       // a full outbox records an actionable fault rather than implying lossless delivery.
+      // A job whose route the configuration no longer defines is delivered to its origin, as an
+      // unrouted job is; the router would only return it there, and with no routes left none runs.
+      const routed = job.route !== undefined && options.routes !== undefined
+        && Object.hasOwn(options.routes, job.route.name);
       let admission: "admitted" | "duplicate" | "full" | "invalid" = "invalid";
       try {
         admission = admitCronDelivery(await tx.doc(CronDeliveriesDoc, originConversationId), {
@@ -216,13 +220,25 @@ export function createCronHost(options: CronHostOptions) {
           createdAtMs: now(),
           // A routed job's result waits for the host router's one decision; no channel sends it
           // before that. A job without a route is queued for its origin exactly as before.
-          status: job.route === undefined ? "pending" : "routing",
+          status: routed ? "routing" : "pending",
           nextChunkIndex: 0,
           ...(appAnswerEntry === undefined ? {} : { appAnswerEntry }),
-          ...(job.route === undefined ? {} : { route: { name: job.route.name, mode: job.route.mode } }),
+          ...(!routed ? {} : { route: { name: job.route!.name, mode: job.route!.mode } }),
         });
       } catch {
         admission = "invalid";
+      }
+      if (admission === "admitted" && job.route !== undefined && !routed) {
+        try {
+          recordCronDeliveryFault(await tx.doc(CronDeliveryFaultsDoc, originConversationId), {
+            jobId: job.id,
+            scheduledAtMs: occurrence.scheduledAtMs,
+            recordedAtMs: now(),
+            message: CRON_ROUTE_NOT_CONFIGURED,
+          });
+        } catch {
+          // Derived diagnostic; it must not fault the run.
+        }
       }
       if (admission === "full" || admission === "invalid") {
         try {
