@@ -38,7 +38,7 @@ import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { journalEvent, observeOperation } from "../observability.js";
 import type { Conversation, ConversationId, EntryId, Harness, Submission, Tx } from "@earendil-works/pi-durable";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import type { FollowUpMode } from "../config.js";
+import type { AppVoiceConfig, FollowUpMode } from "../config.js";
 import type { CronDeliveryRecord } from "../automation/cron-delivery.js";
 import { renderMcpListing } from "../mcp/admin.js";
 import { looksLikeOAuthCallback } from "../mcp/surface.js";
@@ -96,6 +96,7 @@ import { createOutboxDrainer } from "./outbox-drainer.js";
 import {
   createPreviewWatcher,
   isLiveGenerating,
+  liveGenerationText,
   resolveOwnerBusyMode,
   resolveSharedDeliveryGroup,
   SubmissionOrderQueue,
@@ -135,6 +136,7 @@ import {
 import { createAppPushDispatcher, pushPayload, type AppPushDispatcher, type AppPushOptions } from "./app-push.js";
 import { absorbActivity, activityForWire, emptyActivity, type ActivityTally } from "./app-activity.js";
 import { startAppListener, type AppDeviceSession, type AppSessionHooks } from "./app-listener.js";
+import { createVoiceCalls, voiceInputPrefix, type VoiceCalls } from "./app-voice.js";
 import type { AppShortcutRecord } from "./app-shortcuts.js";
 import {
   AppFileRejected,
@@ -346,6 +348,10 @@ export type AppOptions = {
   readonly askWaitMs?: number;
   /** Optional host/test hook with the bound port, fired once when the listener is serving. */
   readonly onListening?: (port: number) => void;
+  /** Opt-in voice calls (docs/VOICE.md); absent keeps `/v1/voice` closing 4404. */
+  readonly voice?: AppVoiceConfig;
+  /** Offline checks only: the voice provider origin and the environment its key is read from. */
+  readonly voiceProvider?: { readonly baseUrl: string; readonly env: Readonly<Record<string, string | undefined>> };
 };
 
 type LiveSocket = {
@@ -816,6 +822,8 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
    * path owns the run, exactly as the Telegram adapter decides.
    */
   const admittedWhenBusy = options.followUpMode === "steer" ? "steer" as const : undefined;
+  /** Set just before the listener opens; deliveries during recovery have no call to feed. */
+  let voice: VoiceCalls | undefined;
 
   const sockets = new Map<string, LiveSocket>();
   const delivering = new Set<string>();
@@ -1189,7 +1197,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     socket.hello = true;
     sendOk({
       v: APP_PROTOCOL_VERSION, device: socket.session.label, head: headCursor(), agent: agentName, commands: commandInfos,
-      presets, uploads: files.available,
+      presets, uploads: files.available, ...(options.voice === undefined ? {} : { voice: true }),
     });
     // Replay from the acknowledged position (or the retention floor), oldest first, bounded.
     const head = headCursor();
@@ -1454,7 +1462,12 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
    * record and question settlement. `deviceId` is absent only for a shortcut, which can never name
    * an upload (its request has no attachments field).
    */
-  async function admitSend(deviceId: string | undefined, frame: Record<string, unknown>): Promise<SendAdmission> {
+  async function admitSend(
+    deviceId: string | undefined,
+    frame: Record<string, unknown>,
+    /** A spoken utterance from a voice call: framed for the model and always offered as a steer. */
+    spoken?: { readonly interrupted: boolean },
+  ): Promise<SendAdmission> {
     const thread = parseThreadId(frame.thread === undefined ? APP_MAIN_THREAD : frame.thread);
     if (thread === undefined || !openThread(state, thread)) return { kind: "error", error: "bad_request" };
     if (threads.archiving(thread)) return { kind: "error", error: "not_ready" };
@@ -1544,10 +1557,13 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
           // Written back even when empty: the consumption is the commit's own record of it.
           doc.reactions![thread] = retained;
         }
+        const modelText = notes === undefined ? text : `${notes}\n${text}`;
+        const whenBusy = spoken === undefined ? admittedWhenBusy : "steer";
         doc.pending.push({
-          key, thread, text: notes === undefined ? text : `${notes}\n${text}`, admittedAtMs: atMs,
+          key, thread, admittedAtMs: atMs,
+          text: spoken === undefined ? modelText : `${voiceInputPrefix(spoken.interrupted)}\n${modelText}`,
           ...(claimed === undefined ? {} : { attachments: claimed }),
-          ...(admittedWhenBusy === undefined ? {} : { whenBusy: admittedWhenBusy }),
+          ...(whenBusy === undefined ? {} : { whenBusy }),
         });
         if (thread === APP_MAIN_THREAD) doc.origin = { admittedAtMs: atMs };
         else if (doc.sideOrigins === undefined) doc.sideOrigins = { [thread]: { admittedAtMs: atMs } };
@@ -1855,7 +1871,11 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
         if (!frame.inRun) return;
         // The run's first entry bounds its activity scan; it is kept for the final answer's steps.
         if (frame.live?.run?.first !== undefined) activityFrom = frame.live.run.first as EntryId;
-        if (frame.ownsRun) queueActivity();
+        if (frame.ownsRun) {
+          queueActivity();
+          // A call speaks every committed partial, not the coalesced preview.
+          voice?.live(thread, liveGenerationText(frame.live));
+        }
       },
       ...(signal === undefined ? {} : { signal }),
     });
@@ -1915,6 +1935,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       const message = answer?.model?.[0] as AssistantMessage | undefined;
       const answerText = message?.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("") ?? "";
       const text = answerText.trim() === "" ? "The assistant returned no text response." : answerText;
+      voice?.answer(thread, answerText);
       // The final complete step list goes out before the answer, which carries it too.
       const steps = await finalActivity(settled.answer);
       if (steps !== undefined) sendActivity(steps);
@@ -2521,6 +2542,19 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     core, files, workspace: options.media?.workspace, threadForSession,
   });
 
+  voice = options.voice === undefined ? undefined : createVoiceCalls({
+    config: options.voice,
+    ...(options.voiceProvider === undefined ? {} : { baseUrl: options.voiceProvider.baseUrl, env: options.voiceProvider.env }),
+    host: {
+      threadOpen: (thread) => openThread(state, thread) && !threads.archiving(thread),
+      // Exactly a device `send`: same admission, bounds, echo, idempotency key and question claim.
+      admit: async (utterance) => (await admitSend(utterance.deviceId, {
+        thread: utterance.thread, key: utterance.key, text: utterance.text,
+      }, { interrupted: utterance.interrupted })).kind === "admitted",
+    },
+  });
+  const voiceCalls = voice;
+
   // The listener opens only after recovery, so no socket can observe pre-recovery state.
   const listener = await startAppListener({
     port: options.port,
@@ -2530,6 +2564,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       pairRedeem: (code, label) => devices.pairRedeem(code, label),
       authenticate: (token) => devices.authenticate(token),
       onSocket: (session, hooks) => onSocket(session, hooks),
+      ...(voiceCalls === undefined ? {} : { onVoiceSocket: (socket, hooks) => voiceCalls.onSocket(socket, hooks) }),
       upload: (device, request) => files.upload({ deviceId: device.deviceId, ...request }),
       // A shortcut token is its own credential class: only `POST /v1/ask` resolves it.
       ask: (token, request, requestSignal) => devices.ask(token, request, requestSignal),
@@ -2653,6 +2688,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     detachAskSurface?.();
     detachMcpSurface?.();
     for (const socket of sockets.values()) socket.session.close(1001, "stopping");
+    voice?.close();
     sockets.clear();
     scope.cancel(new DOMException("App adapter stopped", "AbortError"));
     await Promise.allSettled([...active, controls.idle(), outboxDrainer.idle()]);

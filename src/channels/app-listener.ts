@@ -23,7 +23,7 @@ import {
   staticMimeType,
 } from "./app-protocol.js";
 import { askHttpResponse, type AppAskOutcome } from "./app-shortcuts.js";
-import type { AttachmentInfo } from "./generated/protocol-v2.js";
+import { VOICE, type AttachmentInfo } from "./generated/protocol-v2.js";
 
 /** A refused upload body is read at most this far before the connection is dropped. */
 const REFUSED_BODY_DRAIN_BYTES = 64 * 1024;
@@ -75,6 +75,22 @@ export interface AppDeviceSession {
   isOpen(): boolean;
 }
 
+/** One live authenticated voice call socket (docs/VOICE.md); binary frames carry audio. */
+export interface AppVoiceSocket {
+  readonly deviceId: string;
+  sendText(text: string): void;
+  sendAudio(pcm: Buffer): void;
+  close(code: number, reason?: string): void;
+  isOpen(): boolean;
+}
+
+/** Registration hooks the voice call attaches to its socket. */
+export interface AppVoiceHooks {
+  onText(handler: (frame: string) => void): void;
+  onAudio(handler: (pcm: Buffer) => void): void;
+  onClosed(handler: () => void): void;
+}
+
 /** The authority surface the adapter implements behind the listener. */
 export interface AppListenerHost {
   /** Redeem one pairing code from `POST /v1/pair`; the host owns expiry, single use and the rate limit. */
@@ -88,6 +104,8 @@ export interface AppListenerHost {
   authenticate(token: string): Promise<{ readonly deviceId: string; readonly label: string } | undefined>;
   /** One authenticated stream was opened; the adapter owns its frames from here on. */
   onSocket(session: AppDeviceSession, hooks: AppSessionHooks): void;
+  /** One authenticated voice socket; absent when `app.voice` is not configured (closes 4404). */
+  onVoiceSocket?(socket: AppVoiceSocket, hooks: AppVoiceHooks): void;
   /** Admit one uploaded original; transport bounds stay here, every policy decision there. */
   upload(device: AppUploadDevice, request: AppUploadStream): Promise<AppUploadOutcome>;
   /** Resolve one file a durable message references, for `GET /v1/files/<id>`. */
@@ -223,14 +241,69 @@ export async function startAppListener(options: {
       return;
     }
     const path = request.url.split("?", 1)[0]!;
-    if (path !== "/v1/stream") {
+    if (path !== "/v1/stream" && path !== "/v1/voice") {
       socket.destroy();
       return;
     }
     sockets.handleUpgrade(request, socket as never, head, (ws) => {
-      void handOffStream(ws, request).catch(() => undefined);
+      const handOff = path === "/v1/voice" ? handOffVoice : handOffStream;
+      void handOff(ws, request).catch(() => undefined);
     });
   });
+
+  async function handOffVoice(ws: WebSocketType, request: IncomingMessage): Promise<void> {
+    const token = deviceCookie(request.headers.cookie);
+    const device = token === undefined ? undefined : await options.host.authenticate(token);
+    if (device === undefined) {
+      ws.close(APP_CLOSE.unauthorized, "unpaired");
+      return;
+    }
+    const onVoiceSocket = options.host.onVoiceSocket;
+    if (onVoiceSocket === undefined) {
+      ws.close(VOICE.notConfigured, "voice not configured");
+      return;
+    }
+    let textHandler: ((frame: string) => void) | undefined;
+    let audioHandler: ((pcm: Buffer) => void) | undefined;
+    let closeHandler: (() => void) | undefined;
+    let didClose = false;
+    const voice: AppVoiceSocket = {
+      deviceId: device.deviceId,
+      isOpen: () => ws.readyState === WebSocket.OPEN,
+      sendText(text) {
+        if (ws.readyState === WebSocket.OPEN) ws.send(text);
+      },
+      sendAudio(pcm) {
+        if (ws.readyState === WebSocket.OPEN) ws.send(pcm, { binary: true });
+      },
+      close(code, reason) {
+        ws.close(code, reason);
+      },
+    };
+    ws.on("message", (data, isBinary) => {
+      // Both frame bounds are enforced here, before the call sees a byte.
+      const bytes = frameBytes(data);
+      if (bytes > (isBinary ? VOICE.maxAudioFrameBytes : VOICE.maxTextFrameBytes)) {
+        voice.close(APP_CLOSE.protocol, "frame too large");
+        return;
+      }
+      if (isBinary) {
+        audioHandler?.(Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data));
+      } else textHandler?.(data.toString());
+    });
+    ws.on("close", () => {
+      didClose = true;
+      closeHandler?.();
+    });
+    onVoiceSocket(voice, {
+      onText(handler) { textHandler = handler; },
+      onAudio(handler) { audioHandler = handler; },
+      onClosed(handler) {
+        if (didClose) handler();
+        else closeHandler = handler;
+      },
+    });
+  }
 
   async function handOffStream(ws: WebSocketType, request: IncomingMessage): Promise<void> {
     const token = deviceCookie(request.headers.cookie);
@@ -305,7 +378,7 @@ export async function startAppListener(options: {
         view === "artifact" || view === "preview" ? view : undefined);
       return;
     }
-    if (path === "/v1/stream") {
+    if (path === "/v1/stream" || path === "/v1/voice") {
       // A stream without an upgrade is not a usable endpoint; the static root is not searched.
       response.writeHead(400, { "content-type": "application/json" });
       response.end(JSON.stringify({ error: "bad_request" }));
