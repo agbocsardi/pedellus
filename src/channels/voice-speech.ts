@@ -3,12 +3,17 @@
  *
  * The segmenter is fed the generation's whole committed text each time it grows and returns only
  * the complete sentences it has not returned before, cleaned of markdown. A fenced code block is
- * never read out: it becomes one fixed sentence per generation. The final text flushes the rest.
+ * never read out, also inside a blockquote or a list item: it becomes one fixed sentence per
+ * generation. The final text flushes the rest.
  */
 
 /** A run-on chunk longer than this is cut at its last space so speech is never held back long. */
 const MAX_CHUNK_CHARS = 280;
 const CODE_SENTENCE = "I've put the code in the chat.";
+/** A fence opening at a line start, after any blockquote (`>`) and list-item (`-`, `1.`) prefixes. */
+const OPENING_FENCE = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*[ \t]*(`{3,}|~{3,})/u;
+/** A closing fence, after any blockquote prefixes and indentation. */
+const CLOSING_FENCE = /^(?:[ \t]*>)*[ \t]*(`+|~+)\s*$/u;
 
 export class SpeechSegmenter {
   /** Raw characters of the generation already turned into speech (or deliberately skipped). */
@@ -34,7 +39,7 @@ export class SpeechSegmenter {
         this.#consumed += newline + 1;
         continue;
       }
-      const opening = lineStart ? /^[ \t]*(`{3,}|~{3,})/u.exec(rest)?.[1] : undefined;
+      const opening = lineStart ? OPENING_FENCE.exec(rest)?.[1] : undefined;
       if (opening !== undefined) {
         const newline = rest.indexOf("\n");
         if (newline < 0 && !final) break;
@@ -67,7 +72,7 @@ export class SpeechSegmenter {
 
 /** A closing fence: the opening marker's character, at least as many times, and nothing else. */
 function closesFence(line: string, fence: string): boolean {
-  const run = /^[ \t]*(`+|~+)\s*$/u.exec(line)?.[1];
+  const run = CLOSING_FENCE.exec(line)?.[1];
   return run !== undefined && run[0] === fence[0] && run.length >= fence.length;
 }
 

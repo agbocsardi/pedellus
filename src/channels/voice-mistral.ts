@@ -227,7 +227,8 @@ export class MistralTts {
         }
         if (chunk !== undefined && chunk.pcm.length > 0) events.onAudio(chunk.pcm, chunk.sampleRate);
       } else if (message.type === "speech.audio.done") {
-        wav.reset();
+        // A generation that ended inside its header was not a readable WAV stream.
+        if (!wav.reset()) session.fail(new VoiceProviderError("stream"));
       }
     };
     session = await openSession(
@@ -261,11 +262,14 @@ export class WavStream {
   #inData = false;
   #carry: Buffer = Buffer.alloc(0);
 
-  reset(): void {
+  /** Start the next generation; `false` when this one ended with a header begun but incomplete. */
+  reset(): boolean {
+    const complete = this.#inData || this.#header.length === 0;
     this.#header = Buffer.alloc(0);
     this.#format = undefined;
     this.#inData = false;
     this.#carry = Buffer.alloc(0);
+    return complete;
   }
 
   /** The samples this chunk completes, or `undefined` while the header is still incomplete. */
@@ -274,10 +278,9 @@ export class WavStream {
     if (!this.#inData) {
       this.#header = Buffer.concat([this.#header, chunk]);
       const parsed = this.#parseHeader();
-      if (parsed === undefined) {
-        if (this.#header.length > MAX_WAV_HEADER_BYTES) throw new Error("WAV header too long");
-        return undefined;
-      }
+      // Bounded whether it is still incomplete or completed in one oversized chunk.
+      if ((parsed ?? this.#header.length) > MAX_WAV_HEADER_BYTES) throw new Error("WAV header too long");
+      if (parsed === undefined) return undefined;
       data = this.#header.subarray(parsed);
       this.#header = Buffer.alloc(0);
       this.#inData = true;

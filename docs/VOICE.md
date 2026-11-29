@@ -36,7 +36,8 @@ gateway voice session (src/channels/app-voice.ts)
 - **Output.** While a call is open on a thread, the app delivery that owns that thread's live run
   feeds every committed partial (not the 700 ms preview coalescing) to the call, and the settled
   answer last. The call speaks only complete sentences, per generation, with markdown removed;
-  fenced code is replaced by one "the code is in the chat" sentence. A generation is identified
+  fenced code (also inside a blockquote or list item) is replaced by one "the code is in the
+  chat" sentence. A generation is identified
   by Durable's transcript, not its text: every generation ends by committing one assistant entry,
   so it is named by the newest assistant entry before it and finished, at most once, by its own
   entry. Text before a tool call is spoken when its tool-calling entry commits; the settled

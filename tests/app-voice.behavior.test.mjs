@@ -71,6 +71,14 @@ test('speech shaping speaks whole sentences without markdown, code or URLs', () 
   const tilde = new SpeechSegmenter();
   const tildeText = 'Here.\n~~~~\n```\nnot spoken\n~~~\nstill code\n~~~~\nAfter it.\n\n```\nsecret()\n```\nEnd.';
   assert.deepEqual(tilde.update(tildeText, true), ['Here.', "I've put the code in the chat.", 'After it.', 'End.']);
+
+  // A fence inside a blockquote or a list item is code too, however deeply it is nested.
+  const quoted = new SpeechSegmenter();
+  assert.deepEqual(quoted.update('> Run this:\n> ```js\n> const secret = 1;\n> ```\n> Then wait.\n', true),
+    ['Run this:', "I've put the code in the chat.", 'Then wait.']);
+  const listed = new SpeechSegmenter();
+  assert.deepEqual(listed.update('1. ```sh\n   rm -rf secret\n   ```\n- > ~~~\n  > hidden()\n  > ~~~\n- Done.', true),
+    ["I've put the code in the chat.", 'Done.']);
 });
 
 test('a WAV stream is read across chunk boundaries, one header per generation', () => {
@@ -94,6 +102,19 @@ test('a WAV stream is read across chunk boundaries, one header per generation', 
   opening.writeUInt32LE(0x7FFFFFFF, 16);
   assert.equal(endless.push(opening), undefined);
   assert.throws(() => { for (let i = 0; i < 100; i += 1) endless.push(Buffer.alloc(1024)); }, /header too long/u);
+  // The bound holds for a header that completes in one oversized chunk.
+  const padding = Buffer.alloc(8 + 70_000);
+  padding.write('LIST', 0, 'ascii');
+  padding.writeUInt32LE(70_000, 4);
+  const padded = Buffer.concat([wavHeader(24_000).subarray(0, 12), padding, wavHeader(24_000).subarray(12), pcm]);
+  assert.throws(() => new WavStream().push(padded), /header too long/u);
+  // A generation that ends inside its header is reported; an empty or complete one is not.
+  const truncated = new WavStream();
+  assert.equal(truncated.reset(), true, 'nothing begun');
+  truncated.push(wavHeader(24_000).subarray(0, 30));
+  assert.equal(truncated.reset(), false, 'a header begun and never completed');
+  truncated.push(whole);
+  assert.equal(truncated.reset(), true, 'a whole generation');
 });
 
 test('/v1/voice refuses without a cookie and closes 4404 when voice is not configured', { timeout: 20_000 }, async () => {
