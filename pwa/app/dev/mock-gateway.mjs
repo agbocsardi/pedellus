@@ -1274,6 +1274,18 @@ function onVoice(ws, token) {
       ws.close(1000);
       return;
     }
+    if (frame?.type === "interrupt") {
+      // The app's interrupt button: cut the tone like a barge-in, without taking audio as a turn.
+      if (!playing) return;
+      console.log(`voice call interrupt: ${device}`);
+      speech = null;
+      speaking = false;
+      playing = false;
+      loud = 0;
+      captured = 0;
+      send({ type: "stop" });
+      return;
+    }
     if (frame?.type === "idle") {
       if (!Number.isSafeInteger(frame.frames) || frame.frames < 0 || frame.frames > sentFrames) {
         ws.close(4400);

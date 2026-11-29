@@ -173,9 +173,9 @@ interface Generation {
   queuedAt?: number | undefined;
   /** When its first audio frame left for the app; also the start of the playback diagnostic. */
   firstAudioAt?: number | undefined;
-  /** Audio frames sent to the app since that first one. */
+  /** Audio frames sent to the app while this was the live generation (a filler's included). */
   audioFrames: number;
-  /** The app reported a drain covering this generation once; it is not reported again. */
+  /** Its playback-complete drain was journalled; it is not reported again. */
   reported: boolean;
 }
 
@@ -692,17 +692,25 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
       }
       // A drain that predates audio sent since then says nothing about what is playing now.
       if (frames === call.sentFrames) {
+        // Already silent: the drain that answers a barge-in's `stop`, or a repeat. Nothing played
+        // out, so no echo tail; the owner's next words after an interrupt are a turn.
+        const played = call.audible;
         call.audible = false;
-        // The room may still echo what just played: for one streaming delay, an utterance that
-        // starts now is still an overlap, not the owner taking a turn.
-        call.cancelEcho?.();
-        call.echoTail = true;
-        call.cancelEcho = schedule(() => {
-          call.cancelEcho = undefined;
-          call.echoTail = false;
-        }, config.streamingDelayMs);
+        if (played) {
+          // The room may still echo what just played: for one streaming delay, an utterance that
+          // starts now is still an overlap, not the owner taking a turn.
+          call.cancelEcho?.();
+          call.echoTail = true;
+          call.cancelEcho = schedule(() => {
+            call.cancelEcho = undefined;
+            call.echoTail = false;
+          }, config.streamingDelayMs);
+        }
+        // Playback complete: the generation's entry was fed and nothing of it is left to speak. A
+        // drain between its sentences, or after a barge-in muted it, is not a completion.
         const generation = call.generation;
-        if (generation !== undefined && generation.firstAudioAt !== undefined && !generation.reported) {
+        if (played && generation !== undefined && generation.firstAudioAt !== undefined && !generation.reported &&
+          generation.done && !generation.muted && call.queued === 0 && call.inFlight === 0) {
           generation.reported = true;
           journalEvent("app.voice.speech_played", {
             "elapsed.ms": Math.round(performance.now() - generation.firstAudioAt),

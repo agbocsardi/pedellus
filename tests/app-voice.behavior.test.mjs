@@ -233,11 +233,9 @@ test('a call admits spoken turns as owner sends and speaks the answer, and a bar
       assert.equal(call.frames.filter((frame) => frame.type === 'heard' && frame.final).length, 1,
         '"stop" is never admitted');
 
-      // Once playback drained and its echo tail passed, speech is an ordinary turn again, marked
-      // as following the interrupted reply.
+      // The app's drain answering the `stop` arms no echo tail (nothing played out), so speech
+      // right after it is an ordinary turn, marked as following the interrupted reply.
       call.send({ type: 'idle', frames: call.audio.length });
-      await until(() => timers.pending(80).length === 1, 'the echo tail armed');
-      timers.fire(80);
       call.sendAudio(Buffer.alloc(3_200));
       await call.waitFor((frame) => frame.type === 'heard' && frame.final && frame.text === 'Thanks.',
         'quiet utterance admitted');
@@ -774,11 +772,9 @@ test('a stale idle arms no echo tail, "stop" still interrupts, and a miscounted 
       await call.waitFor((frame) => frame.type === 'stop', 'barge-in despite the stale idle');
       assert.deepEqual(journal.of('app.voice.interrupted').map((event) => event.attributes.reason), ['keyword']);
 
-      // An idle covering every frame sent ends playback, and the echo tail after it: the next
-      // utterance is an ordinary turn, marked as following the interrupted reply.
+      // The drain answering the barge-in arms no echo tail: the next utterance is an ordinary
+      // turn, marked as following the interrupted reply.
       call.send({ type: 'idle', frames: call.audio.length });
-      await until(() => timers.pending(80).length === 1, 'the echo tail armed');
-      timers.fire(80);
       call.sendAudio(Buffer.alloc(3_200));
       await call.waitFor((frame) => frame.type === 'heard' && frame.final && frame.text === 'Third.', 'third utterance');
       await until(() => userTexts(store.captured).length >= 2, 'third model input');
@@ -824,10 +820,9 @@ test('the interrupt button cuts the reply off through the same barge-in as a spo
       assert.deepEqual(journal.of('app.voice.interrupted')[0].attributes, { reason: 'button' });
       await until(() => fake.ttsSessions > sessions, 'a fresh speech session after it');
 
-      // A tap with nothing playing does nothing at all: the next utterance is still admitted.
+      // The app's drain answering the `stop` played nothing out: no echo tail, so a question
+      // asked right away is a turn. A tap with nothing playing does nothing at all.
       call.send({ type: 'idle', frames: call.audio.length });
-      await until(() => timers.pending(80).length === 1, 'the echo tail armed');
-      timers.fire(80);
       call.send({ type: 'interrupt' });
       call.sendAudio(Buffer.alloc(3_200));
       await call.waitFor((frame) => frame.type === 'heard' && frame.final && frame.text === 'Again.', 'the next turn');
@@ -835,6 +830,8 @@ test('the interrupt button cuts the reply off through the same barge-in as a spo
       assert.match(userTexts(store.captured).at(-1), /interrupted your previous spoken reply/u);
       assert.equal(call.frames.filter((frame) => frame.type === 'stop').length, 1, 'a quiet tap stops nothing');
       assert.equal(journal.of('app.voice.interrupted').length, 1, 'and is not journalled');
+      assert.equal(timers.pending(80).length, 0, 'no echo tail after a barge-in drain');
+      assert.equal(journal.of('app.voice.speech_played').length, 0, 'a cut-off reply is not reported as played');
       call.send({ type: 'end' });
       await call.waitClosed();
     });

@@ -90,7 +90,8 @@ gateway voice session (src/channels/app-voice.ts)
   - said nothing but "stop" (any case, repeated, punctuation and spaces ignored: "Stop.",
     "stop stop!") → the barge-in below if the agent is still audible, nothing at all otherwise;
   - anything else → dropped whole: no echo, no model input, no caption, and one
-    `app.voice.utterance_dropped` with reason `during_playback`.
+    `app.voice.utterance_dropped` with reason `during_playback` (`too_long` if it outgrew the
+    send bound, which is checked first).
 
   A barge-in closes the TTS socket (Mistral documents no cancel message) and sends `stop`; the
   app drops its playback queue. The rest of that generation, and every sentence already queued
@@ -281,15 +282,19 @@ session id or provider payload is ever journalled, and the volume is a few lines
   heard over the agent.
 - `app.voice.interrupted`: `reason` `keyword` (a bare "stop" was heard) or `button`. Only a barge-
   in that actually stopped playback is journalled.
-- `app.voice.tts_opened`: `handshake.ms`, once per speech session opened (so once per reply, and
-  once more after a barge-in).
-- `app.voice.tts_dropped`: `sentences.queued` and `sentences.in_flight`, the sentences lost when an
-  established speech session dropped or failed on its own (a replacement session then opens).
+- `app.voice.tts_opened`: `handshake.ms`, once per speech session opened: at call start, after a
+  barge-in, and after a drop. A session is reused across replies.
+- `app.voice.tts_dropped`: when an established speech session dropped or failed on its own.
+  `sentences.in_flight` were handed to it and are lost; `sentences.queued` were still waiting
+  and are spoken on the replacement session the next of them opens.
 - `app.voice.speech_started`: `elapsed.ms` from the generation's first answer sentence queued to its
   first audio frame sent to the app.
-- `app.voice.speech_played`: `elapsed.ms` from that first audio frame to the `idle` whose `frames`
-  covered everything sent, and `frames`: how many audio frames the generation sent. Once per
-  generation, however many drains it took.
+- `app.voice.speech_played`: `elapsed.ms` from that first audio frame to playback complete — the
+  `idle` covering everything sent, once the generation's entry was fed and none of its sentences
+  is queued or being synthesized — and `frames`: the audio frames sent while it was the live
+  generation (a filler's included). Once per generation; a drain between sentences is not
+  reported, nor is a generation cut off by a barge-in (that is `app.voice.interrupted`), nor one
+  whose last drain came before its entry was fed.
 
 ## Known gaps
 
@@ -319,7 +324,9 @@ session id or provider payload is ever journalled, and the volume is a few lines
 - Speech over the agent is discarded unless it is a bare "stop": a question asked while the reply
   plays never reaches the model or the chat, and the owner has to wait it out (or tap interrupt)
   and ask again. The reply is not shortened to make room.
-- The echo tail is one `streamingDelayMs` after the app reports its playback drained, so echo the
+- The echo tail is one `streamingDelayMs` after the app reports its playback drained (not after
+  the drain that answers a barge-in, so an immediate question after "stop" or the button is a
+  turn), so echo the
   app's own cancellation still lets through behind it is taken for the owner's speech. That cuts
   both ways: the assistant saying "stop" on its own — or the recognizer hearing it that way — is
   still read as the barge-in word.
