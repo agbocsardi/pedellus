@@ -13,7 +13,8 @@ const CODE_SENTENCE = "I've put the code in the chat.";
 export class SpeechSegmenter {
   /** Raw characters of the generation already turned into speech (or deliberately skipped). */
   #consumed = 0;
-  #inFence = false;
+  /** The open fence's marker (``` or ~~~, at its opening length); only the same kind closes it. */
+  #fence: string | undefined;
   #saidCode = false;
 
   /** New speakable sentences in `text` (the generation's full text so far). */
@@ -23,21 +24,22 @@ export class SpeechSegmenter {
       const rest = text.slice(this.#consumed);
       if (rest === "") break;
       const lineStart = this.#consumed === 0 || text[this.#consumed - 1] === "\n";
-      if (this.#inFence) {
+      if (this.#fence !== undefined) {
         const newline = rest.indexOf("\n");
         if (newline < 0) {
           if (final) this.#consumed = text.length;
           break;
         }
-        if (rest.slice(0, newline).trimStart().startsWith("```")) this.#inFence = false;
+        if (closesFence(rest.slice(0, newline), this.#fence)) this.#fence = undefined;
         this.#consumed += newline + 1;
         continue;
       }
-      if (lineStart && /^\s*(```|~~~)/u.test(rest)) {
+      const opening = lineStart ? /^[ \t]*(`{3,}|~{3,})/u.exec(rest)?.[1] : undefined;
+      if (opening !== undefined) {
         const newline = rest.indexOf("\n");
         if (newline < 0 && !final) break;
         this.#consumed += newline < 0 ? rest.length : newline + 1;
-        this.#inFence = newline >= 0;
+        if (newline >= 0) this.#fence = opening;
         if (!this.#saidCode) {
           this.#saidCode = true;
           out.push(CODE_SENTENCE);
@@ -61,6 +63,12 @@ export class SpeechSegmenter {
     }
     return out;
   }
+}
+
+/** A closing fence: the opening marker's character, at least as many times, and nothing else. */
+function closesFence(line: string, fence: string): boolean {
+  const run = /^[ \t]*(`+|~+)\s*$/u.exec(line)?.[1];
+  return run !== undefined && run[0] === fence[0] && run.length >= fence.length;
 }
 
 /**

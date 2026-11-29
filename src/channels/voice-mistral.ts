@@ -13,6 +13,12 @@ import WebSocket from "ws";
 export const MISTRAL_REALTIME_BASE = "wss://api.mistral.ai";
 /** A session that is not configured within this long counts as a provider failure. */
 const SESSION_SETUP_MS = 10_000;
+/** Largest provider message accepted; a bigger one fails the session (`ws` closes it 1009). */
+const MAX_PROVIDER_MESSAGE_BYTES = 8 * 1024 * 1024;
+/** Audio not yet written to the transcription socket beyond this fails the session. */
+const MAX_STT_BUFFERED_BYTES = 1024 * 1024;
+/** A WAV header that has not completed within this many bytes is not a header Mistral sends. */
+const MAX_WAV_HEADER_BYTES = 64 * 1024;
 
 /** One fixed failure kind: the provider's own text never leaves this module. */
 export class VoiceProviderError extends Error {
@@ -26,39 +32,72 @@ export interface MistralConnection {
   /** `wss://` origin; tests point it at a local fake. */
   readonly baseUrl: string;
   readonly apiKey: string;
+  /** Aborting gives up a pending handshake (the call ended); an open session is closed by its owner. */
+  readonly signal?: AbortSignal;
 }
 
 type Message = { readonly type?: unknown; readonly [key: string]: unknown };
 
-/** One configured realtime session: `session.created` → `session.update` → `session.updated`. */
+/**
+ * One configured realtime session: `session.created` → `session.update` → `session.updated`.
+ * Every failure after setup (socket error or close, an `error` message, unparseable JSON) goes
+ * through one path: the socket is terminated and `onFailure` runs exactly once. A deliberate
+ * `close()` by the owner never reports a failure.
+ */
+class Session {
+  #ended = false;
+
+  constructor(readonly ws: WebSocket, readonly onFailure: (error: VoiceProviderError) => void) {}
+
+  /** Terminate and report once; a no-op after `close()` or an earlier failure. */
+  fail(error: VoiceProviderError): void {
+    if (this.#ended) return;
+    this.#ended = true;
+    this.ws.terminate();
+    this.onFailure(error);
+  }
+
+  close(): void {
+    this.#ended = true;
+    this.ws.terminate();
+  }
+}
+
 async function openSession(
   connection: MistralConnection,
   path: string,
   session: Record<string, unknown>,
   onMessage: (message: Message) => void,
   onFailure: (error: VoiceProviderError) => void,
-): Promise<WebSocket> {
+): Promise<Session> {
+  if (connection.signal?.aborted === true) throw new VoiceProviderError("connect");
   const ws = new WebSocket(`${connection.baseUrl}${path}`, {
     headers: { authorization: `Bearer ${connection.apiKey}` },
     handshakeTimeout: SESSION_SETUP_MS,
+    maxPayload: MAX_PROVIDER_MESSAGE_BYTES,
   });
+  const opened = new Session(ws, onFailure);
   let configured = false;
-  return await new Promise<WebSocket>((resolve, reject) => {
+  return await new Promise<Session>((resolve, reject) => {
+    let settled = false;
     const timer = setTimeout(() => fail(new VoiceProviderError("session")), SESSION_SETUP_MS);
     timer.unref?.();
-    let settled = false;
+    const abort = (): void => fail(new VoiceProviderError("connect"));
+    connection.signal?.addEventListener("abort", abort, { once: true });
     const fail = (error: VoiceProviderError): void => {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timer);
-        ws.terminate();
-        reject(error);
-      } else onFailure(error);
+      if (settled) {
+        opened.fail(error);
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      connection.signal?.removeEventListener("abort", abort);
+      // Marked ended too, so the `close` this terminate causes reports nothing.
+      opened.close();
+      reject(error);
     };
     ws.on("error", () => fail(new VoiceProviderError(configured ? "stream" : "connect")));
-    ws.on("close", () => {
-      if (!settled) fail(new VoiceProviderError("connect"));
-    });
+    ws.on("close", () => fail(new VoiceProviderError(configured ? "stream" : "connect")));
     ws.on("message", (data, isBinary) => {
       if (isBinary) return;
       let message: Message;
@@ -80,7 +119,8 @@ async function openSession(
           configured = true;
           settled = true;
           clearTimeout(timer);
-          resolve(ws);
+          connection.signal?.removeEventListener("abort", abort);
+          resolve(opened);
         }
         return;
       }
@@ -108,16 +148,10 @@ export interface SttOptions {
 
 /** Realtime transcription with Mistral's turn detection, English only. */
 export class MistralStt {
-  private constructor(private readonly ws: WebSocket) {}
+  private constructor(private readonly session: Session) {}
 
   static async open(connection: MistralConnection, options: SttOptions, events: SttEvents): Promise<MistralStt> {
-    let closed = false;
-    const failure = (error: VoiceProviderError): void => {
-      if (closed) return;
-      closed = true;
-      events.onFailure(error);
-    };
-    const ws = await openSession(
+    const session = await openSession(
       connection,
       `/v1/audio/transcriptions/realtime?model=${encodeURIComponent(options.model)}`,
       {
@@ -133,25 +167,24 @@ export class MistralStt {
           events.onText(message.text);
         }
       },
-      failure,
+      (error) => events.onFailure(error),
     );
-    ws.on("close", () => failure(new VoiceProviderError("stream")));
-    const stt = new MistralStt(ws);
-    stt.#markClosed = () => { closed = true; };
-    return stt;
+    return new MistralStt(session);
   }
 
-  #markClosed: () => void = () => undefined;
-
-  /** One chunk of PCM s16le mono at the configured rate. */
+  /** One chunk of PCM s16le mono at the configured rate; a provider that cannot keep up fails. */
   append(pcm: Buffer): void {
-    if (this.ws.readyState !== WebSocket.OPEN) return;
-    this.ws.send(JSON.stringify({ type: "input_audio.append", audio: pcm.toString("base64") }));
+    const ws = this.session.ws;
+    if (ws.readyState !== WebSocket.OPEN) return;
+    if (ws.bufferedAmount > MAX_STT_BUFFERED_BYTES) {
+      this.session.fail(new VoiceProviderError("stream"));
+      return;
+    }
+    ws.send(JSON.stringify({ type: "input_audio.append", audio: pcm.toString("base64") }));
   }
 
   close(): void {
-    this.#markClosed();
-    this.ws.terminate();
+    this.session.close();
   }
 }
 
@@ -172,63 +205,52 @@ export interface TtsOptions {
  * own header decides how its samples are read. There is no documented cancel: `close` is the stop.
  */
 export class MistralTts {
-  readonly #wav = new WavStream();
-
-  private constructor(private readonly ws: WebSocket) {}
+  private constructor(private readonly session: Session) {}
 
   static async open(connection: MistralConnection, options: TtsOptions, events: TtsEvents): Promise<MistralTts> {
-    let closed = false;
-    const failure = (error: VoiceProviderError): void => {
-      if (closed) return;
-      closed = true;
-      events.onFailure(error);
-    };
-    let tts: MistralTts | undefined;
+    const wav = new WavStream();
+    let session: Session | undefined;
     const pending: Message[] = [];
     const handle = (message: Message): void => {
-      if (tts === undefined) {
+      if (session === undefined) {
         pending.push(message);
         return;
       }
       if (message.type === "speech.audio.delta" && typeof message.audio_data === "string") {
+        let chunk: ReturnType<WavStream["push"]>;
         try {
-          const chunk = tts.#wav.push(Buffer.from(message.audio_data, "base64"));
-          if (chunk !== undefined && chunk.pcm.length > 0) events.onAudio(chunk.pcm, chunk.sampleRate);
+          chunk = wav.push(Buffer.from(message.audio_data, "base64"));
         } catch {
-          tts.close();
-          failure(new VoiceProviderError("stream"));
+          // Malformed audio fails the session like any other provider failure.
+          session.fail(new VoiceProviderError("stream"));
+          return;
         }
+        if (chunk !== undefined && chunk.pcm.length > 0) events.onAudio(chunk.pcm, chunk.sampleRate);
       } else if (message.type === "speech.audio.done") {
-        tts.#wav.reset();
+        wav.reset();
       }
     };
-    const ws = await openSession(
+    session = await openSession(
       connection,
       `/v1/audio/speech/realtime?model=${encodeURIComponent(options.model)}`,
       { voice: options.voice, response_format: "wav", streaming_mode: "responsive" },
       handle,
-      failure,
+      (error) => events.onFailure(error),
     );
-    tts = new MistralTts(ws);
-    const opened = tts;
-    opened.#markClosed = () => { closed = true; };
-    ws.on("close", () => failure(new VoiceProviderError("stream")));
     for (const message of pending.splice(0)) handle(message);
-    return opened;
+    return new MistralTts(session);
   }
-
-  #markClosed: () => void = () => undefined;
 
   /** Speak one sentence as its own generation. */
   speak(text: string): void {
-    if (this.ws.readyState !== WebSocket.OPEN) return;
-    this.ws.send(JSON.stringify({ type: "input_text.append", text }));
-    this.ws.send(JSON.stringify({ type: "input_text.flush" }));
+    const ws = this.session.ws;
+    if (ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ type: "input_text.append", text }));
+    ws.send(JSON.stringify({ type: "input_text.flush" }));
   }
 
   close(): void {
-    this.#markClosed();
-    this.ws.terminate();
+    this.session.close();
   }
 }
 
@@ -252,7 +274,10 @@ export class WavStream {
     if (!this.#inData) {
       this.#header = Buffer.concat([this.#header, chunk]);
       const parsed = this.#parseHeader();
-      if (parsed === undefined) return undefined;
+      if (parsed === undefined) {
+        if (this.#header.length > MAX_WAV_HEADER_BYTES) throw new Error("WAV header too long");
+        return undefined;
+      }
       data = this.#header.subarray(parsed);
       this.#header = Buffer.alloc(0);
       this.#inData = true;
