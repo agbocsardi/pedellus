@@ -21,6 +21,8 @@ const FAILURE_TEXT: Record<VoiceFailure, string> = {
   unpaired: "This device is no longer paired",
   protocol: "The call failed on a protocol error",
   microphone: "Microphone access was denied",
+  micLost: "The microphone stopped",
+  audio: "Call audio couldn’t start",
   network: "The call lost its connection",
   unsupported: "This browser can’t make voice calls",
 };
