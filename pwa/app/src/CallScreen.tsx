@@ -21,6 +21,8 @@ const FAILURE_TEXT: Record<VoiceFailure, string> = {
   unpaired: "This device is no longer paired",
   protocol: "The call failed on a protocol error",
   microphone: "Microphone access was denied",
+  micLost: "The microphone stopped",
+  audio: "Call audio couldn’t start",
   network: "The call lost its connection",
   unsupported: "This browser can’t make voice calls",
 };
@@ -49,6 +51,7 @@ export function CallScreen({ call, agentName, avatar, agentBusy, onClose }: {
 }) {
   const state = useSyncExternalStore(call.subscribe, call.getSnapshot);
   const ref = useRef<HTMLDialogElement>(null);
+  const said = useRef<HTMLDivElement>(null);
   const opener = useRef(document.activeElement instanceof HTMLElement ? document.activeElement : null);
   useLayoutEffect(() => {
     const dialog = ref.current!;
@@ -60,6 +63,11 @@ export function CallScreen({ call, agentName, avatar, agentBusy, onClose }: {
   }, []);
   // The store owns the thread's status; the call only turns it into sound.
   useEffect(() => { call.setBusy(agentBusy); }, [call, agentBusy]);
+  // A caption longer than its region scrolls; keep its latest words in view.
+  useLayoutEffect(() => {
+    const el = said.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [state.caption, state.failure]);
 
   const ended = state.phase === "ended";
   const hangUp = () => {
@@ -79,7 +87,7 @@ export function CallScreen({ call, agentName, avatar, agentBusy, onClose }: {
           <p className="call-state" role="status">{phaseText(state, agentName)}</p>
         </div>
 
-        <div className="call-said">
+        <div className="call-said" ref={said}>
           {/* The gateway's caption of the current utterance; live, so VoiceOver reads updates. */}
           <p className="call-caption" data-final={state.captionFinal ? "" : undefined} aria-live="polite">
             {state.caption}

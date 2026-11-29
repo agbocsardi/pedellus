@@ -21,6 +21,8 @@ export type VoiceFailure =
   | "unpaired" // close 4401: this device is not paired
   | "protocol" // close 4400: a frame broke the contract
   | "microphone" // the microphone was refused or unavailable
+  | "micLost" // the microphone track ended mid-call (unplugged, revoked, taken by another app)
+  | "audio" // the audio context would not start
   | "network" // the socket failed or closed without saying why
   | "unsupported"; // no WebSocket, no AudioWorklet, or no secure context to run one
 
@@ -39,10 +41,17 @@ export type VoiceSnapshot = {
 
 /** Until the gateway announces its own rate (VOICE.md documents no default; this is TTS PCM). */
 const DEFAULT_OUTPUT_RATE = 24_000;
-/** Playback chunks are scheduled this far ahead so back-to-back ones never gap. */
+/** Playback starts this far ahead after an empty queue, so the chunks behind it never gap. */
 const SCHEDULE_LEAD_S = 0.06;
 /** Worklet chunk: 100 ms of input, i.e. 1600 samples and the 3200 bytes the gateway expects. */
 const CAPTURE_CHUNK = 1_600;
+/**
+ * Microphone audio the socket may hold unsent: 1 s. Past it the uplink is stalled and newer
+ * frames are dropped rather than queued, so the gateway never hears stale speech and an `end`
+ * never waits behind seconds of audio. Dropping (not ending the call) keeps a brief network
+ * hiccup from hanging up; the caption shows the owner what was actually heard.
+ */
+const MAX_UPLINK_BYTES = VOICE.inputSampleRate * 2;
 /** Filler blip: one every two seconds, at -30 dB, so slow work is audible but never loud. */
 const FILL_EVERY_MS = 2_000;
 const FILL_GAIN = 0.0316;
@@ -51,7 +60,9 @@ const FILL_HZ = 600;
 /**
  * The capture worklet, as an inline module through a Blob URL. It downmixes to mono and
  * resamples the context rate (48 kHz on most devices) to 16 kHz by linear interpolation, then
- * posts 3200-byte Int16 chunks. Nothing is emitted while muted.
+ * posts 3200-byte Int16 chunks tagged with the mute epoch they were collected in. Nothing is
+ * emitted while muted, and every mute change drops the half-collected chunk, so no frame ever
+ * mixes audio from both sides of a change.
  *
  * A Blob module is allowed here: the app page carries no Content-Security-Policy (index.html
  * has none, vite.config.ts and sw.ts add none, and the gateway serves `dist/` without one), so
@@ -63,18 +74,24 @@ const OUT_RATE = ${VOICE.inputSampleRate};
 const CHUNK = ${CAPTURE_CHUNK};
 
 class VoiceCaptureProcessor extends AudioWorkletProcessor {
-  constructor() {
+  constructor(options) {
     super();
+    const initial = (options && options.processorOptions) || {};
     this.step = sampleRate / OUT_RATE;
     this.pos = 0;
     this.tail = 0;
-    this.muted = false;
+    this.muted = initial.muted === true;
+    this.epoch = initial.epoch | 0;
     this.mix = new Float32Array(0);
     this.chunk = new Float32Array(CHUNK);
     this.filled = 0;
     this.port.onmessage = (event) => {
       const data = event.data;
-      if (data && typeof data.mute === "boolean") this.muted = data.mute;
+      if (!data || typeof data.mute !== "boolean") return;
+      this.muted = data.mute;
+      this.epoch = data.epoch | 0;
+      this.pos = 0;
+      this.filled = 0;
     };
   }
 
@@ -84,10 +101,10 @@ class VoiceCaptureProcessor extends AudioWorkletProcessor {
     const pcm = new Int16Array(CHUNK);
     for (let i = 0; i < CHUNK; i++) {
       const v = this.chunk[i];
-      pcm[i] = v < -1 ? -32768 : v > 1 ? 32767 : (v * 32768) | 0;
+      pcm[i] = v <= -1 ? -32768 : v >= 1 ? 32767 : (v * 32768) | 0;
     }
     this.filled = 0;
-    this.port.postMessage(pcm, [pcm.buffer]);
+    this.port.postMessage({ epoch: this.epoch, pcm }, [pcm.buffer]);
   }
 
   process(inputs) {
@@ -114,7 +131,7 @@ class VoiceCaptureProcessor extends AudioWorkletProcessor {
       }
       this.pos = pos - frames;
     } else {
-      // Muted: drop what was half-collected so unmuting starts a whole chunk.
+      // Muted: keep nothing, so unmuting starts a whole chunk.
       this.pos = 0;
       this.filled = 0;
     }
@@ -127,7 +144,10 @@ registerProcessor("voice-capture", VoiceCaptureProcessor);
 `;
 
 const stopTracks = (stream: MediaStream) => {
-  for (const track of stream.getTracks()) track.stop();
+  for (const track of stream.getTracks()) {
+    track.onended = null;
+    track.stop();
+  }
 };
 
 export class VoiceCall {
@@ -140,6 +160,7 @@ export class VoiceCall {
   private capture: { source: MediaStreamAudioSourceNode; node: AudioWorkletNode; silent: GainNode } | null = null;
   private stream: MediaStream | null = null;
   private wakeLock: WakeLockSentinel | null = null;
+  /** Chunks scheduled and not yet finished; each leaves as it ends. */
   private sources = new Set<AudioBufferSourceNode>();
   private listeners = new Set<() => void>();
   private snapshot: VoiceSnapshot = { phase: "connecting", caption: "", captionFinal: false, muted: false, failure: null };
@@ -147,12 +168,14 @@ export class VoiceCall {
   private rate = DEFAULT_OUTPUT_RATE;
   /** When the next chunk should play; 0 when the queue is empty. */
   private nextTime = 0;
-  /** Chunks scheduled and not yet finished. */
-  private playing = 0;
   /** Something played since the last `idle`, so a drain is worth reporting. */
   private played = false;
   /** The gateway said `ready`: frames may be sent from here on. */
   private ready = false;
+  /** The microphone is captured and the audio context runs: the call can hear and be heard. */
+  private local = false;
+  /** Bumped on every mute change; a captured frame from an older epoch is dropped. */
+  private muteEpoch = 0;
   private started = false;
   /** Finished, for whatever reason: every method becomes a no-op. */
   private closed = false;
@@ -198,7 +221,8 @@ export class VoiceCall {
       return;
     }
     this.ctx = ctx;
-    void ctx.resume().catch(() => {});
+    // Asked inside the gesture (iOS), awaited once the microphone is in.
+    const resumed = ctx.resume().then(() => true, () => false);
     this.output = ctx.createGain();
     this.output.connect(ctx.destination);
 
@@ -217,18 +241,29 @@ export class VoiceCall {
       return;
     }
     this.stream = stream;
+    for (const track of stream.getAudioTracks()) track.onended = () => this.finish("micLost");
     try {
       await this.startCapture(ctx, stream);
     } catch {
       this.finish("unsupported");
+      return;
     }
+    if (!(await resumed)) {
+      this.finish("audio");
+      return;
+    }
+    if (this.closed) return;
+    this.local = true;
+    this.settle();
+    this.syncFiller();
   }
 
   /** The mute button: the microphone stays open (and permission granted), nothing is sent. */
   setMuted(muted: boolean) {
-    if (this.snapshot.muted === muted) return;
+    if (this.closed || this.snapshot.muted === muted) return;
+    this.muteEpoch++;
     this.publish({ muted });
-    this.capture?.node.port.postMessage({ mute: muted });
+    this.capture?.node.port.postMessage({ mute: muted, epoch: this.muteEpoch });
   }
 
   /** Hang up from the app. The ended state stays readable until the caller drops the call. */
@@ -270,25 +305,28 @@ export class VoiceCall {
     const source = ctx.createBufferSource();
     source.buffer = buffer;
     source.connect(output);
-    const at = Math.max(ctx.currentTime + SCHEDULE_LEAD_S, this.nextTime);
+    // Back to back while the queue runs; the lead only after it ran dry (start or underrun),
+    // so arrival jitter never turns into gaps between chunks.
+    const now = ctx.currentTime;
+    const at = this.nextTime > now ? this.nextTime : now + SCHEDULE_LEAD_S;
     this.nextTime = at + buffer.duration;
-    this.playing++;
+    this.sources.add(source);
     this.played = true;
     // Agent audio displaces the filler at once; it comes back only after this drains.
     this.syncFiller();
     if (this.snapshot.phase !== "speaking") this.publish({ phase: "speaking" });
     source.onended = () => {
-      this.playing = Math.max(0, this.playing - 1);
-      if (!this.playing) this.drained();
+      this.sources.delete(source);
+      source.disconnect();
+      if (!this.sources.size) this.drained();
     };
-    this.sources.add(source);
     source.start(at);
   }
 
   /** Barge-in: the gateway says `stop` and everything queued or playing goes at once. */
   private stopPlayback() {
     this.clearSources();
-    this.publish({ phase: this.ready ? "listening" : "connecting" });
+    this.publish({ phase: this.restPhase() });
     // The queue is empty either way, so this is the same drain the gateway is waiting for:
     // the next utterance must not be read as a barge-in on audio that is gone.
     this.reportIdle();
@@ -306,7 +344,6 @@ export class VoiceCall {
       source.disconnect();
     }
     this.sources.clear();
-    this.playing = 0;
     this.nextTime = 0;
   }
 
@@ -314,7 +351,7 @@ export class VoiceCall {
   private drained() {
     this.nextTime = 0;
     if (this.closed) return;
-    if (this.snapshot.phase === "speaking") this.publish({ phase: "listening" });
+    if (this.snapshot.phase === "speaking") this.publish({ phase: this.restPhase() });
     this.reportIdle();
     this.syncFiller();
   }
@@ -338,13 +375,18 @@ export class VoiceCall {
     const source = ctx.createMediaStreamSource(stream);
     // An output (and an inaudible sink) keeps the node pulled on every engine; a processor
     // with no outputs is not guaranteed to run in Safari.
+    // Born in the current mute state: the button may have been pressed while this loaded.
     const node = new AudioWorkletNode(ctx, "voice-capture", {
       numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: "explicit",
+      processorOptions: { muted: this.snapshot.muted, epoch: this.muteEpoch },
     });
     const silent = ctx.createGain();
     silent.gain.value = 0;
     node.port.onmessage = (event: MessageEvent<unknown>) => {
-      if (event.data instanceof Int16Array) this.sendAudio(event.data.buffer as ArrayBuffer);
+      const data = event.data as { epoch?: unknown; pcm?: unknown } | null;
+      // A frame posted before the worklet saw the latest mute change is from the wrong side of it.
+      if (data?.epoch !== this.muteEpoch || !(data.pcm instanceof Int16Array)) return;
+      this.sendAudio(data.pcm.buffer as ArrayBuffer);
     };
     source.connect(node);
     node.connect(silent);
@@ -357,6 +399,7 @@ export class VoiceCall {
     const ws = this.ws;
     if (!this.ready || this.snapshot.muted || this.closed) return;
     if (!ws || ws.readyState !== WebSocket.OPEN || buffer.byteLength === 0) return;
+    if (ws.bufferedAmount + buffer.byteLength > MAX_UPLINK_BYTES) return;
     // The worklet emits exactly one 3200-byte frame; a larger one is split rather than
     // refused, because the gateway bounds a frame at VOICE.maxAudioFrameBytes.
     for (let offset = 0; offset < buffer.byteLength; offset += VOICE.maxAudioFrameBytes) {
@@ -405,7 +448,7 @@ export class VoiceCall {
     switch (frame.type) {
       case "ready":
         this.ready = true;
-        if (this.snapshot.phase === "connecting") this.publish({ phase: "listening" });
+        this.settle();
         this.syncFiller();
         return;
       case "heard":
@@ -437,7 +480,7 @@ export class VoiceCall {
   // -- filler ------------------------------------------------------------
 
   private syncFiller() {
-    const want = this.busy && this.ready && !this.closed && this.playing === 0;
+    const want = this.busy && this.ready && this.local && !this.closed && this.sources.size === 0;
     if (!want) {
       if (this.fillTimer !== undefined) {
         clearInterval(this.fillTimer);
@@ -475,6 +518,16 @@ export class VoiceCall {
 
   // -- state and cleanup -------------------------------------------------
 
+  /** Listening needs both ends: the gateway's `ready` and a running microphone and context. */
+  private restPhase(): VoicePhase {
+    return this.ready && this.local ? "listening" : "connecting";
+  }
+
+  /** Leave `connecting` once both ends are up; a call already speaking stays speaking. */
+  private settle() {
+    if (this.snapshot.phase === "connecting") this.publish({ phase: this.restPhase() });
+  }
+
   private publish(patch: Partial<VoiceSnapshot>) {
     const next = { ...this.snapshot, ...patch };
     const prev = this.snapshot;
@@ -498,7 +551,8 @@ export class VoiceCall {
       this.fillTimer = undefined;
     }
     this.clearSources();
-    this.capture?.node.port.postMessage({ mute: true });
+    this.muteEpoch++;
+    this.capture?.node.port.postMessage({ mute: true, epoch: this.muteEpoch });
     const capture = this.capture;
     this.capture = null;
     if (capture) {
