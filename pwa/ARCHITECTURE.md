@@ -67,6 +67,7 @@ app, and some scrolling/haptic polish.
 | `app-activity.ts` | A turn's bounded tool steps |
 | `app-login.ts` | MCP login owner surface |
 | `app-operator-cli.ts` | `app pair` / `devices` / `revoke` |
+| `app-voice.ts`, `voice-mistral.ts`, `voice-speech.ts` | Voice calls: the call relay, Mistral realtime STT/TTS sockets, sentence shaping (`docs/VOICE.md`) |
 
 An opt-in `app` config block starts one HTTP server on an explicit loopback
 port. `tailscale serve` terminates TLS with the node's `*.ts.net` certificate
@@ -82,6 +83,7 @@ port. `tailscale serve` terminates TLS with the node's `*.ts.net` certificate
 | `POST /v1/upload` | Attachment upload (raw body, bounded), stored under `media/app/` |
 | `GET\|HEAD /v1/files/<id>` | One file a durable message references; `?view=artifact` serves an agent artifact inline under the sandbox CSP |
 | `POST /v1/ask` | iOS Shortcuts ask with a shortcut token (see APP.md, *Shortcuts*) |
+| `GET /v1/voice` | Voice call WebSocket (binary PCM both ways), only when `app.voice` is configured; `4404` otherwise |
 
 Same origin for app and API: no CORS, and the device credential is a
 `durable_device` cookie (`HttpOnly; Secure; SameSite=Strict; Path=/v1`) that
@@ -95,7 +97,7 @@ forge them; the device token is the authority.
 
 | op | Purpose |
 |---|---|
-| `hello` | `v: 2` + resume cursor; returns device label, `head`, agent name, `commands`, `presets`, `uploads` |
+| `hello` | `v: 2` + resume cursor; returns device label, `head`, agent name, `commands`, `presets`, `uploads`, `voice` |
 | `send` | Owner message with a client `key`, optional `thread`, optional `attachments` upload ids |
 | `ack` | Highest durable cursor stored; drives retention and push decisions |
 | `control` | One of `hello.commands` (`new`, `abort`, `status`, `model`, `digest`, `restart`, `help`) on one thread |
@@ -212,6 +214,7 @@ this one (stay quiet while hidden), anything else is a network-class reconnect.
 | `src/push.ts` | Permission, subscribe/unsubscribe, VAPID key rotation, badge |
 | `src/uploads.ts` | `POST /v1/upload` with the protocol's bounds and owner-facing errors; the one upload path for picks and the outbox |
 | `src/recorder.ts` | Voice-note capture (`audio/mp4` on iOS, Opus/WebM elsewhere) |
+| `src/voice.ts`, `src/CallScreen.tsx` | Voice calls: the `/v1/voice` engine (mic worklet at 16 kHz, playback queue, barge-in `stop`, `idle`, wake lock) and the call overlay with the thinking tone |
 | `src/Question.tsx`, `LoginCard.tsx`, `Reactions.tsx`, `ActivitySteps.tsx`, `TasksSheet.tsx` | The cards and sheets for questions, MCP logins, reactions, tool steps and tasks |
 
 Data flow is one direction: the socket writes durable events into the store
