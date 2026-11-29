@@ -23,6 +23,7 @@ import {
 
 const { SpeechSegmenter, speakable } = await import(new URL('../dist/channels/voice-speech.js', import.meta.url).href);
 const { WavStream } = await import(new URL('../dist/channels/voice-mistral.js', import.meta.url).href);
+const { createVoiceCalls } = await import(new URL('../dist/channels/app-voice.js', import.meta.url).href);
 
 const BASE = {
   workspace: '/tmp/synthetic-voice-workspace',
@@ -384,6 +385,51 @@ test('an app that stops reading its captions is cut off at the shared outbound b
       call.terminate();
     });
   } finally {
+    await fake.close();
+  }
+});
+
+test('a queued run never overtakes the end of the answer before it', { timeout: 30_000 }, async () => {
+  const fake = await fakeMistral({ utterances: [] });
+  const frames = [];
+  const handlers = {};
+  const calls = createVoiceCalls({
+    config: {
+      apiKeyEnv: 'SYNTHETIC_VOICE_KEY', sttModel: 'stt', ttsModel: 'tts', voice: 'v', streamingDelayMs: 80, maxCallMinutes: 1,
+    },
+    host: { threadOpen: () => true, admit: async () => true },
+    baseUrl: fake.url,
+    env: { SYNTHETIC_VOICE_KEY: API_KEY },
+  });
+  try {
+    calls.onSocket({
+      deviceId: 'device-1',
+      sendText: (text) => { frames.push(JSON.parse(text)); return true; },
+      sendAudio: () => true,
+      close: () => undefined,
+      isOpen: () => true,
+    }, {
+      onText: (handler) => { handlers.text = handler; },
+      onAudio: (handler) => { handlers.audio = handler; },
+      onClosed: (handler) => { handlers.closed = handler; },
+    });
+    // An answer committed before the call followed anything is not spoken from a later view.
+    handlers.text(JSON.stringify({ type: 'start', thread: 'main' }));
+    await until(() => frames.some((frame) => frame.type === 'ready'), 'ready');
+    calls.final('main', 3, 1, 'Old answer.', true);
+
+    // Run A (after entry 5) streams; its last sentence is held back until its entry commits.
+    calls.live('main', 5, 'First one. Second');
+    await until(() => fake.spoken.length >= 1, 'first sentence');
+    // Run B's first frame sees A's committed entry 9 before A's settlement tap has run.
+    calls.final('main', 9, 5, 'First one. Second one.', true);
+    calls.live('main', 9, 'Next answer. ');
+    // The late settlement tap is an idempotent fallback.
+    calls.final('main', 9, 5, 'First one. Second one.');
+    await until(() => fake.spoken.length >= 3, 'all sentences');
+    assert.deepEqual(fake.spoken, ['First one.', 'Second one.', 'Next answer.']);
+  } finally {
+    calls.close();
     await fake.close();
   }
 });

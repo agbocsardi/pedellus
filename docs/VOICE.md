@@ -41,9 +41,13 @@ gateway voice session (src/channels/app-voice.ts)
   by Durable's transcript, not its text: every generation ends by committing one assistant entry,
   so it is named by the newest assistant entry before it and finished, at most once, by its own
   entry. Text before a tool call is spoken when its tool-calling entry commits; the settled
-  answer is spoken once however many steered inputs share it. The chat still gets the normal `preview`, `activity` and
+  answer is spoken once however many steered inputs share it. Each live frame first feeds the
+  previous generation's committed entry, so a queued run's first words never overtake the end of
+  the answer before it (the settlement tap stays as an idempotent fallback); an entry committed
+  before the call followed any generation, and an aborted or failed attempt, is not spoken. The chat still gets the normal `preview`, `activity` and
   final `message` events, so the call doubles as a written record.
-- **Barge-in.** When the first words of a new utterance arrive while the app is still playing, the gateway closes the
+- **Barge-in.** When the first words of a new utterance arrive while the app is still playing (it
+  has not reported `idle` for every audio frame sent), the gateway closes the
   TTS socket (Mistral documents no cancel message) and sends `stop`; the app drops its playback
   queue. The rest of that generation, and every sentence already queued for speech, is never
   spoken; one fresh session replaces the closed one. The next utterance is marked interrupted.

@@ -66,8 +66,12 @@ export interface VoiceCalls {
   listening(thread: string): boolean;
   /** The committed partial text of the live generation after assistant entry `after`. */
   live(thread: string, after: number, text: string): void;
-  /** The committed text of the generation after `after`: its answer, or its text before a tool call. */
-  final(thread: string, entry: number, after: number, text: string): void;
+  /**
+   * The committed text of the generation after `after`: its answer, or its text before a tool
+   * call. `followed` (a successor's committed view): only when the call has already followed a
+   * generation, so an answer committed before the call started is never spoken.
+   */
+  final(thread: string, entry: number, after: number, text: string, followed?: boolean): void;
   /** End the call of a revoked device. */
   closeDevice(deviceId: string): void;
   /** End any call; the adapter is stopping. */
@@ -421,10 +425,11 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
       if (generation.done) return;
       speakAll(call, generation, generation.segmenter.update(text, false));
     },
-    final(thread, entry, after, text) {
+    final(thread, entry, after, text, followed = false) {
       const call = callOn(thread);
       // Each entry is finished at most once: a steered sibling's or a late delivery's copy is stale.
       if (call === undefined || entry <= call.finishedThrough || stale(call, after)) return;
+      if (followed && call.generation === undefined && call.finishedThrough < 0) return;
       call.finishedThrough = entry;
       const generation = generationAfter(call, after);
       if (generation.done) return;
