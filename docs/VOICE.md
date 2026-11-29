@@ -66,7 +66,7 @@ spoken framing, and the delivery's live/answer taps). Offline check:
 "app": {
   "voice": {
     "apiKeyEnv": "MISTRAL_API_KEY",
-    "voice": "voice_1787"
+    "voice": "voice_3147"
   }
 }
 ```
@@ -79,9 +79,15 @@ closes `4404`. Fields:
 | `apiKeyEnv` | required | Environment variable holding the Mistral API key, read when a call starts |
 | `sttModel` | `voxtral-mini-transcribe-realtime-3-0` | Realtime transcription model |
 | `ttsModel` | `voxtral-mini-tts-3-0` | Realtime speech model |
-| `voice` | `voice_447` | Preset voice id |
+| `voice` | `voice_447` | Preset voice id of `ttsModel` (see below) |
 | `streamingDelayMs` | `480` | STT `target_streaming_delay_ms` (80–1200 in steps of 80, or 2400) |
 | `maxCallMinutes` | `60` | A call is ended after this long |
+
+English presets of `voxtral-mini-tts-3-0` (Mistral's voice list; `voices.search` in their API
+lists more): `voice_478` Sheila (US, F), `voice_447` Margaret (US, F), `voice_485` Rob (US, M),
+`voice_3150` James (US, M), `voice_1787` Mary (UK, F), `voice_1786` Sky (UK, F), `voice_1788`
+David (UK, M), `voice_590` Harriet (UK, F), `voice_591` Fred (UK, M), `voice_3149` Hugo (UK, M),
+`voice_3147` Howard (UK, M). A changed voice takes effect after a service restart.
 
 The language is fixed to English (`language: "en"`). Turn detection uses Mistral's defaults.
 

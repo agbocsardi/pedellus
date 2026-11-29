@@ -13,9 +13,13 @@ Design: `docs/VOICE.md`. Branch: `voice-mode`. Delete this file before merging.
 - [x] `app.ts` hooks: voice admission prefix + steer, live/answer taps
 - [x] Regression test with fake Mistral server, registered in `test:behavior`
 - [x] PWA: call screen (delegated to Pi DeepSeek in a worktree) (mic worklet, playback queue, wake lock, captions, filler tone)
-- [ ] Live verification against Mistral (needs `MISTRAL_API_KEY`)
+- [ ] Go live: merge to main, copy pwa/app/dist to the deployed static root, add `app.voice` {apiKeyEnv MISTRAL_API_KEY, voice voice_3147 Howard} to the production config, restart pedellus.service (key already in its env file)
+- [ ] Live verification against Mistral
+- [ ] Pre-existing: callback check gives up above 8 192 chars for typed sends too (app-devices, telegram, discord, terminal)
+- [ ] Consider checking `app.voice.apiKeyEnv` at gateway start like other credentials
 - [x] First reviews (GPT-6.2 Sol): gateway 11 findings, PWA 7 findings — all fixed by Opus agents and merged
-- [ ] Final review of the whole branch (GPT-6.2 Sol)
+- [x] Final review of the whole branch (GPT-6.2 Sol): 7 findings, fixed and merged
+- [ ] Re-review after the final fixes (Pi openai-codex/gpt-6.2-sol high)
 - [ ] Remaining untested paths: start deadline, buffer limits, refused-admission caption, queued-epoch barge-in
 
 ## Log
@@ -34,3 +38,8 @@ not ending calls, OAuth callback bypass, prefix-based generation identity, muted
 all fixed by Claude Opus agents in worktrees and merged. Generations are now named by transcript
 entries. AGENTS.md corrected: the running Pedellus gateway is production. Next: final review,
 live Mistral check.
+
+Final review: 7 more findings (long callbacks, stale idle vs barge-in -> idle now carries `frames`,
+shared send budget, answer ordering, pre-ready/odd audio 4400, WAV cap, quoted fences); fixed and
+merged (85/85). Owner chose Howard (voice_3147) and to wait for a clean review before going live.
+Main checkout switched back to `main` because pedellus.service runs from it.
