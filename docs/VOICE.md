@@ -36,12 +36,16 @@ gateway voice session (src/channels/app-voice.ts)
 - **Output.** While a call is open on a thread, the app delivery that owns that thread's live run
   feeds every committed partial (not the 700 ms preview coalescing) to the call, and the settled
   answer last. The call speaks only complete sentences, per generation, with markdown removed;
-  fenced code is replaced by one "the code is in the chat" sentence. Text before a tool call is
-  spoken when its generation commits it. The chat still gets the normal `preview`, `activity` and
+  fenced code is replaced by one "the code is in the chat" sentence. A generation is identified
+  by Durable's transcript, not its text: every generation ends by committing one assistant entry,
+  so it is named by the newest assistant entry before it and finished, at most once, by its own
+  entry. Text before a tool call is spoken when its tool-calling entry commits; the settled
+  answer is spoken once however many steered inputs share it. The chat still gets the normal `preview`, `activity` and
   final `message` events, so the call doubles as a written record.
 - **Barge-in.** When the first words of a new utterance arrive while the app is still playing, the gateway closes the
   TTS socket (Mistral documents no cancel message) and sends `stop`; the app drops its playback
-  queue. The rest of that generation is never spoken. The next utterance is marked interrupted.
+  queue. The rest of that generation, and every sentence already queued for speech, is never
+  spoken; one fresh session replaces the closed one. The next utterance is marked interrupted.
 - **Fillers.** None from the gateway; the app plays a soft tone while the thread is `thinking` or
   `tool` and nothing is playing. No model call is made for them.
 
@@ -78,9 +82,10 @@ The language is fixed to English (`language: "en"`). Turn detection uses Mistral
 
 ## Wire protocol (`GET /v1/voice`)
 
-The upgrade is always completed; an unknown or revoked cookie closes `4401`, a malformed frame
-`4400`, and a gateway without `app.voice` closes `4404`. One call per gateway: a second call
-closes the older one with `4409`.
+The upgrade is always completed; an unknown or revoked cookie closes `4401` (revoking the device
+also ends its open call with `4401`), a malformed frame or no `start` within 10 s `4400`, and a
+gateway without `app.voice` closes `4404`. One call per gateway: a second call closes the older
+one with `4409`.
 
 App → gateway:
 
@@ -94,7 +99,8 @@ Gateway → app:
 
 - `{"type":"ready"}` once both provider sessions are configured.
 - `{"type":"heard","text":"…","final":false|true}` the current utterance as a caption; `final`
-  when it was admitted.
+  only after it was admitted. A caption longer than the frame bound shows its newest words. A
+  caption that could be the start of a URL is withheld until the utterance is complete.
 - `{"type":"format","sampleRate":N}` before the first audio of each format change.
 - Binary frames: PCM s16le mono at the last announced rate.
 - `{"type":"stop"}` drop everything queued for playback (barge-in).
@@ -105,11 +111,22 @@ Gateway → app:
 - The API key is read from `apiKeyEnv` at call start and only sent in the provider's
   `Authorization` header. It never reaches a frame, log line, transcript or model.
 - Nothing is retried. A transcription failure, or a speech session that cannot be opened, ends
-  the call with `error: "provider"`; an open speech session that drops is discarded and the next
-  sentence opens a new one (the sentence in flight may be lost); an utterance is
+  the call with `error: "provider"`; an open speech session that fails (it drops, sends an
+  `error`, or sends audio that is not a readable WAV stream) is terminated and discarded once, and
+  the next sentence opens a new one (the sentence in flight may be lost); an utterance is
   admitted at most once (its key is derived from the call id and turn index), so a drop after
   admission leaves an ordinary turn whose answer lands in the chat.
 - An utterance is bounded to `LIMITS.sendTextChars`; a longer one is cut at that bound.
+- An utterance is admitted only while its device is live, checked in the admission commit. One
+  shaped like an OAuth callback URL is dropped whole, as a typed one never becomes a turn: no
+  echo, no model input, no caption.
+- Backpressure ends the call instead of growing buffers: agent audio the app has not read
+  (4 MiB queued on its socket) ends it with `error: "limit"`; microphone audio Mistral has not
+  taken (1 MiB queued) fails transcription (`"provider"`). Provider messages are capped at 8 MiB
+  and a WAV header at 64 KiB.
+- A hang-up while the provider sessions are still opening abandons their handshakes.
+- A receive error on `/v1/voice` or `/v1/stream` (an oversized or invalid frame) closes that
+  socket; it is not logged.
 - No audio is stored anywhere.
 
 ## Known gaps
@@ -121,4 +138,10 @@ Gateway → app:
 - What the owner actually heard before a barge-in is approximate: the transcript keeps the whole
   generated reply.
 - Owner questions (`ask_user`) during a call are shown in the app, not spoken.
+- An answer's generation is looked up within the 200 entries before it, and the live one within
+  the watched transcript window; a tool round with more entries than that makes the answer be
+  spoken from its start again. A call that starts while a tool runs speaks that generation's text
+  before the tool.
+- Barge-in needs agent audio to have played since the app last reported `idle`: speaking while
+  the first sentence is still being synthesized does not cancel it.
 - Scheduled results and notices arriving during a call are not spoken.

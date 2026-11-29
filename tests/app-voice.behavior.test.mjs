@@ -8,8 +8,11 @@ import { test } from 'node:test';
 import { WebSocketServer } from 'ws';
 
 import {
+  APP_LIMITS,
   WebSocket,
   appState,
+  fauxAssistantMessage,
+  fauxToolCall,
   openAppStore,
   parseConfig,
   postPair,
@@ -62,6 +65,12 @@ test('speech shaping speaks whole sentences without markdown, code or URLs', () 
   assert.equal(speakable('| --- | --- |'), '');
   assert.equal(speakable('| a | b |'), 'a, b');
   assert.equal(speakable('## 🎉 Done!'), 'Done!');
+
+  // A tilde fence is closed only by a tilde fence at least as long; a blank line before a fence
+  // does not let its own opening line close it.
+  const tilde = new SpeechSegmenter();
+  const tildeText = 'Here.\n~~~~\n```\nnot spoken\n~~~\nstill code\n~~~~\nAfter it.\n\n```\nsecret()\n```\nEnd.';
+  assert.deepEqual(tilde.update(tildeText, true), ['Here.', "I've put the code in the chat.", 'After it.', 'End.']);
 });
 
 test('a WAV stream is read across chunk boundaries, one header per generation', () => {
@@ -76,6 +85,15 @@ test('a WAV stream is read across chunk boundaries, one header per generation', 
   wav.reset();
   assert.equal(wav.push(Buffer.concat([wavHeader(22_050), pcm])).sampleRate, 22_050);
   assert.throws(() => new WavStream().push(Buffer.from('NOTAWAVEFILE....')), /not a WAV/u);
+  // A header that never completes is bounded instead of accumulating.
+  const endless = new WavStream();
+  const opening = Buffer.alloc(20);
+  opening.write('RIFF', 0, 'ascii');
+  opening.write('WAVE', 8, 'ascii');
+  opening.write('LIST', 12, 'ascii');
+  opening.writeUInt32LE(0x7FFFFFFF, 16);
+  assert.equal(endless.push(opening), undefined);
+  assert.throws(() => { for (let i = 0; i < 100; i += 1) endless.push(Buffer.alloc(1024)); }, /header too long/u);
 });
 
 test('/v1/voice refuses without a cookie and closes 4404 when voice is not configured', { timeout: 20_000 }, async () => {
@@ -142,9 +160,101 @@ test('a call admits spoken turns as owner sends and speaks the answer, and a bar
   }
 });
 
+test('a call speaks text before a tool call, repeats equal replies, drops a callback and bounds captions', { timeout: 30_000 }, async () => {
+  const callback = 'https://login.example/cb?state=s1&code=SECRET-CODE';
+  const long = `Say ${'€ '.repeat(1_500)}end`;
+  const fake = await fakeMistral({
+    utterances: [['Check ', 'the note.'], [callback.slice(0, 30), callback.slice(30)], ['Thanks.'], [long]],
+  });
+  try {
+    await withVoiceChannel('voice-tools', {
+      configured: true, baseUrl: fake.url, store: { tools: ['read'], files: { 'note.md': 'synthetic note\n' } },
+    }, async ({ store, base, cookie }) => {
+      store.script([
+        () => fauxAssistantMessage([
+          { type: 'text', text: 'Let me check.' },
+          fauxToolCall('read', { path: 'note.md' }, { id: 'call-1' }),
+        ], { stopReason: 'toolUse' }),
+        () => fauxAssistantMessage('Okay.'),
+      ]);
+      store.setAnswer('Okay.');
+      const call = await voiceClient(base, cookie);
+      call.send({ type: 'start', thread: 'main' });
+      await call.waitFor((frame) => frame.type === 'ready', 'ready');
+
+      call.sendAudio(Buffer.alloc(3_200));
+      await call.waitFor((frame) => frame.type === 'heard' && frame.final, 'first utterance admitted');
+      await until(() => fake.spoken.includes('Okay.'), 'the answer after the tool');
+      assert.deepEqual(fake.spoken, ['Let me check.', 'Okay.'], 'the sentence before the tool call is spoken first');
+      await until(() => call.audio.length >= 2, 'agent audio');
+      call.send({ type: 'idle' });
+
+      // The callback-shaped utterance is closed by the next turn's start and dropped whole.
+      call.sendAudio(Buffer.alloc(3_200));
+      call.sendAudio(Buffer.alloc(3_200));
+      await call.waitFor((frame) => frame.type === 'heard' && frame.final && frame.text === 'Thanks.', 'third utterance');
+      // A second, separate "Okay." is a new generation and is spoken again.
+      await until(() => fake.spoken.filter((text) => text === 'Okay.').length === 2, 'the repeated reply');
+      await until(() => call.audio.length >= 3, 'agent audio');
+      call.send({ type: 'idle' });
+
+      call.sendAudio(Buffer.alloc(3_200));
+      await call.waitFor((frame) => frame.type === 'heard' && frame.final && frame.text.endsWith('end'), 'long utterance');
+      for (const frame of call.frames) {
+        assert.ok(Buffer.byteLength(JSON.stringify(frame)) <= 4_096, `${frame.type} fits the wire bound`);
+      }
+
+      const serialized = JSON.stringify(call.frames);
+      assert.equal(serialized.includes('SECRET-CODE') || serialized.includes('login.example'), false,
+        'no caption of the callback');
+      const state = await appState(store.gateway);
+      assert.equal(JSON.stringify(state.events).includes('SECRET-CODE'), false, 'no echo of the callback');
+      assert.equal(userTexts(store.captured).some((text) => text.includes('SECRET-CODE')), false, 'no model input');
+      assert.equal(call.frames.filter((frame) => frame.type === 'heard' && frame.final).length, 3);
+      call.send({ type: 'end' });
+      await call.waitClosed();
+    });
+  } finally {
+    await fake.close();
+  }
+});
+
+test('a dead speech session is replaced, a receive error closes only its socket, and a revoke ends the call', { timeout: 30_000 }, async () => {
+  const fake = await fakeMistral({ utterances: [['Hello.'], ['Again.']], badAudioFlushes: 1 });
+  try {
+    await withVoiceChannel('voice-failures', { configured: true, baseUrl: fake.url }, async ({ store, base, cookie }) => {
+      // An oversized frame is a receive error on the gateway's socket: it closes, nothing crashes.
+      const oversized = await voiceClient(base, cookie);
+      oversized.sendAudio(Buffer.alloc(APP_LIMITS.frameBytes * 8 + 1));
+      await oversized.waitClosed();
+      assert.equal(oversized.closedCode(), 1009);
+
+      store.setAnswer('Okay.');
+      const call = await voiceClient(base, cookie);
+      call.send({ type: 'start', thread: 'main' });
+      await call.waitFor((frame) => frame.type === 'ready', 'ready');
+      const sessions = fake.ttsSessions;
+      // The first answer gets malformed audio: that session is failed and dropped, not kept.
+      call.sendAudio(Buffer.alloc(3_200));
+      await until(() => fake.spoken.length >= 1, 'first answer sent for speech');
+      call.sendAudio(Buffer.alloc(3_200));
+      await until(() => fake.spoken.length >= 2, 'second answer spoken');
+      assert.ok(fake.ttsSessions > sessions, 'a fresh speech session for the next answer');
+      await until(() => call.audio.length >= 1, 'audio from the fresh session');
+
+      assert.equal(await store.gateway.appConsole.console().revoke('phone'), 'revoked');
+      await call.waitClosed();
+      assert.equal(call.closedCode(), 4401);
+    });
+  } finally {
+    await fake.close();
+  }
+});
+
 /** A channel with one paired device; `configured` adds `app.voice` pointed at the fake. */
-async function withVoiceChannel(label, { configured, baseUrl }, body) {
+async function withVoiceChannel(label, { configured, baseUrl, store: storeOptions = {} }, body) {
   const store = await openAppStore(label, {
+    ...storeOptions,
     appBlock: configured ? { voice: { apiKeyEnv: 'SYNTHETIC_VOICE_KEY', streamingDelayMs: 80 } } : {},
   });
   const app = startApp(store, configured ? {
@@ -192,7 +302,7 @@ async function voiceClient(base, cookie) {
 }
 
 /** A minimal fake of both Mistral realtime sockets, following the documented session protocol. */
-async function fakeMistral({ utterances }) {
+async function fakeMistral({ utterances, badAudioFlushes = 0 }) {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await new Promise((resolve) => server.once('listening', resolve));
   const fake = {
@@ -206,6 +316,7 @@ async function fakeMistral({ utterances }) {
     },
   };
   let utterance = 0;
+  let flushes = 0;
   server.on('connection', (ws, request) => {
     fake.authorizations.push(request.headers.authorization);
     const tts = request.url.startsWith('/v1/audio/speech/realtime');
@@ -227,6 +338,9 @@ async function fakeMistral({ utterances }) {
       if (tts && message.type === 'input_text.flush') {
         fake.spoken.push(pending);
         pending = '';
+        if (flushes++ < badAudioFlushes) {
+          return send({ type: 'speech.audio.delta', audio_data: Buffer.from('NOTAWAVEFILE....').toString('base64') });
+        }
         const wav = Buffer.concat([wavHeader(24_000), Buffer.alloc(480)]);
         send({ type: 'speech.audio.delta', audio_data: wav.subarray(0, 20).toString('base64') });
         send({ type: 'speech.audio.delta', audio_data: wav.subarray(20).toString('base64') });
