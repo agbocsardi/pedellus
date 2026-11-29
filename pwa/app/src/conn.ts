@@ -186,13 +186,16 @@ export class Connection {
     });
     if (thread === undefined || preset === undefined) return thread;
     return this.callSetupStep(ws, signal, async (step) => {
-      const id = this.id();
+      // A random id, not the per-connection counter: another device's controls repeat those ids,
+      // and the applied push carries this one back, so a name no other client will coin is what
+      // makes the confirmation below ours alone.
+      const id = `v${crypto.randomUUID().replaceAll("-", "")}`;
       const before = this.store.modelEvent(thread);
       const switched = await this.mutate({ type: "req", id, op: "control", thread, command: "model", args: preset }, step);
       if (!switched?.ok) return undefined;
       // An accepted command is not an applied effect. Only this control's own confirmation counts:
-      // its push carries our request id, so a snapshot or another device's `model` event — even one
-      // naming the same preset — can never confirm this call.
+      // its push carries our random request id, so a snapshot or another device's `model` event —
+      // even one naming the same preset — can never confirm this call.
       return await this.store.until(() => {
         const current = this.store.modelEvent(thread);
         return current !== before && current?.preset === preset && current?.request === id;

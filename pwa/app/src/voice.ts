@@ -22,7 +22,7 @@ export type VoiceFailure =
   | "protocol" // close 4400: a frame broke the contract
   | "microphone" // the microphone was refused or unavailable
   | "micLost" // the microphone track ended mid-call (unplugged, revoked, taken by another app)
-  | "audio" // the audio context would not start
+  | "audio" // the local audio could not start: the context, its worklet or the capture itself
   | "playback" // agent audio piled up faster than it could play (or the audio context stalled)
   | "network" // the socket failed or closed without saying why
   | "unsupported" // no WebSocket, no AudioWorklet, or no secure context to run one
@@ -263,13 +263,20 @@ export class VoiceCall {
     // Permission was the owner's part; everything after it is the engine's, so it is bounded. A
     // stalled worklet load or context resume ends the call instead of holding the microphone open,
     // and a late resolution finds the call already ended (`closed` guards every step after it).
+    // The call ending first (hang up, hidden page, a dead socket) settles this wait too, so no
+    // `start()` promise is left pending forever on a path that never resolves.
     const stalled = new Promise<never>((_, reject) => {
       this.setupTimer = setTimeout(() => reject(new Error("local audio setup stalled")), LOCAL_SETUP_MS);
+    });
+    const ended = new Promise<never>((_, reject) => {
+      if (this.setup.signal.aborted) reject(new Error("the call ended during setup"));
+      else this.setup.signal.addEventListener("abort", () => reject(new Error("the call ended during setup")), { once: true });
     });
     try {
       const running = await Promise.race([
         Promise.all([this.startCapture(ctx, stream), resumed]).then(([, resumedOk]) => resumedOk),
         stalled,
+        ended,
       ]);
       if (this.closed) return;
       if (!running) {

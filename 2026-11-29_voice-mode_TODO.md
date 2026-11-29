@@ -22,9 +22,9 @@ Design: `docs/VOICE.md`. Branch: `voice-mode`. Delete this file before merging.
 - [x] Final review of the whole branch (GPT-6.2 Sol): 7 findings, fixed and merged
 - [x] Fix six actionable findings from the independent review of voice mode and handback
 - [x] Verify the review fixes offline (targeted behavior suites, typecheck, both builds, PWA runtime checks)
-- [ ] Fresh independent review after these fixes (Pi openai-codex/gpt-6.2-sol high)
+- [x] Fresh independent review after these fixes (DeepSeek V4.1 Flash subagents, gateway + PWA, thinking max: nothing blocking; three claimed fixes verified on both sides)
 - [x] Fix the recheck's three findings (preset confirmation by request id, ask_user answer recap, bounded mic setup)
-- [ ] Remaining untested paths: server start deadline, real stalled TTS TCP writes, refused-admission caption, queued-epoch barge-in, browser mic lifecycle
+- [ ] Remaining untested paths: server start deadline (offline-testable per review: idle voice socket should close 4400 within 10 s), real stalled TTS TCP writes, refused-admission caption (offline-testable per review: archive the call's thread, then speak — expect error "thread" with no final `heard`), queued-epoch barge-in (offline-testable per review: a fake-Mistral knob that closes the TTS socket after `speech.audio.done`), browser mic lifecycle
 
 ## Log
 
@@ -74,3 +74,21 @@ to 10 s, ending with `"audio"` instead of holding the mic open — a capture err
 regression test for the tapped-answer recap and request-id assertions for the applied preset
 push. Live Mistral, real-browser mic, and the PWA-side changes remain verified only by build
 and reasoning. No deployed gateway changes.
+
+Fresh independent review ran as two DeepSeek V4.1 Flash subagents (thinking max, gateway + PWA
+sides, no implementer context). Nothing blocking: all three claimed fixes verified clean on both
+sides. Fixed the small findings directly: the call's preset control now uses a random request id
+(per-connection counters repeat across devices, so the `can never be confirmed by another device`
+claim was overstated), `setModel` keeps the applied control's request id when a request-less
+snapshot of the same preset lands (a snapshot between the applied push and the wait made the call
+falsely time out), `start()` now settles when the call ends mid-setup instead of pending forever
+on a stalled worklet/resume, the stale `audio` failure comment covers the worklet and capture too,
+the dev mock's applied-model push carries `frame.id` (mock-mode calls otherwise always fail the
+preset step under the new gate), and `docs/APP.md` documents `request?` on the applied-control
+push. Waived: adding `audioWorklet` to the pre-prompt capability check - any browser defining the
+`AudioWorkletNode` global has `AudioContext.prototype.audioWorklet`, and the bounded-setup path
+already reports it honestly as `audio`. Validated: gateway and PWA typechecks and builds,
+protocol sync clean, app-voice 28/28, app-channel 74/74; the conn/store/voice and mock changes
+are verified by typecheck, build and reasoning (no PWA unit harness). Three of the five remaining
+untested paths are offline-testable per the review's recipes (recorded in the checklist); live
+Mistral and real-browser mic still need a real call. No deployed gateway changes.

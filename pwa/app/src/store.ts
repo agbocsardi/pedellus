@@ -780,7 +780,11 @@ export class Store {
   }
 
   setModel(ev: Pick<ModelEvent, "thread" | "preset" | "request">) {
-    this.models.set(ev.thread, { preset: ev.preset, ...(ev.request === undefined ? {} : { request: ev.request }) });
+    const prev = this.models.get(ev.thread);
+    // A request-less snapshot push of the same preset cannot erase the applied control's request
+    // id: a call waiting on its own switch stays confirmed by the event it is waiting for.
+    const request = ev.request ?? (prev?.preset === ev.preset ? prev?.request : undefined);
+    this.models.set(ev.thread, { preset: ev.preset, ...(request === undefined ? {} : { request }) });
     this.pendingModels.delete(ev.thread);
     this.changed(null);
   }

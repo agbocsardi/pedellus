@@ -1021,7 +1021,9 @@ function onStream(ws, token) {
           else if (PRESETS.some((p) => p.name === a)) {
             thread.preset = a;
             notice(thread, `Model set to ${a}.`);
-            emit(thread, "model", { preset: a });
+            // The applied-control push carries the request id, like the real gateway: the app
+            // confirms a call's preset switch only by that id.
+            emit(thread, "model", { preset: a, request: frame.id });
           } else notice(thread, COMMANDS.find((c) => c.name === "model").usage);
         } else if (cmd === "digest") {
           notice(thread, `Digest: ${events.filter((e) => e.thread === thread.info.id).length} events in this thread, ${threads.size} threads.`);

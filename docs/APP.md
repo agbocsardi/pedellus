@@ -453,8 +453,10 @@ oversize `args` is `bad_request`.
 read from the live host catalogue (`Gateway.modelPresets()`), so it needs no conversation, is
 complete on a fresh deployment and follows `/reload`. After the replay, and again whenever a
 thread's selection changes (`model` control, new thread), the gateway sends a non-durable
-`model{thread, preset}` event: it is never stored, never consumes a cursor and never moves `head`.
-A mapped thread reports its selection (`Gateway.selectedModel()`, read-only); a thread with no
+`model{thread, preset, request?}` event: it is never stored, never consumes a cursor and never moves
+`head`. The push that follows an applied `model <name>` control also carries `request`, that
+control's client request id, so a client can wait for its own switch; the replay and snapshot
+pushes never carry it. A mapped thread reports its selection (`Gateway.selectedModel()`, read-only); a thread with no
 mapping yet reports the configured default; a thread whose selection cannot be read, an archived
 thread and a refused or unknown preset send nothing. `/new` appends a context entry and does not
 touch the stored model selection, so it sends no `model` event.
