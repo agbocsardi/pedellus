@@ -12,14 +12,14 @@
 
 import type { Context, Draft } from "@earendil-works/chord";
 import {
+  CRON_DELIVERY_STATUSES,
   CronDeliveryOutboxError,
   type CronDeliveryOutbox,
   type CronDeliveryRecord,
 } from "../automation/cron-delivery.js";
 
-const DELIVERY_STATUSES: ReadonlySet<string> = new Set([
-  "pending", "sending", "unknown", "withheld", "delivered", "failed", "unauthorized",
-]);
+// `routing` and `rerouted` belong to the host router: a channel only ever dispatches `pending`.
+const DELIVERY_STATUSES = CRON_DELIVERY_STATUSES;
 
 const UNUSABLE_RECORD = "delivery outbox contains an unusable record";
 

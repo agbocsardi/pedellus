@@ -241,8 +241,11 @@ One record per job in the origin conversation's `nanobot.cron.jobs` document, fi
 ```ts
 { id, owner, name, message, mode, schedule, idempotencyKey, createdAtMs,
   generation, timerTaskId, executionTaskId, cancelledAtMs,
-  lastOutcome, lastSkip, lastFault, intent?, silent?, conversationId? }
+  lastOutcome, lastSkip, lastFault, intent?, silent?, route?, conversationId? }
 ```
+
+`route` is the job's optional [delivery route](#delivery-routes), `{ name, mode }`, absent on every
+historical record and on every job that never chose one.
 
 `intent` is `"message"` (also the meaning of an absent field on a historical
 record) or `"digest"`. It is set only by an explicit `cron add` with
@@ -688,7 +691,7 @@ origin conversation's answer for a locally attached CLI. Delivery uses the commi
 of that scheduled submission; when
 native admission batches several inputs into one run, they settle on the same answer entry, so that
 batched answer can describe more than the scheduled message. There is no separate delivery service,
-config key or per-chat permission. With the channel absent from the configuration, no
+config key or per-chat permission, except an explicit per-job [delivery route](#delivery-routes). With the channel absent from the configuration, no
 record is created at all; an existing record is not redirected to another channel. The bounded
 outbox (1000 records per origin, 200 terminal records retained) never evicts pending, withheld or
 ambiguous records. A full outbox does not queue the new result and records a durable, sanitized
@@ -698,6 +701,99 @@ blocks every new admission for that origin until an operator repairs it, because
 never partially rewritten. Nothing is overwritten or repaired by guess, and the terminal commit is
 not faulted. The reason is visible as `last delivery fault` in the cron `list` view. A malformed
 fault document is itself ignored rather than replacing job or outbox data.
+
+## Delivery routes
+
+A delivery route is an opt-in, per-job choice of *where* a queued result goes. It exists for
+must-reach jobs whose origin chat may not be seen in time (an app chat on a phone that only shows
+badges, for example). Every job without a route is delivered to its origin exactly as described
+above, and a configuration without `cron.routes` runs no probe, no router interval and offers no
+route to the model; it only makes one pass at open to return any `routing` record an earlier
+configuration left behind to its origin.
+
+Routes are configured, never inferred:
+
+```json
+"cron": {
+  "enabled": true,
+  "routes": {
+    "phone": {
+      "origins": ["app:chat"],
+      "target": "telegram:<identity>:chat:<chatId>",
+      "probe": { "command": ["tailscale", "ping", "--c", "1", "--timeout", "3s", "<device>"], "timeoutMs": 5000 }
+    }
+  }
+}
+```
+
+- `origins` are the exact chat session keys whose jobs may choose the route; `target` is the one
+  exact chat session key results go to instead. Both must belong to channels this configuration
+  enables (the gateway refuses to open otherwise), and the target must differ from every origin.
+- `probe` is optional. It is a local command run without a shell, with no stdio, an environment of
+  only `PATH` and `HOME`, in its own process group, which is killed when the probe exits and at
+  `timeoutMs` (100–30000, default 5000). Exit 0 means the origin is reachable; any other exit, the timeout, or a command that cannot
+  run means it is not. The probe is the owner's choice of check (a `tailscale ping`, an ICMP `ping`
+  or anything else); Pedellus ships none and never probes anything by itself.
+- At most 8 routes; names are 1–32 letters, digits, `_` or `-`.
+
+A job chooses a route at `add` (the tool's `route` and `route_mode` arguments, offered only when
+routes are configured). The choice is stored on the job record as `route: { name, mode }` and is part
+of its dedupe identity. `mode` is `probe` (default) or `direct`. The tool is told to set a route only
+when the owner asks for it; the run itself never chooses. The add is refused, with nothing scheduled,
+when the route is not configured, when the job's (post-redirect) origin is not in its `origins`, when
+`probe` mode names a route without a probe, or for a `digest` job, which queues no delivery.
+`pedellus cron create` does not take a route.
+
+What happens to each queued result of a routed job:
+
+1. The terminal commit admits the record exactly as before (same key, text, `silent` and failure
+   rules) but with status `routing` and the job's route. No channel sends a `routing` record. A
+   `silent` job's successful occurrence still queues nothing, so it is never routed or probed; its
+   failure notice is routed like any other record.
+2. The gateway's router (a 2 s single-flight scan, repeating only with configured routes) decides it
+   once. `direct` skips the probe. `probe` runs the route's probe at most once per scan however many
+   results are waiting on it, one probe at a time.
+3. The decision is one commit, conditioned on the record still being `routing`:
+   - **reachable**: the origin record returns to `pending` and its own channel delivers it.
+   - **unreachable, timeout, probe failed or direct**: the origin record becomes terminal
+     `rerouted`, and the same commit admits one `pending` copy with the same occurrence key and the
+     full text into the target chat's outbox (`reroutedFrom` names the origin). The target's own
+     channel then authorizes it with its own durable admission evidence and sends it with its own
+     write-ahead, unknown-outcome and chunking rules.
+   - **route unusable** (no longer configured, origin no longer allowed, target not in the session
+     map, target outbox full or malformed): the record returns to `pending` in its origin and a
+     sanitized delivery fault is recorded for the job, shown as `last delivery fault` in `cron
+     list`. Losing a route therefore narrows to the historical behavior; it never widens to a chat
+     the configuration no longer names. A mapped target that fails to resolve (a storage error) is
+     retried for three passes before it counts as unusable. Disabling the target's channel while a
+     route names it is refused at open, not handled here.
+   - **probe dropped**: a `probe`-mode job whose route no longer has a probe still goes to the
+     route's target (the route still authorizes it), with a recorded fault so the change is visible.
+   A routed job whose route is no longer configured when it settles is admitted straight to its
+   origin as `pending` with the same fault, so no new `routing` record can be stranded.
+   The decision and its fixed reason stay on the origin record (`routed`), and each one is logged as a
+   `gateway.cron.route` journal event carrying only the occurrence key, `origin`/`target` and the reason.
+
+Duplicate sends are excluded by construction: a record is either `pending` in its origin or
+`rerouted` there with exactly one copy in the target, both written in one commit, and the target
+admission dedupes by occurrence key. A crash before the decision commit leaves it `routing` and the
+next scan probes again; a crash after it cannot decide again. Closing the gateway kills an in-flight
+probe and commits nothing from it.
+
+Known limits, stated honestly:
+
+- A probe proves network reachability at one moment, not that the owner will see the app. A
+  sleeping phone may not answer, so a false "unreachable" (an extra Telegram message instead of an
+  app message) is the expected error, and a reachable phone that is never looked at still gets only
+  the app delivery.
+- A result routed to the target appears there and not in the origin's app/channel stream. In
+  origin mode the answer still stays in the origin conversation's transcript.
+- The target chat must already be a mapped chat (it has received at least one owner message) and,
+  for Telegram, hold durable admission evidence; otherwise the record is held or falls back exactly
+  as described above.
+- Routing adds up to one scan interval plus the probe timeout to delivery latency.
+- `routing` and `rerouted` are new outbox statuses. A build predating them treats such a record as
+  having an invalid status and fails it, so, as with `withheld`, upgrades are forward-only.
 
 ## Not included / limitations
 

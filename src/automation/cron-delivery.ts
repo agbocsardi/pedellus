@@ -36,6 +36,10 @@ export const CRON_DELIVERY_MAX_TEXT_CHARS = 60_000;
 export const CRON_DELIVERY_MAX_FAULTS = 50;
 
 export type CronDeliveryStatus =
+  /** A routed job's result waiting for the host router's one durable decision; no channel sends it. */
+  | "routing"
+  /** Terminal in the origin: the router moved the full text to the route's target chat. */
+  | "rerouted"
   | "pending"
   | "sending"
   | "unknown"
@@ -69,6 +73,25 @@ export type CronDeliveryRecord = {
   readonly withheldSince?: number;
   readonly settledAt?: number;
   readonly error?: string;
+  /** The job's opt-in delivery route, present only while or after this record was routed. */
+  readonly route?: { readonly name: string; readonly mode: "probe" | "direct" };
+  /** The router's committed decision: where the record went and the fixed reason. */
+  readonly routed?: CronDeliveryRouteDecision;
+  /** On a target record: the origin session whose result this is. */
+  readonly reroutedFrom?: string;
+};
+
+export type CronDeliveryRouteReason =
+  | "reachable" | "unreachable" | "timeout" | "probe failed" | "direct"
+  /** The route could not be used; the record stayed with its origin and a fault was recorded. */
+  | "route unavailable";
+
+export type CronDeliveryRouteDecision = {
+  readonly to: "origin" | "target";
+  readonly reason: CronDeliveryRouteReason;
+  readonly decidedAt: number;
+  /** The target session key, present when `to` is `target`. */
+  readonly sessionKey?: string;
 };
 
 export type CronDeliveriesDocument = { readonly deliveries: CronDeliveryRecord[] };
@@ -107,11 +130,13 @@ export const CronDeliveryFaultsDoc = defineDoc<CronDeliveryFaultsDocument>({
 });
 
 const TERMINAL: ReadonlySet<CronDeliveryStatus> = new Set([
-  "delivered", "failed", "unauthorized",
+  "delivered", "failed", "unauthorized", "rerouted",
 ]);
-const STATUSES: ReadonlySet<string> = new Set([
-  "pending", "sending", "unknown", "withheld", "delivered", "failed", "unauthorized",
+/** Every stored status; shared with the channel drainer so neither side quarantines the other's. */
+export const CRON_DELIVERY_STATUSES: ReadonlySet<string> = new Set([
+  "routing", "rerouted", "pending", "sending", "unknown", "withheld", "delivered", "failed", "unauthorized",
 ]);
+const STATUSES = CRON_DELIVERY_STATUSES;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);

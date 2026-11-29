@@ -231,7 +231,7 @@ const TRUSTED_CONFIG_FIELDS = new Set([
 ]);
 
 /** Sections that hold dynamic owner-chosen keys (never echoed in diagnostics). */
-const DYNAMIC_KEY_SECTIONS = ["providers", "credentials", "modelPresets", "mcp.servers"] as const;
+const DYNAMIC_KEY_SECTIONS = ["providers", "credentials", "modelPresets", "mcp.servers", "cron.routes"] as const;
 
 /** Sections that use `rejectUnknownKeys(...)`. */
 const STRICT_OPTION_SECTIONS = [

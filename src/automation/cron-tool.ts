@@ -109,6 +109,8 @@ export interface CronToolOptions {
   readonly harness: () => Harness;
   /** IANA zone for calendar expressions that omit `tz`. */
   readonly timeZone?: string;
+  /** Names of the configured delivery routes (`cron.routes`); empty or absent offers none. */
+  readonly routeNames?: readonly string[];
 }
 
 export interface CronTool {
@@ -130,6 +132,8 @@ interface CronToolArguments {
   readonly tz?: string;
   readonly isolated?: boolean;
   readonly silent?: boolean;
+  readonly route?: string;
+  readonly route_mode?: "probe" | "direct";
   readonly job_id?: string;
 }
 
@@ -207,6 +211,11 @@ function describe(view: CronJobView): string {
     ...(view.job.silent === true
       ? ["  delivery: silent (a successful run is not sent to this chat; a failure is still reported)"]
       : []),
+    ...(view.job.route === undefined ? [] : [
+      view.job.route.mode === "direct"
+        ? `  route: ${view.job.route.name} (direct: always sent to the route's target chat)`
+        : `  route: ${view.job.route.name} (probe: sent here when reachable, otherwise to the route's target chat)`,
+    ]),
     `  status: ${view.status}`,
     `  next: ${iso(view.nextAtMs)}`,
   ];
@@ -238,6 +247,7 @@ function withdrawalText(withdrawn: CronWithdrawal | null): string {
 
 export function createCronTool(options: CronToolOptions): CronTool {
   const zone = options.timeZone ?? CRON_DEFAULT_TIME_ZONE;
+  const routeNames = options.routeNames ?? [];
   const tool = defineTool({
     name: CRON_TOOL_NAME,
     description:
@@ -317,6 +327,19 @@ export function createCronTool(options: CronToolOptions): CronTool {
           "empty answer; a failed run still posts a sanitized notice. Default false, which always " +
           "delivers the run's committed answer (or a fixed notice when it produced none).",
       })),
+      ...(routeNames.length === 0 ? {} : {
+        route: Type.Optional(Type.String({
+          description:
+            `add: a configured delivery route (${routeNames.join(", ")}). Set it only when the user ` +
+            "explicitly asks for this job to reach them through that route; omit it otherwise.",
+        })),
+        route_mode: Type.Optional(Type.Union([Type.Literal("probe"), Type.Literal("direct")], {
+          description:
+            "add, with route: `probe` (default) checks this chat's device first and delivers here when " +
+            "it answers, otherwise to the route's target chat; `direct` always delivers to the target " +
+            "chat. Use `direct` only when the user explicitly asks for it.",
+        })),
+      }),
       job_id: Type.Optional(Type.String({
         description: "remove: the job ID from `list`.",
       })),
@@ -518,6 +541,12 @@ export function createCronTool(options: CronToolOptions): CronTool {
       if (request.silent !== undefined && typeof request.silent !== "boolean") {
         return text("silent must be true or false.", true);
       }
+      if (request.route !== undefined && (typeof request.route !== "string" || request.route.trim() === "")) {
+        return text("route must name a configured delivery route.", true);
+      }
+      if (request.route_mode !== undefined && request.route === undefined) {
+        return text("route_mode needs a route.", true);
+      }
       // The request this call would store, built once so the pre-redirect replay check compares the
       // real payload. Its own validation errors are the only actionable failure text below.
       let add: CronScheduleInput;
@@ -529,6 +558,9 @@ export function createCronTool(options: CronToolOptions): CronTool {
           mode: intent === "digest" || request.isolated === false ? "origin" : "background",
           intent,
           silent: request.silent === true,
+          ...(request.route === undefined ? {} : {
+            route: { name: request.route.trim(), mode: request.route_mode ?? "probe" },
+          }),
           // A provider may reuse one tool-call ID in two threads. A non-redirected add stays keyed by
           // it, exactly as before, but a redirected add puts two threads' jobs in one document, so it
           // uses the host's own tool-task identity, in a namespace that can never collide with a

@@ -132,7 +132,44 @@ export interface CronConfig {
   readonly enabled: boolean;
   /** IANA zone used by calendar expressions that omit `tz`. Defaults to UTC. */
   readonly timeZone?: string;
+  /**
+   * Named opt-in delivery routes a job may choose. Absent or empty: no job can take a route, and
+   * every result is delivered to its origin chat exactly as before.
+   */
+  readonly routes?: Readonly<Record<string, CronRouteConfig>>;
 }
+
+/**
+ * One delivery route: which origin chats may use it, the alternate chat its results go to, and the
+ * bounded local command that decides whether the origin is reachable. Nothing here sends anything;
+ * the target chat's own channel still authorizes and sends the record.
+ */
+export interface CronRouteConfig {
+  /** Exact chat session keys whose jobs may choose this route. */
+  readonly origins: readonly string[];
+  /** Exact chat session key the result goes to when the origin is unreachable or `direct` is chosen. */
+  readonly target: string;
+  /** Absent: only `direct` jobs may use this route. */
+  readonly probe?: CronRouteProbeConfig;
+}
+
+export interface CronRouteProbeConfig {
+  /** Executable and arguments, run without a shell; exit 0 means reachable. */
+  readonly command: readonly string[];
+  /** Kill the probe and treat the origin as unreachable after this long. */
+  readonly timeoutMs: number;
+}
+
+export const CRON_ROUTE_LIMITS = Object.freeze({
+  maxRoutes: 8,
+  maxOrigins: 16,
+  maxArgs: 32,
+  maxArgChars: 1_024,
+  minTimeoutMs: 100,
+  maxTimeoutMs: 30_000,
+  defaultTimeoutMs: 5_000,
+});
+export const CRON_ROUTE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 
 export interface WorkersConfig {
   /** Opt-in model-facing `worker` tool; false registers no worker task and offers no tool. */
@@ -851,17 +888,77 @@ function workspaceContextConfig(value: unknown): WorkspaceContextConfig {
 
 function cronConfig(value: unknown): CronConfig {
   const raw = object(value, "cron");
-  rejectUnknownKeys(raw, ["enabled", "timeZone"], "cron");
+  rejectUnknownKeys(raw, ["enabled", "timeZone", "routes"], "cron");
   if (typeof raw.enabled !== "boolean") throw new Error("cron.enabled must be a boolean");
   if (!raw.enabled) return Object.freeze({ enabled: false });
-  if (raw.timeZone === undefined) return Object.freeze({ enabled: true });
-  const timeZone = nonempty(raw.timeZone, "cron.timeZone");
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone }).format(0);
-  } catch {
-    throw new Error("cron.timeZone must be an IANA time zone name");
+  let timeZone: string | undefined;
+  if (raw.timeZone !== undefined) {
+    timeZone = nonempty(raw.timeZone, "cron.timeZone");
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone }).format(0);
+    } catch {
+      throw new Error("cron.timeZone must be an IANA time zone name");
+    }
   }
-  return Object.freeze({ enabled: true, timeZone });
+  const routes = raw.routes === undefined ? undefined : cronRoutesConfig(raw.routes);
+  return Object.freeze({
+    enabled: true,
+    ...(timeZone === undefined ? {} : { timeZone }),
+    ...(routes === undefined ? {} : { routes }),
+  });
+}
+
+const chatSessionKey = (value: unknown, name: string): string => {
+  const key = nonempty(value, name);
+  if (key !== key.trim() || key.endsWith(":channel-state")) throw new Error(`${name} must be a chat session key`);
+  return key;
+};
+
+function cronRoutesConfig(value: unknown): Readonly<Record<string, CronRouteConfig>> {
+  const raw = object(value, "cron.routes");
+  const names = Object.keys(raw);
+  if (names.length > CRON_ROUTE_LIMITS.maxRoutes) {
+    throw new Error(`cron.routes allows at most ${CRON_ROUTE_LIMITS.maxRoutes} routes`);
+  }
+  const routes: Record<string, CronRouteConfig> = Object.create(null);
+  for (const name of names) {
+    if (!CRON_ROUTE_NAME_PATTERN.test(name)) {
+      throw new Error("cron.routes names must be 1-32 letters, digits, underscores or hyphens");
+    }
+    const label = `cron.routes.${name}`;
+    const route = object(raw[name], label);
+    rejectUnknownKeys(route, ["origins", "target", "probe"], label);
+    if (!Array.isArray(route.origins) || route.origins.length === 0
+        || route.origins.length > CRON_ROUTE_LIMITS.maxOrigins) {
+      throw new Error(`${label}.origins must list 1-${CRON_ROUTE_LIMITS.maxOrigins} chat session keys`);
+    }
+    const origins = route.origins.map((origin, index) => chatSessionKey(origin, `${label}.origins[${index}]`));
+    const target = chatSessionKey(route.target, `${label}.target`);
+    if (origins.includes(target)) throw new Error(`${label}.target must differ from its origins`);
+    let probe: CronRouteProbeConfig | undefined;
+    if (route.probe !== undefined) {
+      const rawProbe = object(route.probe, `${label}.probe`);
+      rejectUnknownKeys(rawProbe, ["command", "timeoutMs"], `${label}.probe`);
+      const command = rawProbe.command;
+      if (!Array.isArray(command) || command.length === 0 || command.length > CRON_ROUTE_LIMITS.maxArgs
+          || command.some((part) => typeof part !== "string" || part === "" || part.length > CRON_ROUTE_LIMITS.maxArgChars
+            || part.includes("\0"))) {
+        throw new Error(`${label}.probe.command must be 1-${CRON_ROUTE_LIMITS.maxArgs} non-empty strings`);
+      }
+      const timeoutMs = rawProbe.timeoutMs === undefined ? CRON_ROUTE_LIMITS.defaultTimeoutMs : rawProbe.timeoutMs;
+      if (typeof timeoutMs !== "number" || !Number.isSafeInteger(timeoutMs)
+          || timeoutMs < CRON_ROUTE_LIMITS.minTimeoutMs || timeoutMs > CRON_ROUTE_LIMITS.maxTimeoutMs) {
+        throw new Error(`${label}.probe.timeoutMs must be an integer from ${CRON_ROUTE_LIMITS.minTimeoutMs} to ${CRON_ROUTE_LIMITS.maxTimeoutMs}`);
+      }
+      probe = Object.freeze({ command: Object.freeze([...command as string[]]), timeoutMs });
+    }
+    routes[name] = Object.freeze({
+      origins: Object.freeze(origins),
+      target,
+      ...(probe === undefined ? {} : { probe }),
+    });
+  }
+  return Object.freeze(routes);
 }
 
 function workersConfig(value: unknown): WorkersConfig {
