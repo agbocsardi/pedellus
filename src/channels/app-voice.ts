@@ -124,8 +124,10 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
         call.audible = true;
         call.socket.sendAudio(pcm);
       },
+      // An established speech session that drops (an idle close included) is only discarded: the
+      // next sentence opens a new one, and only a failed open ends the call.
       onFailure() {
-        if (call.tts === opening) end(call, "provider");
+        if (call.tts === opening) call.tts = undefined;
       },
     });
     call.tts = opening;

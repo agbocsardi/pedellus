@@ -104,7 +104,9 @@ Gateway → app:
 
 - The API key is read from `apiKeyEnv` at call start and only sent in the provider's
   `Authorization` header. It never reaches a frame, log line, transcript or model.
-- Nothing is retried. A provider failure ends the call with `error: "provider"`; an utterance is
+- Nothing is retried. A transcription failure, or a speech session that cannot be opened, ends
+  the call with `error: "provider"`; an open speech session that drops is discarded and the next
+  sentence opens a new one (the sentence in flight may be lost); an utterance is
   admitted at most once (its key is derived from the call id and turn index), so a drop after
   admission leaves an ordinary turn whose answer lands in the chat.
 - An utterance is bounded to `LIMITS.sendTextChars`; a longer one is cut at that bound.
