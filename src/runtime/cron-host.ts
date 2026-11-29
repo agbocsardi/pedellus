@@ -41,6 +41,8 @@ import { extractAssistantText } from "../tasks/background.js";
 import { ConfigToolCaptureDoc } from "../tools/config-authority.js";
 import type { AuthorityPolicy, CommitEffects } from "./authority.js";
 import type { ContextHost } from "./context-host.js";
+import { cronRouteRefusal } from "./cron-router.js";
+import type { CronRouteConfig } from "../config.js";
 
 export interface CronHostOptions {
   readonly now: () => number;
@@ -52,6 +54,8 @@ export interface CronHostOptions {
   readonly digestConfigured: boolean;
   /** Origin session prefixes of the channels enabled in this configuration. */
   readonly deliveryPrefixes: readonly string[];
+  /** Configured opt-in delivery routes a job may choose (`cron.routes`). */
+  readonly routes?: Readonly<Record<string, CronRouteConfig>>;
   readonly authority: AuthorityPolicy;
   readonly effects: CommitEffects;
   readonly contextHost: ContextHost;
@@ -75,6 +79,7 @@ export function createCronHost(options: CronHostOptions) {
     // Only a host that steers owner messages needs the idle-only origin admission, because only
     // then can an owner steer share a final boundary with a queued occurrence.
     ownerSteering: options.ownerSteering,
+    validateRoute: (route, owner) => cronRouteRefusal(options.routes, route, owner.sessionKey),
     // A `digest` occurrence is the same bounded native entry a manual command uses. It is invoked
     // with the authenticated origin conversation (the job's own document conversation), never a
     // task-owned target; `start` re-checks that origin and the current curation allowlist, so a
@@ -209,9 +214,12 @@ export function createCronHost(options: CronHostOptions) {
           sessionKey: job.owner.sessionKey,
           text,
           createdAtMs: now(),
-          status: "pending",
+          // A routed job's result waits for the host router's one decision; no channel sends it
+          // before that. A job without a route is queued for its origin exactly as before.
+          status: job.route === undefined ? "pending" : "routing",
           nextChunkIndex: 0,
           ...(appAnswerEntry === undefined ? {} : { appAnswerEntry }),
+          ...(job.route === undefined ? {} : { route: { name: job.route.name, mode: job.route.mode } }),
         });
       } catch {
         admission = "invalid";
@@ -234,6 +242,7 @@ export function createCronHost(options: CronHostOptions) {
   });
   const tool = createCronTool({
     foundation,
+    routeNames: Object.keys(options.routes ?? {}),
     // An app side thread is short-lived; its scheduled work belongs to the app's Main chat, so the
     // job document, the captured authority, every origin-mode answer and every delivery resolve
     // there. The redirect is one narrow hop inside the same channel and the same chat policy, and it

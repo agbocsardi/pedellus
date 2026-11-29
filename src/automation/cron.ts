@@ -101,6 +101,19 @@ export interface CronOwner {
 export type CronMode = "background" | "origin";
 /** One occurrence's explicit intent. Absent on historical job records means `message`. */
 export type CronIntent = "message" | "digest";
+/**
+ * A job's opt-in delivery route: the name of a route the host configuration defines, and whether
+ * each queued result first probes the origin's reachability (`probe`) or goes straight to the
+ * route's configured target (`direct`). The foundation stores only this choice; the host validates
+ * the name and owns every routing decision. Absent on every historical record and on every job that
+ * never chose one, which then delivers to its origin exactly as before.
+ */
+export interface CronRoute {
+  readonly [key: string]: JsonValue;
+  readonly name: string;
+  readonly mode: CronRouteMode;
+}
+export type CronRouteMode = "probe" | "direct";
 
 export interface CronOutcome {
   readonly [key: string]: JsonValue;
@@ -151,6 +164,8 @@ export interface CronJob {
    * document written before silent delivery existed keeps working: an absent value means `false`.
    */
   readonly silent?: boolean;
+  /** Opt-in delivery route; absent delivers every queued result to the origin chat. */
+  readonly route?: CronRoute;
   readonly schedule: CronSchedule;
   readonly idempotencyKey: string;
   readonly createdAtMs: number;
@@ -274,6 +289,11 @@ export interface CronScheduleInput {
    * effect on a `digest` occurrence, which never queues a delivery either way.
    */
   readonly silent?: boolean;
+  /**
+   * Opt-in delivery route for every result this job queues; validated by the host's
+   * `validateRoute`. Refused for a `digest` job, which queues no delivery.
+   */
+  readonly route?: CronRoute;
 }
 export interface CronActor {
   readonly owner: CronOwner;
@@ -439,6 +459,11 @@ export interface CronFoundationOptions {
    * historical queueing for hosts that never steer.
    */
   readonly ownerSteering?: boolean;
+  /**
+   * Host check of a requested delivery route against its configuration and the job's owner; a
+   * returned string refuses the request with that fixed text. Without it every route is refused.
+   */
+  readonly validateRoute?: (route: CronRoute, owner: CronOwner) => string | undefined;
 }
 
 /** One `digest` occurrence, handed to the host without any model or channel work here. */
@@ -506,12 +531,28 @@ interface NormalizedRequest {
   readonly mode: CronMode;
   readonly intent: CronIntent;
   readonly silent: boolean;
+  readonly route: CronRoute | undefined;
   readonly schedule: CronScheduleRequest;
   readonly idempotencyKey: string;
 }
 
 const intentOf = (job: CronJob): CronIntent => job.intent === "digest" ? "digest" : "message";
 const silentOf = (job: CronJob): boolean => job.silent === true;
+const sameRoute = (left: CronRoute | undefined, right: CronRoute | undefined): boolean =>
+  left === undefined || right === undefined
+    ? left === right
+    : left.name === right.name && left.mode === right.mode;
+
+function routeOf(value: unknown): CronRoute | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value) || typeof value.name !== "string" || value.name === "") {
+    throw new CronRequestError("route must name a configured delivery route");
+  }
+  if (value.mode !== "probe" && value.mode !== "direct") {
+    throw new CronRequestError("route mode must be 'probe' or 'direct'");
+  }
+  return { name: value.name, mode: value.mode };
+}
 
 function normalizeRequest(actor: CronActor, request: CronScheduleInput): NormalizedRequest {
   const owner = ownerOf(actor);
@@ -548,6 +589,10 @@ function normalizeRequest(actor: CronActor, request: CronScheduleInput): Normali
   // A digest occurrence never queues a channel delivery, so its delivery setting is normalized off
   // instead of being stored as a meaningless difference in the dedupe identity.
   const silent = intent === "digest" ? false : request.silent === true;
+  const route = routeOf(request.route);
+  if (route !== undefined && intent === "digest") {
+    throw new CronRequestError("a digest job queues no delivery, so it cannot take a route");
+  }
   return {
     owner,
     message: request.message.trim() === "" ? "Memory digestion run" : request.message,
@@ -555,6 +600,7 @@ function normalizeRequest(actor: CronActor, request: CronScheduleInput): Normali
     mode,
     intent,
     silent,
+    route,
     schedule,
     idempotencyKey: request.idempotencyKey,
   };
@@ -586,6 +632,7 @@ function sameNormalizedRequest(job: CronJob, request: NormalizedRequest): boolea
     && job.mode === request.mode
     && intentOf(job) === request.intent
     && silentOf(job) === request.silent
+    && sameRoute(job.route, request.route)
     && sameScheduleRequest(job, request.schedule);
 }
 /**
@@ -1627,6 +1674,14 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
             deduplicated: true,
           };
         }
+        // A route is checked only for a new job: an identical replay above still finds its job even
+        // after the configuration dropped the route, and the router then delivers it to the origin.
+        if (value.route !== undefined) {
+          const refusal = options.validateRoute === undefined
+            ? "no delivery routes are configured"
+            : options.validateRoute(value.route, value.owner);
+          if (refusal !== undefined) throw new CronRequestError(refusal);
+        }
         let schedule: CronSchedule;
         try {
           schedule = materializeCronSchedule(value.schedule, now);
@@ -1659,6 +1714,8 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
           mode: value.mode,
           intent: value.intent,
           silent: value.silent,
+          // Stored only when chosen, so a job without a route keeps the historical shape.
+          ...(value.route === undefined ? {} : { route: value.route }),
           schedule,
           idempotencyKey: value.idempotencyKey,
           createdAtMs: now,

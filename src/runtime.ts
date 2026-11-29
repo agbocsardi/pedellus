@@ -105,6 +105,7 @@ import { BraveSearchClient, PublicWebFetcher, WEB_TOOL_NAMES, createWebToolExten
 import { ConversationRegistry, createAuthorityPolicy, createCommitEffects } from "./runtime/authority.js";
 import { createContextHost } from "./runtime/context-host.js";
 import { createCronHost, createCronOutbox } from "./runtime/cron-host.js";
+import { startCronRouter, type CronRouter } from "./runtime/cron-router.js";
 import { createModelHost, resolveBackgroundModels, resolveStartupModels } from "./runtime/model-host.js";
 import { restoreAuthority } from "./runtime/restore.js";
 import { createSessionScope, SessionMap } from "./runtime/sessions.js";
@@ -161,6 +162,14 @@ export async function openGateway(config: PortConfig, context: Context, options:
     ...(config.discord === undefined ? [] : ["discord:"]),
     ...(config.app === undefined ? [] : ["app:"]),
   ];
+  // A delivery route may only name chats of channels this configuration enables, so a route can
+  // never become a way to reach a channel the owner switched off.
+  const cronRoutes = config.cron?.enabled === true ? config.cron.routes : undefined;
+  for (const route of Object.values(cronRoutes ?? {})) {
+    if (![route.target, ...route.origins].every((key) => cronDeliveryPrefixes.some((prefix) => key.startsWith(prefix)))) {
+      throw new Error("cron.routes may only name chats of enabled channels");
+    }
+  }
   // Fail at startup, not at the first tool call, when the default cannot be represented by the host shell.
   const toolTimeoutSeconds = parseToolTimeoutSeconds(config.toolTimeoutSeconds);
   const startupModels = await resolveStartupModels(config, options, context);
@@ -460,6 +469,7 @@ export async function openGateway(config: PortConfig, context: Context, options:
     toolAllowlist,
     digestConfigured: digestChoice !== undefined,
     deliveryPrefixes: cronDeliveryPrefixes,
+    ...(cronRoutes === undefined ? {} : { routes: cronRoutes }),
     authority,
     effects,
     contextHost,
@@ -622,6 +632,7 @@ export async function openGateway(config: PortConfig, context: Context, options:
   let harness: HarnessType | undefined;
   let storage: Storage | undefined;
   let idleRollover: IdleRollover | undefined;
+  let cronRouter: CronRouter | undefined;
   const historyParts: HistoryHostParts = {};
   let closed = false;
   try {
@@ -1055,6 +1066,7 @@ export async function openGateway(config: PortConfig, context: Context, options:
         // Harness, and it must not store a grant while this process is tearing down.
         await close(() => mcpAdminRef.current?.close());
         await close(() => idleRollover?.close());
+        await close(() => cronRouter?.close());
         // Stop derived background work before the session stops accepting commits.
         await close(() => historyParts.episodeCatalog?.close());
         await close(() => openedHarness.close(cleanup));
@@ -1099,6 +1111,20 @@ export async function openGateway(config: PortConfig, context: Context, options:
         report: (error) => reportFailure(error, "gateway.idleRollover"),
       });
     }
+    // Routed cron results wait as `routing` until this host decides them; only configured routes
+    // start it, so a configuration without `cron.routes` runs no probe and no extra scan.
+    if (cronHost !== undefined && cronRoutes !== undefined && Object.keys(cronRoutes).length > 0) {
+      cronRouter = startCronRouter({
+        harness: openedHarness,
+        root,
+        now,
+        routes: cronRoutes,
+        deliveryPrefixes: cronDeliveryPrefixes,
+        sessions: mappedChatSessions,
+        chatConversationIdFor,
+        context,
+      });
+    }
     // A worker that finished while the process was gone already committed its outcome and retired its
     // authority, but may not have admitted the internal result event. Re-admitting is idempotent by
     // the conversation-scoped request ID, so a crash cannot lose a result or duplicate the turn.
@@ -1128,6 +1154,7 @@ export async function openGateway(config: PortConfig, context: Context, options:
     };
     await close(() => mcpAdminRef.current?.close());
     await close(() => idleRollover?.close());
+    await close(() => cronRouter?.close());
     await close(() => historyParts.episodeCatalog?.close());
     await close(() => historyParts.memoryService?.close());
     memoryServiceRef.current = undefined;
