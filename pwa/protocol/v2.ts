@@ -115,6 +115,8 @@ export const SPEECH_TAGS = {
  */
 export type VoiceClientFrame =
   | { type: "start"; thread: ThreadId }
+  /** Cut the agent's speech off now; a no-op when nothing is playing (see VOICE.md, Barge-in). */
+  | { type: "interrupt" }
   | { type: "idle"; frames: number }
   | { type: "end" };
 export type VoiceError = "unavailable" | "provider" | "thread" | "limit";

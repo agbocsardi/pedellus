@@ -10,6 +10,8 @@ const HANGUP_ICON = "M4 14.2C6.5 12 9.2 11 12 11s5.5 1 8 3.2l-2.1 2.4-3.1-1.5H9.
 const MIC_ICON = "M12 4a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V7a3 3 0 0 0-3-3M5 11a7 7 0 0 0 14 0M12 18v3";
 const MIC_OFF_ICON =
   "M15 11V7a3 3 0 0 0-4.4-2.6M12 4a3 3 0 0 0-2 1M5 11a7 7 0 0 0 10.6 6.1M12 18v3M4 4l16 16";
+/** A stopped square: cut the agent off mid-answer (the interrupt button). */
+const INTERRUPT_ICON = "M8 8h8v8H8z";
 
 /** One line per way a call can go wrong; the call screen owns the wording, not the engine. */
 const FAILURE_TEXT: Record<VoiceFailure, string> = {
@@ -105,6 +107,12 @@ export function CallScreen({ call, agentName, avatar, onClose }: {
                 disabled={state.phase === "connecting"}
                 onClick={() => call.setMuted(!state.muted)}>
                 <Icon d={state.muted ? MIC_OFF_ICON : MIC_ICON} />
+              </button>
+              {/* Only doing something while the agent speaks, so it stays disabled (and dim) between replies. */}
+              <button className="call-btn interrupt" data-on={state.phase === "speaking" ? "" : undefined}
+                aria-label="Interrupt the agent" title="Interrupt the agent"
+                disabled={state.phase !== "speaking"} onClick={() => call.interrupt()}>
+                <Icon d={INTERRUPT_ICON} bold />
               </button>
               <button className="call-btn hangup" onClick={hangUp} aria-label="Hang up">
                 <Icon d={HANGUP_ICON} />
