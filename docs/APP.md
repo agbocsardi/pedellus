@@ -47,6 +47,7 @@ listener is loaded.
 | `avatarDir` | Optional absolute directory holding custom avatar sprites and app icons. Absent uses the built-in default robot avatar and icons. |
 | `threadBadges` | Optional boolean, default `false`. Explicit opt-in for classifier badges on side threads (`ThreadInfo.badge`); requires `classifierModel` and fails config load without it. |
 | `push` | Optional Web Push block: `{subject, publicKey, privateKeyEnv}`. Absent (or a private key variable that is unset at start) leaves every `push.*` request `unsupported` and sends nothing. `subject` is a `mailto:` or `https:` contact, `publicKey` is the base64url uncompressed P-256 VAPID public key, and `privateKeyEnv` names the environment variable holding the private key — the key itself is never in config. |
+| `voice` | Optional voice-call block (`docs/VOICE.md`): `{apiKeyEnv, sttModel?, ttsModel?, voice?, streamingDelayMs?, maxCallMinutes?, preset?, summaryPreset?}`. Absent leaves `hello.voice` out and closes `/v1/voice` with `4404`. `preset` names a `modelPresets` entry (checked at load), reported as `hello.voicePreset`, that the app selects on each call's own side thread. `summaryPreset` opts into one tool-free recap on hang-up, delivered to the call fork's source as a notice and passive context (VOICE.md, Handback). The Mistral key is named by `apiKeyEnv` and read when a call starts. |
 
 Uploads and attachments are the existing top-level `media` opt-in — the same block Telegram uses —
 not a new `app` key: with it configured, `hello.uploads` is `true` and originals live under
@@ -223,6 +224,9 @@ cutoff agreeing; the enrollment record is the authority, and the registry's disp
 or new authority. Every other fork remains denied, and the exception is never
 conversation-wide: a key naming anything but an ordinary chat or a validated enrolled
 app fork is refused at ingress, before it can become a cron owner or receive chat policy.
+The call UI's `thread.create {from, requireActiveContext: true}` additionally refuses a cutoff
+older than the source's active native head, in the same transaction as the fork. Ordinary
+explicit forks can still use history. This extra check only narrows admission.
 
 ## Protocol and delivery
 
@@ -449,14 +453,19 @@ oversize `args` is `bad_request`.
 read from the live host catalogue (`Gateway.modelPresets()`), so it needs no conversation, is
 complete on a fresh deployment and follows `/reload`. After the replay, and again whenever a
 thread's selection changes (`model` control, new thread), the gateway sends a non-durable
-`model{thread, preset}` event: it is never stored, never consumes a cursor and never moves `head`.
-A mapped thread reports its selection (`Gateway.selectedModel()`, read-only); a thread with no
+`model{thread, preset, request?}` event: it is never stored, never consumes a cursor and never moves
+`head`. The push that follows an applied `model <name>` control also carries `request`, that
+control's client request id, so a client can wait for its own switch; the replay and snapshot
+pushes never carry it. A mapped thread reports its selection (`Gateway.selectedModel()`, read-only); a thread with no
 mapping yet reports the configured default; a thread whose selection cannot be read, an archived
 thread and a refused or unknown preset send nothing. `/new` appends a context entry and does not
 touch the stored model selection, so it sends no `model` event.
 Presets are bounded on the wire (at most 50; an entry whose name or `provider/model` is
 unprintable, contains whitespace or is too long is dropped) and a `model` event only names a
-listed preset, otherwise `null`. Known gap: a CLI `/reload` that changes presets or resets
+listed preset, otherwise `null`. An applied `model <name>` reports the requested listed alias
+if its provider, model and thinking level match the effective selection; other mapped-thread
+reports use the first listed equivalent. `app.voice.preset` must fit the list at config load.
+Known gap: a CLI `/reload` that changes presets or resets
 selections is not pushed to connected apps; they see it on their next `hello`.
 
 ## Owner questions

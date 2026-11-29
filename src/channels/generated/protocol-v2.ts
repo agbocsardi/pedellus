@@ -82,6 +82,51 @@ export const CLOSE = {
   replaced: 4409,
 } as const;
 
+/** Voice calls over `GET /v1/voice` (v2.md, Voice calls). */
+export const VOICE = {
+  /** App → gateway audio: PCM s16le mono at this rate. */
+  inputSampleRate: 16_000,
+  /** One binary audio frame from the app; one second of input. */
+  maxAudioFrameBytes: 32_000,
+  /** One text frame in either direction. */
+  maxTextFrameBytes: 4_096,
+  /** Close code for a gateway without `app.voice`. */
+  notConfigured: 4404,
+} as const;
+/**
+ * Inline speech tags (Mistral `voxtral-mini-tts-3-0`) that assistant `message`/`preview` text may
+ * carry: `[emotion=<emotion>]`, `[pace=<pace>]` and sounds such as `[laugh]`. The gateway speaks
+ * them; clients hide exactly these forms (outside code) when rendering.
+ */
+export const SPEECH_TAGS = {
+  emotions: [
+    "amused", "angry", "anxious", "apologetic", "appreciative", "assertive", "bored", "calm", "confident",
+    "confused", "critical", "curious", "determined", "disappointed", "disgusted", "excited", "frustrated",
+    "grateful", "happy", "hopeful", "playful", "proud", "reflective", "resigned", "sad", "sarcastic",
+    "skeptical", "somber", "surprised", "tense", "tired", "urgent", "warm", "wistful",
+  ],
+  paces: ["very-slow", "slow", "moderate", "fast", "very-fast"],
+  sounds: [
+    "um", "uh", "laugh", "breath", "sigh", "gasp", "sniff", "cough", "throat clearing", "yawn", "chuckle",
+    "laugh hard", "gasping",
+  ],
+} as const;
+/**
+ * `idle.frames`: how many binary audio frames the app had received on this socket when its
+ * playback queue drained. An idle that predates audio the gateway sent later is ignored.
+ */
+export type VoiceClientFrame =
+  | { type: "start"; thread: ThreadId }
+  | { type: "idle"; frames: number }
+  | { type: "end" };
+export type VoiceError = "unavailable" | "provider" | "thread" | "limit";
+export type VoiceServerFrame =
+  | { type: "ready" }
+  | { type: "heard"; text: string; final: boolean }
+  | { type: "format"; sampleRate: number }
+  | { type: "stop" }
+  | { type: "error"; error: VoiceError };
+
 export type ErrorCode = "bad_request" | "too_large" | "unsupported" | "not_ready" | "internal";
 export type ControlCommand = string;
 export type CommandInfo = { name: string; args?: string; summary: string; usage: string };
@@ -105,7 +150,7 @@ export type Request =
   | { type: "req"; id: string; op: "control"; command: ControlCommand; args?: string; thread?: ThreadId }
   | { type: "req"; id: string; op: "ping" }
   | { type: "req"; id: string; op: "threads"; query?: string }
-  | { type: "req"; id: string; op: "thread.create"; key: string; title?: string; from?: ThreadOrigin }
+  | { type: "req"; id: string; op: "thread.create"; key: string; title?: string; from?: ThreadOrigin; requireActiveContext?: true }
   | { type: "req"; id: string; op: "thread.rename"; thread: ThreadId; title: string }
   | { type: "req"; id: string; op: "thread.archive"; thread: ThreadId; archived: boolean }
   | { type: "req"; id: string; op: "push.key" }
@@ -121,7 +166,13 @@ export type PushKeyResult = { key: string };
 /** Content-free Web Push payload; never message text. */
 export type PushPayload = { v: 2; thread: ThreadId; unread: number };
 
-export type HelloResult = { v: 2; device: string; head: number | null; agent: string; commands: CommandInfo[]; presets: PresetInfo[]; uploads: boolean };
+export type HelloResult = {
+  v: 2; device: string; head: number | null; agent: string; commands: CommandInfo[]; presets: PresetInfo[]; uploads: boolean;
+  /** Present and true only when the gateway accepts voice calls on `GET /v1/voice`. */
+  voice?: true;
+  /** With `voice`: the preset (from `presets`) the app selects on a call's own thread (`app.voice.preset`). */
+  voicePreset?: string;
+};
 export type SendResult = { duplicate: boolean };
 export type ThreadsResult = { threads: ThreadInfo[] };
 export type ThreadCreateResult = { thread: ThreadId; duplicate: boolean };
@@ -189,7 +240,12 @@ export type ActivityEvent = {
 
 export type LoginEvent = { type: "event"; event: "login"; thread: ThreadId; server: string; url: string; expiresAt: string };
 
-export type ModelEvent = { type: "event"; event: "model"; thread: ThreadId; preset: string | null };
+/**
+ * The current preset of one thread. `request` names the applied `model` control that pushed this
+ * event (the control's client request id), so a client can confirm its own switch; the replay and
+ * snapshot pushes after `hello` or `thread.create` never carry it.
+ */
+export type ModelEvent = { type: "event"; event: "model"; thread: ThreadId; preset: string | null; request?: string };
 
 export type DurableEvent = MessageEvent | SettledEvent | DividerEvent | ThreadEvent | QuestionEvent | ReactionEvent;
 export type Event = DurableEvent | PreviewEvent | StatusEvent | ModelEvent | ActivityEvent | LoginEvent;

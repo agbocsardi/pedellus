@@ -8,6 +8,7 @@ import {
   AgentDoc,
   InboxDoc,
   LiveDoc,
+  configure,
   type AgentChange,
   type AgentState,
   type Conversation,
@@ -151,7 +152,6 @@ type AppThreadMethods = Required<Pick<AppGateway,
   "forkAppThread" | "appThreadBusy" | "appSnapshotRoom" | "createAppThread" | "reserveAppThread">>;
 
 export interface AppThreadRuntimeOptions {
-  readonly harness: HarnessType;
   readonly root: Conversation;
   /** Whether the host installs prompt snapshots, which makes the snapshot-slot cap apply. */
   readonly snapshots: boolean;
@@ -164,52 +164,46 @@ export interface AppThreadRuntimeOptions {
 
 /** The app channel's thread lifecycle methods; present on the gateway only when `config.app` is set. */
 export function createAppThreadRuntime(options: AppThreadRuntimeOptions): AppThreadMethods {
-  const { harness, root } = options;
+  const { root } = options;
   const roomLeft = async (tx: Tx): Promise<boolean> =>
     !options.snapshots || await snapshotSlotsUsed(tx, root.id) < CONTEXT_LIMITS.maxConversations;
   return {
-    async forkAppThread(stateId, thread, from, register, ctx) {
+    async forkAppThread(stateId, thread, from, register, ctx, requireActiveContext) {
       if (parseThreadId(thread) !== thread || thread === APP_MAIN_THREAD || parseThreadId(from.thread) !== from.thread) return false;
       const stateKey = encodedSessionKey(APP_STATE_SESSION_KEY);
       const sourceKey = encodedSessionKey(sessionForThread(from.thread));
       const targetKey = encodedSessionKey(sessionForThread(thread));
-      const anchor = await root.commit(async (tx) => {
+      const child = await root.commit(async (tx) => {
         const map = await tx.doc(SessionMap, root.id);
         const id = map.sessions[sourceKey] as ConversationId | undefined;
-        if (map.sessions[stateKey] !== stateId || id === undefined ||
-            id === stateId || await options.chatScopeForSession(tx, sessionForThread(from.thread), id) !== undefined ||
+        if (map.sessions[stateKey] !== stateId || id === undefined || id === stateId ||
+            Object.hasOwn(map.sessions, targetKey) ||
+            await options.chatScopeForSession(tx, sessionForThread(from.thread), id) !== undefined ||
             automationConversationOf(await tx.doc(CronConversationDoc, id)) !== undefined) return undefined;
         const state = await tx.doc(AppState, stateId);
         if (threadInfo(state, from.thread)?.archived !== false) return undefined;
         const at = await appForkEntry(tx, state, id, from);
         if (at === undefined) return undefined;
+        if (requireActiveContext === true && ((await tx.latestHeadMarker(id))?.head ?? 0) > at) return undefined;
         if (!await roomLeft(tx)) throw new AppThreadCapacityError();
-        return { id, at, policy: options.policyForState(await tx.doc(AgentDoc, id)) };
+        const policy = options.policyForState(await tx.doc(AgentDoc, id));
+        // The cutoff, optional active context check and enrollment share one native fork commit.
+        // This fences a reset the PWA has not replayed, without restricting explicit history forks.
+        const fork = await tx.forkConversation(id, at, { ownership: { kind: "ownerless" } });
+        await configure(tx, fork.id, policy);
+        register(state);
+        const origin = threadInfo(state, thread)?.origin;
+        if (origin?.thread !== from.thread || origin.messageId !== from.messageId) throw new Error("App fork registration is missing provenance");
+        const enrollment = { thread, parentThread: from.thread, at, messageId: from.messageId };
+        if (state.forks === undefined) state.forks = { [`c${fork.id}`]: enrollment };
+        else state.forks[`c${fork.id}`] = enrollment;
+        map.sessions[targetKey] = fork.id;
+        return fork.id;
       }, ctx);
-      if (anchor === undefined) return false;
-      const source = await harness.conversation(anchor.id, ctx);
-      if (source === undefined) return false;
-      const fork = await source.fork(anchor.at, {
-        ownership: { kind: "ownerless" },
-        agent: anchor.policy,
-        async init(tx, child) {
-          const map = await tx.doc(SessionMap, root.id);
-          if (map.sessions[stateKey] !== stateId || map.sessions[sourceKey] !== anchor.id ||
-              Object.hasOwn(map.sessions, targetKey)) throw new Error("App thread mapping changed");
-          if (!await roomLeft(tx)) throw new AppThreadCapacityError();
-          const state = await tx.doc(AppState, stateId);
-          register(state);
-          const origin = threadInfo(state, thread)?.origin;
-          if (origin?.thread !== from.thread || origin.messageId !== from.messageId) throw new Error("App fork registration is missing provenance");
-          const enrollment = { thread, parentThread: from.thread, at: anchor.at, messageId: from.messageId };
-          if (state.forks === undefined) state.forks = { [`c${child}`]: enrollment };
-          else state.forks[`c${child}`] = enrollment;
-          map.sessions[targetKey] = child;
-        },
-      }, ctx);
+      if (child === undefined) return false;
       // Apply ordinary mapped-chat policy; native forks always start with denied tools.
       await options.conversationFor(sessionForThread(thread), ctx);
-      await options.initializeSummaries?.(fork.id, ctx).catch(() => undefined);
+      await options.initializeSummaries?.(child, ctx).catch(() => undefined);
       return true;
     },
     async appThreadBusy(tx, thread) {

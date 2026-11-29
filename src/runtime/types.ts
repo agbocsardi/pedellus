@@ -255,6 +255,8 @@ export interface Gateway {
    * writes, renames or starts a turn itself.
    */
   readonly classifyThreadBadge?: NonNullable<AppGateway["classifyThreadBadge"]>;
+  /** One tool-free off-path completion only when app.voice.summaryPreset is configured. */
+  readonly summarizeVoiceCall?: NonNullable<AppGateway["summarizeVoiceCall"]>;
   /**
    * MCP server connection state; absent when MCP is not configured and enabled. A failed server has
    * no tools; its status carries a fixed failure code, never a transport message or configured value.

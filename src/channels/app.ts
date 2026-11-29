@@ -30,15 +30,16 @@
  * durable `question` event is the channel's delivery path, so the append is a definite delivery.
  */
 import { randomBytes } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { defineDoc, AssistantEntry, InboxDoc, LiveDoc, UserEntry } from "@earendil-works/pi-durable";
 import type { Context, Draft } from "@earendil-works/chord";
 import { copyJson } from "@earendil-works/chord";
 import { withCancel, withoutAbortSignal, withTelemetry } from "@earendil-works/chord/context";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { journalEvent, observeOperation } from "../observability.js";
-import type { Conversation, ConversationId, EntryId, Harness, Submission, Tx } from "@earendil-works/pi-durable";
+import type { Conversation, ConversationId, EntryId, Harness, LiveState, Submission, Tx } from "@earendil-works/pi-durable";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import type { FollowUpMode } from "../config.js";
+import type { AppVoiceConfig, FollowUpMode } from "../config.js";
 import type { CronDeliveryRecord } from "../automation/cron-delivery.js";
 import { renderMcpListing } from "../mcp/admin.js";
 import { looksLikeOAuthCallback } from "../mcp/surface.js";
@@ -135,6 +136,12 @@ import {
 import { createAppPushDispatcher, pushPayload, type AppPushDispatcher, type AppPushOptions } from "./app-push.js";
 import { absorbActivity, activityForWire, emptyActivity, type ActivityTally } from "./app-activity.js";
 import { startAppListener, type AppDeviceSession, type AppSessionHooks } from "./app-listener.js";
+import { createVoiceCalls, voiceInputPrefix, type VoiceCalls, type VoiceHangup, type VoiceSchedule } from "./app-voice.js";
+import {
+  CALL_NOTES_PER_THREAD, CALL_SUMMARY_TIMEOUT_MS,
+  callSummaryContext, callTranscript, type CallSummaryNote,
+} from "./app-call-handback.js";
+import { createCallFeed } from "./app-call-feed.js";
 import type { AppShortcutRecord } from "./app-shortcuts.js";
 import {
   AppFileRejected,
@@ -220,6 +227,8 @@ export type AppChannelState = {
    * thread's next ordinary owner message in the same commit that admits it.
    */
   reactions?: Record<string, AppReactionNote[]>;
+  /** Bounded call summaries, consumed on the destination's next ordinary owner admission. */
+  callSummaries?: Record<string, CallSummaryNote[]>;
   /**
    * The last `question` state published per thread and question id. The durable log is trimmed by
    * retention, so this is what keeps a terminal state from being re-published after its event was
@@ -265,10 +274,10 @@ export interface AppGateway extends Omit<ChannelGateway, "harness"> {
    * Submission lookup for a recovered input and, when present, the read-only snapshot reader
    * `status` uses; a host without `snapshot` gets the read-only watch projection instead.
    */
-  readonly harness?: Pick<Harness, "submission"> & Partial<StatusDocumentReader>;
+  readonly harness?: Pick<Harness, "submission"> & Partial<StatusDocumentReader & Pick<Harness, "observeCommits">>;
   forkAppThread?(
     stateId: ConversationId, thread: string, from: AppThreadOrigin,
-    init: (doc: Draft<AppChannelState>) => void, context: Context,
+    init: (doc: Draft<AppChannelState>) => void, context: Context, requireActiveContext?: true,
   ): Promise<boolean>;
   /** Check native work in the same transaction as idle archive without creating a chat. */
   appThreadBusy?(tx: Tx, thread: string): Promise<boolean>;
@@ -282,6 +291,8 @@ export interface AppGateway extends Omit<ChannelGateway, "harness"> {
    * from its title and, when at hand, its first owner message. Absent leaves badges off.
    */
   classifyThreadBadge?(request: ThreadBadgeRequest, context: Context): Promise<AppThreadBadge | undefined>;
+  /** Off-path voice handback completion; no tools and no submission to either thread. */
+  summarizeVoiceCall?(transcript: string, context: Context): Promise<string | undefined>;
   /** Read-only host preset catalog (no conversation involved); `undefined` without named presets. */
   modelPresets?(): GatewayModelPresets | undefined;
   /** Read-only selected model of a mapped key; `undefined` when unmapped, rejects when unreadable. */
@@ -346,6 +357,14 @@ export type AppOptions = {
   readonly askWaitMs?: number;
   /** Optional host/test hook with the bound port, fired once when the listener is serving. */
   readonly onListening?: (port: number) => void;
+  /** Opt-in voice calls (docs/VOICE.md); absent keeps `/v1/voice` closing 4404. */
+  readonly voice?: AppVoiceConfig;
+  /** Offline checks only: the voice provider origin and the environment its key is read from. */
+  readonly voiceProvider?: {
+    readonly baseUrl: string;
+    readonly env: Readonly<Record<string, string | undefined>>;
+    readonly schedule?: VoiceSchedule;
+  };
 };
 
 type LiveSocket = {
@@ -432,6 +451,17 @@ export async function appForkEntry(
 
 export function requestIdFor(key: string): string {
   return `app:send:${key}`;
+}
+
+/**
+ * The client request id behind an app control key (`c:<id>`, or `c:<thread>:<id>` on a side thread),
+ * when the key parses. `idPattern` ids cannot contain `:`, so the split is unambiguous. The
+ * applied `model` push names it, so a client can confirm its own switch and nothing else.
+ */
+export function controlRequestId(record: { readonly key: string; readonly scope: string }): string | undefined {
+  if (!record.key.startsWith("c:")) return undefined;
+  const body = record.key.slice(2);
+  return body.startsWith(`${record.scope}:`) ? body.slice(record.scope.length + 1) : body;
 }
 
 /** `send` key idempotency window: entries are pruned by age only, so the window is really seven days. */
@@ -648,10 +678,14 @@ function heldAcknowledgement(doc: AppChannelState, thread: string): boolean {
 /** Queue one host notice in the caller's commit; the sequence stamp makes its event id unique. */
 function queueNotice(
   doc: Draft<AppChannelState>, key: string, thread: string, text: string, nowMs: number, hold?: true,
+  callHandback?: AppPendingInput["callHandback"],
 ): void {
   const noticeSeq = doc.nextNoticeSeq;
   doc.nextNoticeSeq = noticeSeq + 1;
-  doc.pending.push({ key, thread, text, admittedAtMs: nowMs, notice: true, noticeSeq, ...(hold ? { hold } : {}) });
+  doc.pending.push({
+    key, thread, text, admittedAtMs: nowMs, notice: true, noticeSeq, ...(hold ? { hold } : {}),
+    ...(callHandback === undefined ? {} : { callHandback }),
+  });
 }
 
 /**
@@ -816,6 +850,8 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
    * path owns the run, exactly as the Telegram adapter decides.
    */
   const admittedWhenBusy = options.followUpMode === "steer" ? "steer" as const : undefined;
+  /** Set just before the listener opens; deliveries during recovery have no call to feed. */
+  let voice: VoiceCalls | undefined;
 
   const sockets = new Map<string, LiveSocket>();
   const delivering = new Set<string>();
@@ -825,6 +861,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
   const order = new SubmissionOrderQueue<string>();
   const earlySubmissions = new Map<string, Submission>();
   const active = new Set<Promise<void>>();
+  const handbacks = new Set<Promise<void>>();
   const activeReplies = new Map<string, number>();
   let activeNotices = 0;
   let fatal: unknown;
@@ -951,13 +988,17 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
    */
   // Pushes run one after another so a slow read can never send an older selection after a newer one.
   let modelPushes: Promise<void> = Promise.resolve();
-  function pushModelEvents(threads: readonly string[], only?: LiveSocket): Promise<void> {
-    const next = modelPushes.then(() => sendModelEvents(threads, only));
+  function pushModelEvents(
+    threads: readonly string[], only?: LiveSocket, preferred?: string, request?: string,
+  ): Promise<void> {
+    const next = modelPushes.then(() => sendModelEvents(threads, only, preferred, request));
     modelPushes = next.catch(() => undefined);
     return next;
   }
 
-  async function sendModelEvents(threads: readonly string[], only?: LiveSocket): Promise<void> {
+  async function sendModelEvents(
+    threads: readonly string[], only?: LiveSocket, preferred?: string, request?: string,
+  ): Promise<void> {
     for (const thread of threads) {
       const host = gateway.modelPresets?.();
       if (host === undefined || gateway.selectedModel === undefined || !openThread(state, thread)) continue;
@@ -971,13 +1012,18 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
         // An unreadable selection is unknown, never reported as the default.
         continue;
       }
-      // A thread without a mapped conversation yet runs the configured default preset.
-      const name = selected === undefined
-        ? host.defaultPreset
-        : matchingPresetName({ models: [], selected, presets: host.presets });
-      const preset = name !== undefined && listed.has(name) ? name : null;
+      // Keep an explicitly requested alias only when it matches the effective native selection.
+      // Otherwise report the first *listed* equivalent, not null for an unlisted alias of it.
+      const visible = host.presets.filter((entry) => listed.has(entry.name));
+      const requested = visible.find((entry) => entry.name === preferred);
+      const preset = selected === undefined
+        ? (listed.has(host.defaultPreset) ? host.defaultPreset : null)
+        : (requested === undefined ? undefined : matchingPresetName({ models: [], selected, presets: [requested] }))
+          ?? matchingPresetName({ models: [], selected, presets: visible }) ?? null;
       if (!openThread(state, thread)) continue;
-      const frame = JSON.stringify({ type: "event", event: "model", thread, preset });
+      // `request` names the applied control that pushed this event; snapshot pushes leave it out,
+      // so a client can confirm its own switch and never a coincidental fresh value.
+      const frame = JSON.stringify({ type: "event", event: "model", thread, preset, ...(request === undefined ? {} : { request }) });
       for (const socket of only === undefined ? sockets.values() : [only]) {
         if (socket.hello && socket.session.isOpen()) socket.session.send(frame);
       }
@@ -1003,6 +1049,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     admitSend: (deviceId, frame) => admitSend(deviceId, frame),
     closeDevice(deviceId) {
       sockets.get(deviceId)?.session.close(APP_CLOSE.unauthorized, "revoked");
+      voice?.closeDevice(deviceId);
     },
   });
   const threads = createAppThreads({
@@ -1190,6 +1237,8 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     sendOk({
       v: APP_PROTOCOL_VERSION, device: socket.session.label, head: headCursor(), agent: agentName, commands: commandInfos,
       presets, uploads: files.available,
+      ...(options.voice === undefined ? {} : { voice: true }),
+      ...(options.voice?.preset === undefined ? {} : { voicePreset: options.voice.preset }),
     });
     // Replay from the acknowledged position (or the retention floor), oldest first, bounded.
     const head = headCursor();
@@ -1454,7 +1503,15 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
    * record and question settlement. `deviceId` is absent only for a shortcut, which can never name
    * an upload (its request has no attachments field).
    */
-  async function admitSend(deviceId: string | undefined, frame: Record<string, unknown>): Promise<SendAdmission> {
+  async function admitSend(
+    deviceId: string | undefined,
+    frame: Record<string, unknown>,
+    /**
+     * A spoken utterance from a voice call: framed for the model and always offered as a steer,
+     * and refused unless `deviceId` is still a live device at the admission commit.
+     */
+    spoken?: { readonly interrupted: boolean },
+  ): Promise<SendAdmission> {
     const thread = parseThreadId(frame.thread === undefined ? APP_MAIN_THREAD : frame.thread);
     if (thread === undefined || !openThread(state, thread)) return { kind: "error", error: "bad_request" };
     if (threads.archiving(thread)) return { kind: "error", error: "not_ready" };
@@ -1506,6 +1563,12 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       await mutateState(async (doc, tx) => {
         if (!openThread(doc, thread)) { blocked = "bad_request"; return; }
         if (threads.archiving(thread)) { blocked = "not_ready"; return; }
+        // Revocation commits on this same line, so a revoked device's call admits nothing more.
+        if (spoken !== undefined &&
+            !doc.devices.some((device) => device.id === deviceId && device.revokedAtMs === undefined)) {
+          blocked = "bad_request";
+          return;
+        }
         if (doc.sendKeys.some((entry) => entry.key === key)) return;
         if (doc.pending.some((entry) => entry.key === key && entry.notice !== true)) return;
         // A key whose echo is still in the log is a duplicate even if its window entry was pruned.
@@ -1544,10 +1607,17 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
           // Written back even when empty: the consumption is the commit's own record of it.
           doc.reactions![thread] = retained;
         }
+        const callNotes = doc.callSummaries?.[thread];
+        const passive = callNotes === undefined ? [] : callSummaryContext(callNotes, atMs);
+        if (callNotes !== undefined) delete doc.callSummaries![thread];
+        if (notes !== undefined) passive.unshift(notes);
+        const modelText = [...passive, text].join("\n");
+        const whenBusy = spoken === undefined ? admittedWhenBusy : "steer";
         doc.pending.push({
-          key, thread, text: notes === undefined ? text : `${notes}\n${text}`, admittedAtMs: atMs,
+          key, thread, admittedAtMs: atMs,
+          text: spoken === undefined ? modelText : `${voiceInputPrefix(spoken.interrupted)}\n${modelText}`,
           ...(claimed === undefined ? {} : { attachments: claimed }),
-          ...(admittedWhenBusy === undefined ? {} : { whenBusy: admittedWhenBusy }),
+          ...(whenBusy === undefined ? {} : { whenBusy }),
         });
         if (thread === APP_MAIN_THREAD) doc.origin = { admittedAtMs: atMs };
         else if (doc.sideOrigins === undefined) doc.sideOrigins = { [thread]: { admittedAtMs: atMs } };
@@ -1721,24 +1791,37 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
   const deliver = async (item: AppPendingInput, slot: SubmissionSlot, trace: TelemetrySpan): Promise<void> => {
     const thread = threadOf(item);
     if (item.notice === true) {
-      // Idempotent by the notice's own admission stamp: a redelivery after a crash appends nothing.
       const id = `notice:${item.key}#${item.noticeSeq ?? item.admittedAtMs}`;
       let appended = false;
+      let closedHandback = false;
       await mutateState((doc) => {
-        if (hasEventId(doc, id)) return;
+        if (!doc.pending.some((entry) => entry.key === item.key)) return;
+        // Publish, retain passive context, and retire in one transaction. No replay can append a
+        // second notice even if its event has aged out of the cursor log since the first commit.
+        retireNotice(doc, item.key);
+        if (hasEventId(doc, id)) return; // Older versions could append before retiring.
+        if (item.callHandback !== undefined && !openThread(doc, thread)) {
+          closedHandback = true;
+          return;
+        }
+        const atMs = now();
         appendMessage(doc, {
-          event: "message",
-          thread,
-          id,
-          role: "notice",
-          text: item.text,
-          at: new Date(now()).toISOString(),
+          event: "message", thread, id, role: "notice", text: item.text, at: new Date(atMs).toISOString(),
         });
+        const summary = item.callHandback?.summary;
+        if (summary !== undefined) {
+          doc.callSummaries ??= {};
+          const notes = doc.callSummaries[thread] ?? [];
+          doc.callSummaries[thread] = [...notes, { title: item.callHandback!.title, summary, atMs }]
+            .slice(-CALL_NOTES_PER_THREAD);
+        }
         appended = true;
       });
+      deliveryFailures.delete(item.key);
+      earlySubmissions.delete(item.key);
+      if (closedHandback) journalEvent("app.voice.handback_skipped", { reason: "source_closed" });
       pushEventsToSockets();
       if (appended) notifyPush(thread);
-      await forget(item.key);
       return;
     }
     await observeOperation("gateway.app.queue", {}, () => slot.prior, trace);
@@ -1994,19 +2077,15 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     console.warn(`App delivery for ${key} is held after ${attempts} failure(s); inspect the app channel state.`);
   }
 
-  const forget = async (key: string): Promise<void> => {
-    deliveryFailures.delete(key);
-    earlySubmissions.delete(key);
-    await mutateState((doc) => {
-      doc.pending = doc.pending.filter((entry) => entry.key !== key);
-      // A delivered terminal report keeps its record (bounded) so a replayed request id is answered
-      // from it and never runs the command again.
-      const entry = doc.controls.find((item) => item.key === key);
-      if (entry !== undefined && (entry.status === "unconfirmed" || entry.status === "refused")) {
-        doc.reportedControls = [...(doc.reportedControls ?? []).filter((item) => item !== key), key];
-      }
-      pruneAppControls(doc);
-    }, cleanupContext);
+  const retireNotice = (doc: Draft<AppChannelState>, key: string): void => {
+    doc.pending = doc.pending.filter((entry) => entry.key !== key);
+    // A delivered terminal report keeps its record (bounded) so a replayed request id is answered
+    // from it and never runs the command again.
+    const entry = doc.controls.find((item) => item.key === key);
+    if (entry !== undefined && (entry.status === "unconfirmed" || entry.status === "refused")) {
+      doc.reportedControls = [...(doc.reportedControls ?? []).filter((item) => item !== key), key];
+    }
+    pruneAppControls(doc);
   };
 
   // ── Controls ──────────────────────────────────────────────────────────────
@@ -2301,7 +2380,9 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
         sessionKey: sessionForThread(record.scope),
         ...(record.option === undefined ? {} : { option: record.option }),
       }, adapterContext, { scope: "thread" });
-      if (outcome.kind === "applied" && record.command === "model") await pushModelEvents([record.scope]);
+      if (outcome.kind === "applied" && record.command === "model") {
+        await pushModelEvents([record.scope], undefined, record.option, controlRequestId(record));
+      }
       return outcome;
     },
     requestRestart: () => restartRequester.request(),
@@ -2521,6 +2602,170 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     core, files, workspace: options.media?.workspace, threadForSession,
   });
 
+  type ObservedCallFeed = ReturnType<typeof createCallFeed> & { detach(): void };
+  const callFeeds = new Map<string, ObservedCallFeed>();
+
+  /** Snapshot an idle call's proven excerpts, without absorbing sends made after hang-up. */
+  const readCallTranscript = async (
+    call: VoiceHangup, source: string, feed: ReturnType<typeof createCallFeed>, ctx: Context,
+  ): Promise<string | undefined> => {
+    const conversation = await gateway.conversationFor(sessionForThread(call.thread), ctx);
+    while (!ctx.abortSignal?.aborted) {
+      const sample = await conversation.commit(async (tx) => {
+        const doc = await tx.doc(AppState, stateConversation.id);
+        if (doc.pending.some((item) => item.notice !== true && threadOf(item) === call.thread) ||
+            (await tx.doc(LiveDoc, conversation.id)).run !== undefined ||
+            (await tx.doc(InboxDoc, conversation.id)).items.length > 0) return { kind: "busy" } as const;
+        const excerpts = feed.transcript();
+        return { kind: "ready", text: !openThread(doc, source) || threads.archiving(source) || excerpts === undefined
+          ? undefined : callTranscript(excerpts) } as const;
+      }, ctx);
+      if (sample.kind === "ready") return sample.text;
+      // A final utterance may not have been submitted yet. An owner question or held send is bounded
+      // by the same deadline as the recap completion.
+      if (feed.transcript() === undefined || !openThread(state, source) || threads.archiving(source)) return undefined;
+      await delay(250, undefined, { signal: ctx.abortSignal, ref: false });
+    }
+    return undefined;
+  };
+
+  const handBackCall = async (call: VoiceHangup, feed: ObservedCallFeed | undefined): Promise<void> => {
+    const info = threadInfo(state, call.thread);
+    const source = info?.origin?.thread;
+    const preset = options.voice?.summaryPreset;
+    let summary: string | undefined;
+    const work = withCancel(adapterContext);
+    const cutoff = aborted(work.context.abortSignal).then(() => undefined);
+    const timer = setTimeout(() => work.cancel(new DOMException("Voice handback timed out", "TimeoutError")), CALL_SUMMARY_TIMEOUT_MS);
+    timer.unref?.();
+    try {
+      if (stopped()) return;
+      const admitted = await Promise.race([call.admitted, cutoff]);
+      if (!(admitted ?? call.alreadyAdmitted) || stopped()) return;
+      if (info === undefined || source === undefined || !openThread(state, source) || threads.archiving(source)) {
+        journalEvent("app.voice.handback_skipped", { reason: source === undefined ? "no_origin" : "source_closed" });
+        return;
+      }
+      const summarize = gateway.summarizeVoiceCall?.bind(gateway);
+      if (preset !== undefined && summarize !== undefined && feed !== undefined && !work.context.abortSignal?.aborted) {
+        try {
+          summary = await Promise.race([
+            (async () => {
+              const transcript = await readCallTranscript(call, source, feed, work.context);
+              feed.detach(); // the scope is frozen; no need to watch while the provider runs
+              if (transcript === undefined || work.context.abortSignal?.aborted) return undefined;
+              return summarize(transcript, work.context);
+            })(),
+            cutoff,
+          ]);
+        } catch {
+          // A provider/read failure only changes the receipt. Never journal the payload or retry.
+        }
+      }
+    } finally {
+      feed?.detach();
+      clearTimeout(timer);
+      work.cancel();
+    }
+    if (stopped()) return;
+    const minutes = Math.floor(call.durationMs / 60_000);
+    const duration = minutes < 1 ? "under 1 min" : `${minutes} min`;
+    const prefix = `📞 Call in “${info.title}” (${duration}): `;
+    const recap = summary?.trim();
+    const bounded = recap ? boundNotice(recap, MAX_NOTICE_CHARS - prefix.length) : undefined;
+    const text = bounded === undefined
+      ? `📞 Call ended in “${info.title}” (${duration}); ${preset === undefined ? "see the call thread" : "summary unavailable"}.`
+      : prefix + bounded;
+    const key = `voice-handback:${call.id}`;
+    let sourceClosed = false;
+    await mutateState((doc) => {
+      if (stopped()) return;
+      if (!openThread(doc, source) || threads.archiving(source)) {
+        sourceClosed = true;
+        return;
+      }
+      if (doc.pending.some((item) => item.key === key) ||
+          doc.events.some((event) => event.event === "message" && event.id.startsWith(`notice:${key}#`))) return;
+      if (doc.pending.length >= APP_LIMITS.maxPending) throw new Error(QUEUE_FULL);
+      queueNotice(doc, key, source, text, now(), undefined, {
+        title: info.title, ...(bounded === undefined ? {} : { summary: bounded }),
+      });
+    });
+    if (sourceClosed) journalEvent("app.voice.handback_skipped", { reason: "source_closed" });
+    else drain();
+  };
+
+  voice = options.voice === undefined ? undefined : createVoiceCalls({
+    config: options.voice,
+    ...(options.voiceProvider === undefined ? {} : {
+      baseUrl: options.voiceProvider.baseUrl,
+      env: options.voiceProvider.env,
+      ...(options.voiceProvider.schedule === undefined ? {} : { schedule: options.voiceProvider.schedule }),
+    }),
+    host: {
+      threadOpen: (thread) => openThread(state, thread) && !threads.archiving(thread),
+      async watermark(thread, id, callSignal) {
+        const harness = gateway.harness;
+        if (harness?.observeCommits === undefined) throw new Error("Voice requires native commit provenance");
+        const conversation = await gateway.conversationFor(sessionForThread(thread), adapterContext);
+        return conversation.commit(async (tx) => {
+          const doc = await tx.doc(AppState, stateConversation.id);
+          const live = copyJson(await tx.doc(LiveDoc, conversation.id)) as LiveState;
+          const watermark = await tx.latestEntryId(conversation.id) ?? -1;
+          const placed = [];
+          if (live.run?.inputs.length) {
+            for (const item of doc.pending) {
+              if (item.notice === true || threadOf(item) !== thread) continue;
+              const record = await tx.submissionByRequest(conversation.id, requestIdFor(item.key));
+              if (record?.type === "input" && record.status === "placed" && live.run.inputs.includes(record.id)) {
+                placed.push(record.id);
+              }
+            }
+          }
+          callSignal.throwIfAborted();
+          const feed = createCallFeed({
+            thread, conversationId: conversation.id, stateId: stateConversation.id, appStateKind: AppState.definition.kind,
+            doc, live, watermark, placed, requestIdFor,
+            recap: options.voice?.summaryPreset !== undefined && threadInfo(doc, thread)?.origin !== undefined,
+            calls: () => callSignal.aborted ? undefined : voice,
+          });
+          // Attach on the Session line, with the same baseline as the watermark and the placed
+          // owner inputs. No cursor log, delivery watch or settlement promise has to keep up.
+          const observation = harness.observeCommits!({ advance: feed.advance, end: feed.invalidate });
+          callFeeds.set(id, { ...feed, detach: () => observation.detach() });
+          return watermark;
+        }, adapterContext);
+      },
+      finished(id) {
+        callFeeds.get(id)?.detach();
+        callFeeds.delete(id);
+      },
+      // Exactly a device `send`: same admission, bounds, echo, idempotency key and question claim.
+      admit: async (utterance) => {
+        const result = await admitSend(utterance.deviceId, {
+          thread: utterance.thread, key: utterance.key, text: utterance.text,
+        }, { interrupted: utterance.interrupted });
+        return result.kind === "admitted" && !result.duplicate;
+      },
+      hangup(call) {
+        const feed = callFeeds.get(call.id);
+        // Keep only bounded recap work past a peer hang-up. All other call ends detach immediately.
+        const retained = options.voice?.summaryPreset !== undefined && handbacks.size < 8 ? feed : undefined;
+        if (retained !== undefined) {
+          retained.seal(call.pendingKeys);
+          callFeeds.delete(call.id);
+        }
+        const job = handBackCall(call, retained).catch((error: unknown) => {
+          if (!stopped()) journalEvent("app.voice.handback_skipped", {
+            reason: error instanceof Error && error.message === QUEUE_FULL ? "queue_full" : "failed",
+          });
+        }).finally(() => { handbacks.delete(job); });
+        handbacks.add(job);
+      },
+    },
+  });
+  const voiceCalls = voice;
+
   // The listener opens only after recovery, so no socket can observe pre-recovery state.
   const listener = await startAppListener({
     port: options.port,
@@ -2530,6 +2775,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       pairRedeem: (code, label) => devices.pairRedeem(code, label),
       authenticate: (token) => devices.authenticate(token),
       onSocket: (session, hooks) => onSocket(session, hooks),
+      ...(voiceCalls === undefined ? {} : { onVoiceSocket: (socket, hooks) => voiceCalls.onSocket(socket, hooks) }),
       upload: (device, request) => files.upload({ deviceId: device.deviceId, ...request }),
       // A shortcut token is its own credential class: only `POST /v1/ask` resolves it.
       ask: (token, request, requestSignal) => devices.ask(token, request, requestSignal),
@@ -2653,9 +2899,10 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     detachAskSurface?.();
     detachMcpSurface?.();
     for (const socket of sockets.values()) socket.session.close(1001, "stopping");
+    voice?.close();
     sockets.clear();
     scope.cancel(new DOMException("App adapter stopped", "AbortError"));
-    await Promise.allSettled([...active, controls.idle(), outboxDrainer.idle()]);
+    await Promise.allSettled([...active, ...handbacks, controls.idle(), outboxDrainer.idle()]);
     await push?.close();
     await listener.close().catch(() => undefined);
   }

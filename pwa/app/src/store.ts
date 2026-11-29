@@ -8,6 +8,7 @@ import {
   type ActivityEvent, type CommandInfo, type DurableEvent, type LoginEvent, type ModelEvent, type PresetInfo,
   type Reaction, type StatusEvent, type ThreadId, type ThreadInfo, type ThreadOrigin,
 } from "./protocol";
+import { withoutSpeechTags } from "./speech-tags";
 
 export type { Outgoing, OutgoingState, PendingFile, PushState, ThreadCreate } from "./db";
 export type ConnState = "offline" | "connecting" | "replaying" | "open";
@@ -79,7 +80,7 @@ export class Store {
   // Status is live; hello resends it rather than replaying it from storage.
   private statuses = new Map<ThreadId, LiveStatus>();
   // Model presets are live too: hello resends each thread's selection.
-  private models = new Map<ThreadId, string | null>();
+  private models = new Map<ThreadId, { readonly preset: string | null; readonly request?: string }>();
   // A running turn's tool steps are live as well: `activity` replaces them per thread and
   // `settled` (or the answer that carries the same list) ends them.
   private activities = new Map<ThreadId, ActivityEvent>();
@@ -154,6 +155,10 @@ export class Store {
   get presets() { return this.identity?.presets; }
   /** `hello.uploads`: whether this gateway accepts files (protocol v2, Files). */
   get uploads() { return this.identity?.uploads === true; }
+  /** `hello.voice`: whether this gateway accepts voice calls (protocol v2, Voice calls). */
+  get voice() { return this.identity?.voice === true; }
+  /** `hello.voicePreset`: the preset a call thread runs on; undefined keeps the thread's model. */
+  get voicePreset() { return this.voice ? this.identity?.voicePreset : undefined; }
 
   /**
    * Open the cache and load it. Safe to call again after `dispose()` (React StrictMode mounts
@@ -456,7 +461,7 @@ export class Store {
       if (previous === undefined || ev.cursor > previous.cursor) seen.set(ev.message, { emoji: ev.emoji, cursor: ev.cursor });
     }
     if (ev.event === "message") {
-      const text = normalize(ev.text);
+      const text = normalize(ev.role === "assistant" ? withoutSpeechTags(ev.text) : ev.text);
       this.searchText.set(ev.cursor, { text, lower: text.toLowerCase() });
       this.searchCache = undefined;
       if (ev.part) this.absorbPart(ev.thread, ev.id, ev.part.n, ev.part.i, ev.text);
@@ -641,6 +646,45 @@ export class Store {
     void this.db?.put("settings", thread, "openThread").catch(console.error);
   }
 
+  /**
+   * Where a call forks `thread` (VOICE.md, The call thread): its newest answer to a send (an
+   * assistant message with a `key`). An answer always has a committed transcript entry and comes
+   * after every input it answered; an agent-sent file or a notice has none, so neither can anchor
+   * a fork. `null` means New context landed and there is no answer in that episode yet;
+   * `undefined` means the loaded thread has neither an answer nor a New context divider.
+   */
+  callForkPoint(thread: ThreadId): ThreadOrigin | null | undefined {
+    const events = this.events.get(thread) ?? [];
+    const divider = events.findLastIndex((event) => event.event === "divider" && event.reason === "new");
+    // An old answer's app delivery may lag behind a native reset. After a known divider,
+    // require the answer's own input echo on this side too; a late reply isn't fresh.
+    const fresh = divider < 0 ? undefined : new Set(events.slice(divider + 1).flatMap((event) =>
+      event.event === "message" && event.role === "user" && event.key !== undefined ? [event.key] : []));
+    for (let i = events.length - 1; i > divider; i--) {
+      const ev = events[i];
+      if (ev.event === "message" && ev.role === "assistant" && ev.key !== undefined &&
+          (fresh === undefined || fresh.has(ev.key))) {
+        return { thread, messageId: ev.id };
+      }
+    }
+    return divider < 0 ? undefined : null;
+  }
+
+  /** Wait for a store change satisfying `ready`, or the caller's shared deadline/cancellation. */
+  until(ready: () => boolean, signal: AbortSignal): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (signal.aborted || ready()) return resolve(!signal.aborted);
+      const stop = (result: boolean) => {
+        signal.removeEventListener("abort", cancel);
+        unsubscribe();
+        resolve(result);
+      };
+      const cancel = () => stop(false);
+      const unsubscribe = this.subscribe(() => { if (ready()) stop(true); });
+      signal.addEventListener("abort", cancel, { once: true });
+    });
+  }
+
   latestViewable(thread: ThreadId): number {
     const events = this.events.get(thread) ?? [];
     for (let i = events.length - 1; i >= 0; i--) {
@@ -678,7 +722,9 @@ export class Store {
   }
 
   /** Confirmed preset: a name, null (custom model), or undefined (not reported yet). */
-  model(thread: ThreadId): string | null | undefined { return this.models.get(thread); }
+  model(thread: ThreadId): string | null | undefined { return this.modelEvent(thread)?.preset; }
+  /** Identity changes on each received model event, even if it names the same preset. */
+  modelEvent(thread: ThreadId) { return this.models.get(thread); }
   pendingModel(thread: ThreadId): string | undefined { return this.pendingModels.get(thread); }
 
   resetModels() {
@@ -733,8 +779,12 @@ export class Store {
     this.changed(ev.thread);
   }
 
-  setModel(ev: Pick<ModelEvent, "thread" | "preset">) {
-    this.models.set(ev.thread, ev.preset);
+  setModel(ev: Pick<ModelEvent, "thread" | "preset" | "request">) {
+    const prev = this.models.get(ev.thread);
+    // A request-less snapshot push of the same preset cannot erase the applied control's request
+    // id: a call waiting on its own switch stays confirmed by the event it is waiting for.
+    const request = ev.request ?? (prev?.preset === ev.preset ? prev?.request : undefined);
+    this.models.set(ev.thread, { preset: ev.preset, ...(request === undefined ? {} : { request }) });
     this.pendingModels.delete(ev.thread);
     this.changed(null);
   }
@@ -792,16 +842,20 @@ export class Store {
   }
 
   setIdentity(device: string | undefined, agent: string | undefined, commands: CommandInfo[] | undefined,
-    presets: PresetInfo[] | undefined, uploads: boolean | undefined) {
+    presets: PresetInfo[] | undefined, uploads: boolean | undefined, voice?: boolean, voicePreset?: string) {
     device ??= this.identity?.device;
     commands ??= this.identity?.commands;
     presets ??= this.identity?.presets;
     uploads ??= this.identity?.uploads;
+    // Reported together with `voice`, so a hello that dropped it clears it too.
+    if (voice === undefined) voicePreset = this.identity?.voicePreset;
+    voice ??= this.identity?.voice;
     if (this.identity?.device === device && this.identity?.agent === agent
       && JSON.stringify(this.identity?.commands) === JSON.stringify(commands)
       && JSON.stringify(this.identity?.presets) === JSON.stringify(presets)
-      && this.identity?.uploads === uploads) return;
-    this.identity = { device, agent, commands, presets, uploads };
+      && this.identity?.uploads === uploads && this.identity?.voice === voice
+      && this.identity?.voicePreset === voicePreset) return;
+    this.identity = { device, agent, commands, presets, uploads, voice, voicePreset };
     this.searchCache = undefined;
     this.changed();
     void this.db?.put("settings", this.identity, "identity").catch(console.error);

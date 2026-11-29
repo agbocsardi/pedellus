@@ -687,6 +687,7 @@ async function runGateway(config: LoadedConfig): Promise<void> {
         agentName: config.app.agentName ?? "Pedellus",
         ...(config.app.avatarDir === undefined ? {} : { avatarDir: config.app.avatarDir }),
         ...(push === undefined ? {} : { push }),
+        ...(config.app.voice === undefined ? {} : { voice: config.app.voice }),
         followUpMode: config.followUpMode ?? "followUp",
         ...(config.media === undefined
           ? {}

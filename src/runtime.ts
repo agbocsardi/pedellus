@@ -43,6 +43,7 @@ import { TELEGRAM_TOOL_NAME, createTelegramActionRegistry, createTelegramTool } 
 import { DISCORD_HISTORY_TOOL_NAME, createDiscordHistoryRegistry, createDiscordHistoryTool } from "./channels/discord-history.js";
 import { APP_TOOL_NAME, createAppActionRegistry, createAppTool } from "./channels/app-tool.js";
 import { classifyThreadBadge, type ThreadBadgeRequest } from "./channels/app-badge.js";
+import { summarizeVoiceCall } from "./channels/app-call-handback.js";
 import { APP_CHAT_SESSION_KEY } from "./channels/app.js";
 import {
   AppThreadCapacityError,
@@ -871,10 +872,10 @@ export async function openGateway(config: PortConfig, context: Context, options:
       if (!service) throw new Error("Memory recall is unavailable");
       return service;
     };
+    const voiceSummaryPreset = config.app?.voice?.summaryPreset;
     const gateway: Gateway = {
       harness: openedHarness,
       ...(config.app === undefined ? {} : createAppThreadRuntime({
-        harness: openedHarness,
         root,
         snapshots: contextHost.enabled,
         chatScopeForSession: sessions.chatScopeForSession,
@@ -903,6 +904,15 @@ export async function openGateway(config: PortConfig, context: Context, options:
         classifyThreadBadge: (request: ThreadBadgeRequest, ctx: Context) =>
           classifyThreadBadge({ models: () => modelHost.state().models, classifier: classifierGrant }, request, ctx),
       } : {}),
+      ...(voiceSummaryPreset === undefined ? {} : {
+        summarizeVoiceCall: async (transcript, ctx) => {
+          const { models, resolved } = modelHost.state();
+          const preset = resolved.presetCatalog.get(voiceSummaryPreset);
+          if (preset === undefined) return undefined;
+          const { provider, modelId } = preset.choice.native;
+          return summarizeVoiceCall(models, provider, modelId, preset.thinkingLevel, transcript, ctx);
+        },
+      }),
       // The rollover starts after resume; until then (and without config) there is nothing to decide.
       beforeOwnerInput: async (sessionKey, conversationId, content, ctx) =>
         idleRollover?.beforeOwnerInput(sessionKey, conversationId, content, ctx),

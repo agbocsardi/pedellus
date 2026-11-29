@@ -191,6 +191,8 @@ export type AppPendingInput = {
   readonly notice?: boolean;
   /** Durable sequence stamp making each notice admission's event id unique. */
   readonly noticeSeq?: number;
+  /** Handback notices require an open destination; retain their summary when published. */
+  readonly callHandback?: { readonly title: string; readonly summary?: string };
   /** The notice is withheld until the command's native call returns (or reports still-pending). */
   readonly hold?: boolean;
   /** The busy-mode this input was admitted under; absent keeps follow-up queueing. */

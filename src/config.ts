@@ -6,7 +6,7 @@ import {
   MemoryContextInputError,
   validateMemoryLoadedFiles,
 } from "./context/memory.js";
-import { validAppAgentName, validVapidPublicKey, validVapidSubject } from "./channels/app-protocol.js";
+import { appPresetInfos, validAppAgentName, validVapidPublicKey, validVapidSubject } from "./channels/app-protocol.js";
 import {
   WorkspaceContextInputError,
   validateWorkspaceMemoryFiles,
@@ -467,6 +467,11 @@ export interface PortConfig {
       readonly publicKey: string;
       readonly privateKeyEnv: string;
     };
+    /**
+     * Opt-in voice calls (docs/VOICE.md): Mistral realtime STT and TTS relayed by the gateway.
+     * Absent keeps `/v1/voice` refusing. The API key is named here and read at call start.
+     */
+    readonly voice?: AppVoiceConfig;
   };
 }
 
@@ -1271,6 +1276,18 @@ export function parseConfig(value: unknown, baseDir = process.cwd()): PortConfig
     if (config.app.threadBadges === true && classifierModel === undefined) {
       throw new Error("app.threadBadges requires classifierModel");
     }
+    for (const field of ["preset", "summaryPreset"] as const) {
+      const preset = config.app.voice?.[field];
+      if (preset === undefined) continue;
+      if (modelPresets === undefined) throw new Error(`app.voice.${field} requires named modelPresets`);
+      if (!Object.hasOwn(modelPresets, preset)) {
+        throw new Error(`app.voice.${field} must name an entry in modelPresets`);
+      }
+      if (field === "preset" && !appPresetInfos(Object.entries(modelPresets).map(([name, entry]) => ({ name, ...entry })))
+        .some((entry) => entry.name === preset)) {
+        throw new Error("app.voice.preset must be listable in app hello.presets");
+      }
+    }
   }
   if (raw.web !== undefined) {
     config.web = parseWebConfig(raw.web);
@@ -1427,7 +1444,59 @@ function discordConfig(value: unknown): NonNullable<PortConfig["discord"]> {
 }
 
 /** Exactly the accepted `app` keys; an unknown key is a typo that must not silently widen access. */
-const APP_KEYS = ["port", "staticRoot", "autoArchiveDays", "agentName", "avatarDir", "threadBadges", "push"] as const;
+const APP_KEYS = ["port", "staticRoot", "autoArchiveDays", "agentName", "avatarDir", "threadBadges", "push", "voice"] as const;
+const APP_VOICE_KEYS = [
+  "apiKeyEnv", "sttModel", "ttsModel", "voice", "streamingDelayMs", "maxCallMinutes", "preset", "summaryPreset",
+] as const;
+
+/** `app.voice`: every field but the key variable has a documented default. */
+export interface AppVoiceConfig {
+  readonly apiKeyEnv: string;
+  readonly sttModel: string;
+  readonly ttsModel: string;
+  readonly voice: string;
+  readonly streamingDelayMs: number;
+  readonly maxCallMinutes: number;
+  /** Named `modelPresets` entry the app selects on a call's own thread; absent keeps its model. */
+  readonly preset?: string;
+  /** Named `modelPresets` entry for one optional, tool-free summary on hang-up. */
+  readonly summaryPreset?: string;
+}
+
+const VOICE_ID_PATTERN = /^[A-Za-z0-9._-]{1,80}$/u;
+
+function appVoiceConfig(value: unknown): AppVoiceConfig {
+  const v = object(value, "app.voice");
+  rejectUnknownKeys(v, APP_VOICE_KEYS, "app.voice");
+  const id = (field: "sttModel" | "ttsModel" | "voice", fallback: string): string => {
+    const raw = v[field] === undefined ? fallback : v[field];
+    if (typeof raw !== "string" || !VOICE_ID_PATTERN.test(raw)) {
+      throw new Error(`app.voice.${field} must be 1 to 80 characters of letters, digits, '.', '_' or '-'`);
+    }
+    return raw;
+  };
+  const delay = v.streamingDelayMs === undefined ? 480 : v.streamingDelayMs;
+  if (typeof delay !== "number" || !Number.isSafeInteger(delay) ||
+      !(delay === 2400 || (delay >= 80 && delay <= 1200 && delay % 80 === 0))) {
+    throw new Error("app.voice.streamingDelayMs must be a multiple of 80 from 80 to 1200, or 2400");
+  }
+  const minutes = v.maxCallMinutes === undefined ? 60 : v.maxCallMinutes;
+  if (typeof minutes !== "number" || !Number.isSafeInteger(minutes) || minutes < 1 || minutes > 240) {
+    throw new Error("app.voice.maxCallMinutes must be an integer from 1 to 240");
+  }
+  return Object.freeze({
+    apiKeyEnv: envName(v.apiKeyEnv, "app.voice.apiKeyEnv"),
+    sttModel: id("sttModel", "voxtral-mini-transcribe-realtime-3-0"),
+    ttsModel: id("ttsModel", "voxtral-mini-tts-3-0"),
+    voice: id("voice", "voice_447"),
+    streamingDelayMs: delay,
+    maxCallMinutes: minutes,
+    ...(v.preset === undefined ? {} : { preset: modelPresetName(v.preset, "app.voice.preset") }),
+    ...(v.summaryPreset === undefined ? {} : {
+      summaryPreset: modelPresetName(v.summaryPreset, "app.voice.summaryPreset"),
+    }),
+  });
+}
 /** Exactly the accepted `app.push` keys; the private key is an environment variable name. */
 const APP_PUSH_KEYS = ["subject", "publicKey", "privateKeyEnv"] as const;
 
@@ -1474,6 +1543,7 @@ function appConfig(value: unknown): NonNullable<PortConfig["app"]> {
     avatarDir = resolve(a.avatarDir);
   }
   const push = a.push === undefined ? undefined : appPushConfig(a.push);
+  const voice = a.voice === undefined ? undefined : appVoiceConfig(a.voice);
   const threadBadges = a.threadBadges === undefined ? false : a.threadBadges;
   if (typeof threadBadges !== "boolean") {
     throw new Error("app.threadBadges must be true or false");
@@ -1486,6 +1556,7 @@ function appConfig(value: unknown): NonNullable<PortConfig["app"]> {
     ...(avatarDir === undefined ? {} : { avatarDir }),
     ...(threadBadges ? { threadBadges: true } : {}),
     ...(push === undefined ? {} : { push }),
+    ...(voice === undefined ? {} : { voice }),
   });
 }
 

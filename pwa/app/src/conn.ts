@@ -8,6 +8,7 @@ import {
   parsePresets,
   parseThreadInfo,
   validAgentName,
+  validPresetToken,
   type CommandInfo,
   type ControlCommand,
   type Event as ServerEvent,
@@ -18,6 +19,7 @@ import {
   type ResponseMap,
   type ThreadId,
   type ThreadInfo,
+  type ThreadOrigin,
 } from "./protocol";
 import type { Outgoing, Store, ThreadCreate } from "./store";
 import { releaseUpload, uploadLocal } from "./uploads";
@@ -34,6 +36,8 @@ export type ConnectionEvents = {
   onThreadCreated?: (thread: ThreadId, from: ThreadId) => void;
 };
 
+/** How long each call-thread step may take, from sending the request through confirmation. */
+const CALL_SETUP_MS = 10_000;
 const BASE_DELAY_MS = 1_000;
 const MAX_DELAY_MS = 30_000;
 /**
@@ -162,6 +166,62 @@ export class Connection {
     })) this.store.setPendingModel(thread, preset);
   }
 
+  /**
+   * A call's own side thread (VOICE.md, The call thread), through the ordinary `thread.create`
+   * (forked at `from` when given) and, with `preset`, the ordinary `model` control. Resolves the
+   * new thread once this device can write to it and it is confirmed on `preset`; `undefined` on a
+   * refusal, a lost reply or no confirmation within `CALL_SETUP_MS`. Nothing is retried: a thread
+   * created before a later step failed stays an ordinary, empty side thread.
+   */
+  async openCallThread(title: string, from: ThreadOrigin | undefined, preset: string | undefined, signal: AbortSignal) {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return undefined;
+    const thread = await this.callSetupStep(ws, signal, async (step) => {
+      const created = await this.mutate({
+        type: "req", id: this.id(), op: "thread.create", key: crypto.randomUUID().replaceAll("-", ""), title,
+        ...(from ? { from, requireActiveContext: true } : {}),
+      }, step);
+      if (!created?.ok || typeof created.thread !== "string") return undefined;
+      return await this.store.until(() => this.store.canWrite(created.thread), step) ? created.thread : undefined;
+    });
+    if (thread === undefined || preset === undefined) return thread;
+    return this.callSetupStep(ws, signal, async (step) => {
+      // A random id, not the per-connection counter: another device's controls repeat those ids,
+      // and the applied push carries this one back, so a name no other client will coin is what
+      // makes the confirmation below ours alone.
+      const id = `v${crypto.randomUUID().replaceAll("-", "")}`;
+      const before = this.store.modelEvent(thread);
+      const switched = await this.mutate({ type: "req", id, op: "control", thread, command: "model", args: preset }, step);
+      if (!switched?.ok) return undefined;
+      // An accepted command is not an applied effect. Only this control's own confirmation counts:
+      // its push carries our random request id, so a snapshot or another device's `model` event —
+      // even one naming the same preset — can never confirm this call.
+      return await this.store.until(() => {
+        const current = this.store.modelEvent(thread);
+        return current !== before && current?.preset === preset && current?.request === id;
+      }, step) ? thread : undefined;
+    });
+  }
+
+  private async callSetupStep<T>(ws: WebSocket, signal: AbortSignal, run: (step: AbortSignal) => Promise<T>): Promise<T | undefined> {
+    if (signal.aborted || this.disposed || this.ws !== ws || ws.readyState !== WebSocket.OPEN) return undefined;
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    const timer = setTimeout(cancel, CALL_SETUP_MS);
+    signal.addEventListener("abort", cancel, { once: true });
+    ws.addEventListener("close", cancel, { once: true });
+    try {
+      const result = await run(controller.signal);
+      return controller.signal.aborted || this.disposed || this.ws !== ws ? undefined : result;
+    } catch {
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", cancel);
+      ws.removeEventListener("close", cancel);
+    }
+  }
+
   rename(thread: ThreadId, title: string) {
     return this.mutate({ type: "req", id: this.id(), op: "thread.rename", thread, title });
   }
@@ -220,9 +280,23 @@ export class Connection {
     });
   }
 
-  private mutate<O extends Op>(frame: RequestOf<O>): Promise<ResponseMap[O] | undefined> {
+  private mutate<O extends Op>(frame: RequestOf<O>, signal?: AbortSignal): Promise<ResponseMap[O] | undefined> {
     return new Promise((resolve) => {
-      if (this.store.connState !== "open" || !this.request(frame, resolve)) resolve(undefined);
+      if (signal?.aborted || this.store.connState !== "open") return resolve(undefined);
+      const finish = (res?: ResponseMap[O]) => {
+        signal?.removeEventListener("abort", cancel);
+        resolve(res);
+      };
+      const cancel = () => {
+        this.pending.delete(frame.id);
+        finish();
+      };
+      try {
+        if (!this.request(frame, finish)) return finish();
+      } catch {
+        return finish();
+      }
+      signal?.addEventListener("abort", cancel, { once: true });
     });
   }
 
@@ -634,7 +708,9 @@ export class Connection {
       const device = typeof res.device === "string" ? res.device : undefined;
       const name = typeof res.agent === "string" ? res.agent.trim() : "";
       this.store.setIdentity(device, validAgentName(name) ? name : undefined, commandList(res.commands),
-        parsePresets(res.presets), typeof res.uploads === "boolean" ? res.uploads : false);
+        parsePresets(res.presets), typeof res.uploads === "boolean" ? res.uploads : false,
+        res.voice === true,
+        res.voice === true && validPresetToken(res.voicePreset, LIMITS.presetNameChars) ? res.voicePreset : undefined);
       this.store.setMode("chat");
     });
   }

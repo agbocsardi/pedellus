@@ -136,6 +136,10 @@ export function createAppThreads(options: {
       }
       from = { thread: source, messageId };
     }
+    const requireActiveContext = frame.requireActiveContext;
+    if (requireActiveContext !== undefined && (requireActiveContext !== true || from === undefined)) {
+      return sendError("bad_request");
+    }
     const state = core.state();
     const prior = state.createKeys?.find((entry) => entry.key === key);
     if (prior !== undefined) return sendOk({ thread: prior.thread, duplicate: true });
@@ -162,7 +166,7 @@ export function createAppThreads(options: {
           await gateway.createAppThread(core.stateConversation.id, thread, register, core.context);
           await core.mutateState(() => undefined);
         }
-      } else if (!await gateway.forkAppThread?.(core.stateConversation.id, thread, from, register, core.context)) {
+      } else if (!await gateway.forkAppThread?.(core.stateConversation.id, thread, from, register, core.context, requireActiveContext)) {
         return sendError("bad_request");
       } else {
         await core.mutateState(() => undefined);

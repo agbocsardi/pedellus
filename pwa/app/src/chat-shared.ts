@@ -11,6 +11,7 @@ export function isRunning(state: AgentStatus["state"]): boolean {
   return state === "queued" || state === "thinking" || state === "tool";
 }
 
+
 /** One place maps connection + agent status to the header line and avatar. */
 export function presence(store: Store, thread: ThreadId): { text: string; tone: Tone; avatar: AvatarState } {
   switch (store.connState) {
