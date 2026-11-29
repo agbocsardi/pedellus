@@ -112,6 +112,10 @@ test('speech shaping speaks whole sentences without markdown, code or URLs', () 
   const spaced = new SpeechSegmenter();
   assert.deepEqual(spaced.update('Run it:\n\n- ```sh\nrm -rf secret\n```\nDone.', true),
     ['Run it:', "I've put the code in the chat.", 'Done.']);
+  // A configured pace starts every generation until the reply sets its own.
+  const paced = new SpeechSegmenter('fast');
+  assert.deepEqual(paced.update('Hi there. [pace=slow] Now slow. And still.', true),
+    ['[pace=fast] Hi there.', '[pace=slow] Now slow.', '[pace=slow] And still.']);
 });
 
 test('voice tags stay whole, carry through a generation and unknown ones are dropped', () => {
