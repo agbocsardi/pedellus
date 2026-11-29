@@ -20,7 +20,7 @@ import {
   MistralTts,
   type MistralConnection,
 } from "./voice-mistral.js";
-import { SpeechSegmenter } from "./voice-speech.js";
+import { SPEECH_EMOTIONS, SPEECH_PACES, SPEECH_SOUNDS, SpeechSegmenter } from "./voice-speech.js";
 
 /** Extra wait after `turn.end` beyond the streaming delay, for the turn's last text deltas. */
 const TURN_TEXT_GRACE_MS = 200;
@@ -78,12 +78,20 @@ export interface VoiceCalls {
   close(): void;
 }
 
+/** Mistral's inline speech tags, taught in every spoken utterance's prefix. */
+const SPEECH_TAGS_GUIDE = " Sparingly, where the words alone do not carry the feeling, you may add inline voice " +
+  "tags (hidden in the chat): [emotion=X] and/or [pace=Y] before the words they apply to, lasting until " +
+  "changed (e.g. [emotion=calm][pace=slow]), and one-off sounds like [laugh] where they happen. " +
+  `Emotions: ${[...SPEECH_EMOTIONS].join(", ")}. Paces: ${[...SPEECH_PACES].join(", ")}. ` +
+  `Sounds: ${[...SPEECH_SOUNDS].join(", ")}.`;
+
 /** The model-facing prefix of every spoken utterance; the durable echo keeps the owner's words. */
 export function voiceInputPrefix(interrupted: boolean): string {
   return "[Voice call: the owner said this aloud; it was transcribed automatically and may contain " +
     "recognition errors. Your reply is read aloud by text-to-speech: answer in brief, natural spoken " +
     "sentences with no markdown, lists, tables, code or URLs (the written chat keeps anything they " +
     "need to read). Before slow tool work, first say one short sentence about what you are doing." +
+    SPEECH_TAGS_GUIDE +
     (interrupted ? " The owner interrupted your previous spoken reply, so they did not hear all of it." : "") +
     "]";
 }

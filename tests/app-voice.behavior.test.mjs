@@ -82,6 +82,25 @@ test('speech shaping speaks whole sentences without markdown, code or URLs', () 
     ["I've put the code in the chat.", 'Done.']);
 });
 
+test('voice tags stay whole, carry through a generation and unknown ones are dropped', () => {
+  const segmenter = new SpeechSegmenter();
+  assert.deepEqual(segmenter.update('[emotion=sad][pace=slow] Sorry. It broke. [emotion=hopeful] But [mood=x]it'),
+    ['[emotion=sad][pace=slow] Sorry.', '[emotion=sad][pace=slow] It broke.']);
+  // A tag-only line is not a sentence: its sound joins the next one; a trailing sound stays put.
+  assert.deepEqual(segmenter.update('[emotion=sad][pace=slow] Sorry. It broke. [emotion=hopeful] But [mood=x]it works. Ha. [laugh] [emotion=ecstatic] [Note]\n[sigh]\nFine.', true),
+    ['[pace=slow][emotion=hopeful] But it works.', '[emotion=hopeful][pace=slow] Ha. [laugh]',
+      '[emotion=hopeful][pace=slow] [Note]', '[emotion=hopeful][pace=slow][sigh] Fine.']);
+  assert.equal(speakable('[laugh]'), '', 'a sound alone has nothing to say');
+  assert.equal(speakable('So [Emotion=Happy] *glad* [pace=warp]!'), 'So [emotion=happy] glad !');
+  // A run-on chunk is never cut inside a tag, even one with a space in it.
+  const long = new SpeechSegmenter();
+  const words = `${'word '.repeat(53)}x [throat clearing] more`;
+  const first = long.update(words);
+  assert.equal(first.length, 1);
+  assert.ok(first[0].endsWith(' x'), first[0]);
+  assert.deepEqual(long.update(words, true), ['[throat clearing] more']);
+});
+
 test('a WAV stream is read across chunk boundaries, one header per generation', () => {
   const wav = new WavStream();
   const pcm = Buffer.from([1, 0, 2, 0, 3, 0]);
@@ -158,6 +177,7 @@ test('a call admits spoken turns as owner sends and speaks the answer, and a bar
       assert.match(firstInput, /^\[Voice call: the owner said this aloud/u);
       assert.match(firstInput, /What is the weather\?$/u);
       assert.doesNotMatch(firstInput, /interrupted/u);
+      assert.match(firstInput, /\[emotion=X\] and\/or \[pace=Y\].*Emotions: amused,.*Sounds: um,/u);
 
       // Speaking again before the app reported its playback drained is a barge-in.
       store.setAnswer('Okay.');
@@ -428,6 +448,14 @@ test('a queued run never overtakes the end of the answer before it', { timeout: 
     calls.final('main', 9, 5, 'First one. Second one.');
     await until(() => fake.spoken.length >= 3, 'all sentences');
     assert.deepEqual(fake.spoken, ['First one.', 'Second one.', 'Next answer.']);
+
+    // The speech socket gets the tags; each sentence restates the generation's emotion and pace,
+    // and a new generation starts plain.
+    calls.final('main', 12, 9, 'Next answer. [emotion=sad][pace=slow] Sorry. Truly.');
+    calls.live('main', 12, 'Fresh start. ');
+    await until(() => fake.spoken.length >= 6, 'tagged sentences');
+    assert.deepEqual(fake.spoken.slice(3),
+      ['[emotion=sad][pace=slow] Sorry.', '[emotion=sad][pace=slow] Truly.', 'Fresh start.']);
   } finally {
     calls.close();
     await fake.close();

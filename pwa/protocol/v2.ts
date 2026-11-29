@@ -92,6 +92,24 @@ export const VOICE = {
   notConfigured: 4404,
 } as const;
 /**
+ * Inline speech tags (Mistral `voxtral-mini-tts-3-0`) that assistant `message`/`preview` text may
+ * carry: `[emotion=<emotion>]`, `[pace=<pace>]` and sounds such as `[laugh]`. The gateway speaks
+ * them; clients hide exactly these forms (outside code) when rendering.
+ */
+export const SPEECH_TAGS = {
+  emotions: [
+    "amused", "angry", "anxious", "apologetic", "appreciative", "assertive", "bored", "calm", "confident",
+    "confused", "critical", "curious", "determined", "disappointed", "disgusted", "excited", "frustrated",
+    "grateful", "happy", "hopeful", "playful", "proud", "reflective", "resigned", "sad", "sarcastic",
+    "skeptical", "somber", "surprised", "tense", "tired", "urgent", "warm", "wistful",
+  ],
+  paces: ["very-slow", "slow", "moderate", "fast", "very-fast"],
+  sounds: [
+    "um", "uh", "laugh", "breath", "sigh", "gasp", "sniff", "cough", "throat clearing", "yawn", "chuckle",
+    "laugh hard", "gasping",
+  ],
+} as const;
+/**
  * `idle.frames`: how many binary audio frames the app had received on this socket when its
  * playback queue drained. An idle that predates audio the gateway sent later is ignored.
  */
