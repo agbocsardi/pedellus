@@ -47,7 +47,8 @@ gateway voice session (src/channels/app-voice.ts)
   speech-to-speech brain, and no audio reaches Durable.
 - **Input framing.** The pending (model-facing) text gets a fixed prefix saying the input was
   spoken, transcribed automatically (may be misheard) and that the reply will be read aloud, so it
-  should be brief spoken prose without markdown, code or URLs, and that before any tool call it
+  should be brief spoken prose without markdown, code, URLs, emoji or kaomoji (even where the
+  usual style uses them), and that before any tool call it
   should first write one short spoken line about what it is about to do (optionally starting with
   a sound tag such as `[um]` or `[breath]`). It also lists Mistral's inline speech tags (below) and asks for them sparingly, only
   where the words alone do not carry the feeling. After a barge-in the prefix also says the previous spoken reply was cut off. The
@@ -86,10 +87,13 @@ gateway voice session (src/channels/app-voice.ts)
   `idle` for every audio frame sent), or within one `streamingDelayMs` echo tail after the app's
   last `idle` — the room's echo of what just played. An overlapped utterance never barges in on
   its first words, is never captioned live, and is never a filler's concern: it neither cancels
-  nor holds back an acknowledgement or a progress line. When it ends:
-  - said nothing but "stop" (any case, repeated, punctuation and spaces ignored: "Stop.",
-    "stop stop!") → the barge-in below if the agent is still audible, nothing at all otherwise;
-  - anything else → dropped whole: no echo, no model input, no caption, and one
+  nor holds back an acknowledgement or a progress line.
+  - As soon as its partial transcript is nothing but "stop" (any case, repeated, punctuation and
+    spaces ignored: "Stop.", "stop stop!") → the barge-in below if the agent is still audible,
+    nothing otherwise. It acts on the streaming text, without waiting for the end of the turn, so
+    an echo that merely starts with "stop" ("Stop signs are…") cuts the agent off too. The
+    utterance itself is still never admitted.
+  - Otherwise, when it ends, it is dropped whole: no echo, no model input, no caption, and one
     `app.voice.utterance_dropped` with reason `during_playback` (`too_long` if it outgrew the
     send bound, which is checked first).
 

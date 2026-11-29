@@ -154,7 +154,7 @@ export function voiceInputPrefix(interrupted: boolean): string {
   return "[Voice call: the owner said this aloud; it was transcribed automatically and may contain " +
     "recognition errors. Your reply is read aloud by text-to-speech: answer in brief, natural spoken " +
     "sentences with no markdown, lists, tables, code or URLs (the written chat keeps anything they " +
-    "need to read). Before any tool call, first write one short spoken line saying what you are about " +
+    "need to read), and no emoji or kaomoji, even where your usual style uses them. Before any tool call, first write one short spoken line saying what you are about " +
     "to do (it may start with a sound like [um] or [breath]), so the owner is not left in silence." +
     SPEECH_TAGS_GUIDE +
     (interrupted ? " The owner interrupted your previous spoken reply, so they did not hear all of it." : "") +
@@ -199,9 +199,12 @@ interface Call {
   heard: string;
   /**
    * Its first words arrived over agent audio or the playback echo tail: it never barges in on them
-   * and is never captioned; at its end it is dropped, unless it said nothing but "stop".
+   * and is never captioned; it barges in as soon as it says nothing but "stop", and at its end it
+   * is dropped.
    */
   overlapped: boolean;
+  /** This overlapped utterance already took its "stop": the barge-in is not repeated at its end. */
+  stopTaken: boolean;
   /** Index of the utterance being heard; bumped when one is finalized. */
   utterance: number;
   /** The utterance whose caption the app shows; an older one's final caption is not sent over it. */
@@ -537,10 +540,12 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
     const text = call.heard.trim();
     const overflowed = call.heardOverflow;
     const overlapped = call.overlapped;
+    const stopTaken = call.stopTaken;
     const utterance = call.utterance++;
     call.heard = "";
     call.heardOverflow = false;
     call.overlapped = false;
+    call.stopTaken = false;
     syncProgress(call);
     if (call.ended || !call.ready || call.thread === undefined) return;
     // Cutting an utterance could change what it is (a long URL cut short), so it is dropped whole.
@@ -552,6 +557,7 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
     // Heard over the agent's own audio: the one spoken barge-in is "stop", and nothing else is a
     // turn. Either way it is never admitted, captioned or sent to the model.
     if (overlapped) {
+      if (stopTaken) return;
       if (saysStop(text)) {
         if (bargeIn(call)) journalEvent("app.voice.interrupted", { reason: "keyword" });
       } else journalEvent("app.voice.utterance_dropped", { reason: "during_playback" });
@@ -626,7 +632,15 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
         }
         // An overlapped utterance is never captioned live, and never cancels a filler: it is echo
         // or a misrecognition, not the owner taking a turn.
-        if (call.overlapped) return;
+        if (call.overlapped) {
+          // "stop" acts on the partial transcript, not after the turn ends: waiting for the
+          // recognizer's end of turn made the spoken barge-in feel seconds slow.
+          if (!call.stopTaken && saysStop(call.heard)) {
+            call.stopTaken = true;
+            if (bargeIn(call)) journalEvent("app.voice.interrupted", { reason: "keyword" });
+          }
+          return;
+        }
         if (fresh) {
           // The owner is talking again: no filler for the previous utterance talks over them.
           call.cancelAck?.();
@@ -760,7 +774,7 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
       const call: Call = {
         socket, id: randomBytes(9).toString("base64url"), abort: new AbortController(), ready: false, ended: false,
         speech: Promise.resolve(), epoch: 0, heard: "", heardOverflow: false, turns: 0, audible: false,
-        echoTail: false, overlapped: false,
+        echoTail: false, overlapped: false, stopTaken: false,
         utterance: 0, captioned: -1, sentFrames: 0, interruptedNext: false, watermark: -1, finishedThrough: -1,
         readyAt: 0, admitted: false, admissions: new Map(),
         queued: 0, inFlight: 0, answerSentences: 0,

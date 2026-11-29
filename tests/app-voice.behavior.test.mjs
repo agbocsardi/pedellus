@@ -181,7 +181,7 @@ test('/v1/voice refuses without a cookie and closes 4404 when voice is not confi
 });
 
 test('a call admits spoken turns as owner sends and speaks the answer, and a barge-in stops it', { timeout: 30_000 }, async (t) => {
-  const fake = await fakeMistral({ utterances: [['What is ', 'the weather?'], ['Actually, ', 'never mind.'], ['Stop.'], ['Thanks.']] });
+  const fake = await fakeMistral({ utterances: [['What is ', 'the weather?'], ['Actually, ', 'never mind.'], ['Stop', ' the music.'], ['Thanks.']] });
   const journal = collectJournal(t);
   try {
     await withVoiceChannel('voice-call', { configured: true, baseUrl: fake.url }, async ({ store, base, cookie, timers }) => {
@@ -210,6 +210,7 @@ test('a call admits spoken turns as owner sends and speaks the answer, and a bar
       assert.match(firstInput, /^\[Voice call: the owner said this aloud/u);
       assert.match(firstInput, /What is the weather\?$/u);
       assert.doesNotMatch(firstInput, /interrupted/u);
+      assert.match(firstInput, /no emoji or kaomoji/u);
       assert.match(firstInput, /\[emotion=X\] and\/or \[pace=Y\].*Emotions: amused,.*Sounds: um,/u);
 
       // Speaking over the agent's audio no longer cuts it off: the fragment is dropped whole.
@@ -240,6 +241,10 @@ test('a call admits spoken turns as owner sends and speaks the answer, and a bar
       await call.waitFor((frame) => frame.type === 'heard' && frame.final && frame.text === 'Thanks.',
         'quiet utterance admitted');
       await until(() => userTexts(store.captured).length >= 2, 'second model input');
+      // "stop" acted on the partial "Stop", before its turn ended: the words after it were not
+      // dropped as a second overlap (the barge-in was already taken), nor admitted.
+      assert.equal(journal.of('app.voice.utterance_dropped').length, 1);
+      assert.equal(JSON.stringify(call.frames).includes('the music'), false);
       assert.match(userTexts(store.captured).at(-1), /interrupted your previous spoken reply/u);
       await until(() => fake.spoken.includes('Okay.'), 'the next answer is spoken on the fresh session');
       assert.equal(journal.of('app.voice.utterance_dropped').length, 1, 'a quiet utterance is not dropped');
