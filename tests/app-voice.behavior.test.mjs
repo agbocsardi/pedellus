@@ -83,6 +83,10 @@ test('speech shaping speaks whole sentences without markdown, code or URLs', () 
   const listed = new SpeechSegmenter();
   assert.deepEqual(listed.update('1. ```sh\n   rm -rf secret\n   ```\n- > ~~~\n  > hidden()\n  > ~~~\n- Done.', true),
     ["I've put the code in the chat.", 'Done.']);
+  // A blank line before a list item's fence ends the line; it does not join the fence to prose.
+  const spaced = new SpeechSegmenter();
+  assert.deepEqual(spaced.update('Run it:\n\n- ```sh\nrm -rf secret\n```\nDone.', true),
+    ['Run it:', "I've put the code in the chat.", 'Done.']);
 });
 
 test('voice tags stay whole, carry through a generation and unknown ones are dropped', () => {

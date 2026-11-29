@@ -104,8 +104,9 @@ export class SpeechSegmenter {
         }
         continue;
       }
-      // A list marker such as "1." at a line start is not a sentence end.
-      const marker = lineStart ? /^\s*(?:[-*+]|\d{1,3}[.)])\s+/u.exec(rest)?.[0].length ?? 0 : 0;
+      // A list marker such as "1." at a line start is not a sentence end. It never spans a line
+      // break, so a blank line before a list item's fence cannot carry the fence off as prose.
+      const marker = lineStart ? /^[ \t]*(?:[-*+]|\d{1,3}[.)])[ \t]+/u.exec(rest)?.[0].length ?? 0 : 0;
       const end = sentenceEnd(rest, marker, final);
       let cut: number;
       if (end >= 0) cut = end;
