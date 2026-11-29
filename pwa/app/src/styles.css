@@ -2484,3 +2484,133 @@ input#pair-code {
   border: 0;
   background: var(--card);
 }
+
+/* Voice call: a modal dialog over the whole screen, like the artifact viewer, so the chat
+   behind stays where it was. The identity sits centred in the upper half, the caption in the
+   space below it, and the two controls at the bottom where a thumb reaches them. */
+.call-layer {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--ink);
+}
+.call-layer::backdrop {
+  background: var(--bg);
+}
+.call-view {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  height: 100%;
+  padding: calc(var(--inset-top) + 32px) var(--gutter) calc(var(--inset-bottom) + 32px);
+  text-align: center;
+}
+.call-who {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+}
+.call-avatar {
+  width: 128px;
+  height: 128px;
+}
+.call-view h2 {
+  margin: 4px 0 0;
+  font-size: 1.25rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.call-state {
+  margin: 0;
+  font-size: 0.92rem;
+  color: var(--muted-ink);
+}
+.call-said {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  min-height: 4.5em;
+  margin: 18px 0;
+}
+/* Reserved height keeps the buttons still while captions come and go. */
+.call-caption {
+  margin: 0;
+  max-width: 32rem;
+  min-height: 2.8em;
+  font-size: 1.05rem;
+  line-height: 1.4;
+  color: var(--muted-ink);
+}
+.call-caption[data-final] {
+  color: var(--ink);
+}
+.call-error {
+  margin: 0;
+  max-width: 32rem;
+  font-size: 0.92rem;
+  color: var(--danger);
+}
+.call-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 36px;
+  min-height: 72px;
+}
+.call-btn {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--muted);
+  color: var(--ink);
+  touch-action: manipulation;
+}
+.call-btn svg {
+  width: 26px;
+  height: 26px;
+}
+.call-btn[data-on] {
+  background: var(--ink);
+  color: var(--bg);
+}
+.call-btn:disabled {
+  opacity: 0.45;
+}
+.call-btn:active {
+  transform: scale(0.94);
+}
+.call-btn.hangup {
+  width: 72px;
+  height: 72px;
+  background: var(--danger);
+  color: #fff;
+}
+.call-done {
+  min-height: 52px;
+  padding: 0 30px;
+  border: 1px solid var(--line);
+  border-radius: 26px;
+  background: var(--card);
+  color: var(--ink);
+  font-weight: 600;
+}

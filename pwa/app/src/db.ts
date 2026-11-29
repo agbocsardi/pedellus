@@ -18,7 +18,11 @@ export type Outgoing = {
   note?: string;
 };
 export type ThreadCreate = { key: string; title?: string; from?: ThreadOrigin; failed?: boolean };
-export type Identity = { device?: string; agent?: string; commands?: CommandInfo[]; presets?: PresetInfo[]; uploads?: boolean };
+export type Identity = {
+  device?: string; agent?: string; commands?: CommandInfo[]; presets?: PresetInfo[]; uploads?: boolean;
+  /** `hello.voice`: the gateway accepts voice calls on `GET /v1/voice`. */
+  voice?: boolean;
+};
 /**
  * Web Push opt-in. `endpoint` is set only once the gateway accepted it; `key`
  * is the gateway VAPID key that subscription was made with.

@@ -45,6 +45,13 @@ const UPLOAD_TTL_MS = 24 * 60 * 60 * 1000;
 /** NO_UPLOADS=1 stands in for a gateway without media storage configured. */
 const UPLOADS = process.env.NO_UPLOADS !== "1";
 const MIME_RE = /^[A-Za-z0-9.+-]+\/[A-Za-z0-9.+_-]+$/;
+// Voice calls (protocol v2, "Voice calls"; design in docs/VOICE.md). The mock has no provider:
+// each ~1 s of received audio becomes one canned caption and then a spoken tone, which is what
+// the call UI needs to exercise. NO_VOICE=1 stands in for a gateway without `app.voice`.
+const VOICE_MAX_AUDIO_BYTES = 32_000;
+const VOICE_IN_RATE = 16_000;
+const VOICE_OUT_RATE = 24_000;
+const VOICE = process.env.NO_VOICE !== "1";
 // v2.md, Agent files and artifacts: the header the real gateway sends for `?view=artifact`.
 const ARTIFACT_CSP =
   "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; " +
@@ -101,6 +108,8 @@ const PRESETS = [
 const DEFAULT_PRESET = "smart";
 /** live streams: { ws, token, helloed } */
 const sockets = new Set();
+/** The one open voice call, if any: a second call closes the older one with 4409. */
+let voiceCall = null;
 const rateFailures = [];
 
 const iso = () => new Date().toISOString();
@@ -736,12 +745,14 @@ server.on("upgrade", (req, socket, head) => {
   // The gateway always completes the upgrade, then closes with 44xx so the
   // browser can tell auth failure from network failure.
   const token = cookieToken(req);
+  const voice = new URL(req.url, "http://localhost").pathname === "/v1/voice";
   wss.handleUpgrade(req, socket, head, (ws) => {
     if (!token || !tokens.has(token)) {
       ws.close(4401);
       return;
     }
-    onStream(ws, token);
+    if (voice) onVoice(ws, token);
+    else onStream(ws, token);
   });
 });
 
@@ -800,7 +811,7 @@ function onStream(ws, token) {
           return;
         }
         conn.helloed = true;
-        reply(ws, frame.id, true, { v: 2, device, head: cursor || null, agent: AGENT_NAME, commands: COMMANDS, presets: PRESETS, uploads: UPLOADS });
+        reply(ws, frame.id, true, { v: 2, device, head: cursor || null, agent: AGENT_NAME, commands: COMMANDS, presets: PRESETS, uploads: UPLOADS, ...(VOICE ? { voice: true } : {}) });
         // replay: oldest first, one bounded batch; the client re-hellos
         // with its new cursor if the batch was full
         const from = frame.cursor ?? 0;
@@ -1091,6 +1102,141 @@ function onStream(ws, token) {
   });
 }
 
+// -- WebSocket: voice calls (`GET /v1/voice`) -------------------------------
+
+/** `ms` of a gentle sine as PCM s16le mono, faded at both ends so it does not click. */
+function tone(rate, ms, hz) {
+  const samples = Math.round((rate * ms) / 1000);
+  const pcm = Buffer.alloc(samples * 2);
+  const fadeIn = Math.round(rate * 0.02);
+  const fadeOut = Math.round(rate * 0.08);
+  for (let i = 0; i < samples; i++) {
+    const fade = Math.min(1, i / fadeIn, (samples - i) / fadeOut);
+    const value = Math.sin((2 * Math.PI * hz * i) / rate) * 0.2 * fade;
+    pcm.writeInt16LE(Math.round(value * 32767), i * 2);
+  }
+  return pcm;
+}
+
+/**
+ * One fake call. `start` answers `ready`; every ~1 s of audio earns a caption (`heard`) and then
+ * ~1.5 s of tone announced by a `format`, in 100 ms frames — the shape a real call has.
+ * `idle` only notes the drain; `end` (or any close) hangs up.
+ */
+function onVoice(ws, token) {
+  if (!VOICE) {
+    ws.close(4404);
+    return;
+  }
+  const device = tokens.get(token);
+  // One call per gateway: a newer one replaces the older with 4409, like the stream.
+  if (voiceCall && voiceCall.readyState === voiceCall.OPEN) voiceCall.close(4409);
+  voiceCall = ws;
+  console.log(`voice call open: ${device}`);
+  const timers = new Set();
+  let started = false;
+  let captured = 0;
+  let speaking = false;
+  const send = (frame) => {
+    if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(frame));
+  };
+  const later = (ms, fn) => {
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      fn();
+    }, ms);
+    timers.add(timer);
+  };
+  const speak = () => {
+    if (speaking) return;
+    speaking = true;
+    const pcm = tone(VOICE_OUT_RATE, 1_500, 440);
+    const frameBytes = (VOICE_OUT_RATE / 10) * 2; // 100 ms of s16le
+    send({ type: "format", sampleRate: VOICE_OUT_RATE });
+    let offset = 0;
+    const step = () => {
+      if (ws.readyState !== ws.OPEN) {
+        speaking = false;
+        return;
+      }
+      ws.send(pcm.subarray(offset, offset + frameBytes));
+      offset += frameBytes;
+      if (offset >= pcm.length) {
+        speaking = false;
+        return;
+      }
+      later(100, step);
+    };
+    step();
+  };
+  const heard = () => {
+    if (speaking) return;
+    send({ type: "heard", text: "How does the deploy look?", final: false });
+    later(400, () => {
+      send({ type: "heard", text: "How does the deploy look?", final: true });
+      speak();
+    });
+  };
+
+  ws.on("close", () => {
+    for (const timer of timers) clearTimeout(timer);
+    timers.clear();
+    if (voiceCall === ws) voiceCall = null;
+    console.log(`voice call closed: ${device}`);
+  });
+  ws.on("error", () => {});
+  ws.on("message", (data, isBinary) => {
+    if (isBinary) {
+      if (!started || data.length > VOICE_MAX_AUDIO_BYTES) {
+        ws.close(4400);
+        return;
+      }
+      captured += data.length;
+      // One second of speech (16 kHz s16le) is one utterance in the mock.
+      if (captured >= VOICE_IN_RATE * 2) {
+        captured = 0;
+        heard();
+      }
+      return;
+    }
+    let frame;
+    try {
+      frame = JSON.parse(data.toString("utf8"));
+    } catch {
+      ws.close(4400);
+      return;
+    }
+    if (frame?.type === "start") {
+      if (started) {
+        ws.close(4400);
+        return;
+      }
+      if (typeof frame.thread !== "string" || !threads.has(frame.thread)) {
+        send({ type: "error", error: "thread" });
+        ws.close(1000);
+        return;
+      }
+      started = true;
+      send({ type: "ready" });
+      return;
+    }
+    if (!started) {
+      ws.close(4400);
+      return;
+    }
+    if (frame?.type === "end") {
+      ws.close(1000);
+      return;
+    }
+    if (frame?.type === "idle") {
+      // Playback drained on the app; the mock never interrupts, so nothing follows.
+      console.log(`voice call idle: ${device}`);
+      return;
+    }
+    ws.close(4400);
+  });
+}
+
 // DEMO_THREADS=1 seeds side threads for the phone's thread bubbles: badged and not, unread (they
 // have a message this device has not seen), one running (a turn that never ends until aborted),
 // one empty and one archived, all in the past so the order is fixed. Main gets a short exchange.
@@ -1123,4 +1269,5 @@ if (process.env.DEMO_THREADS === "1") {
 server.listen(PORT, "127.0.0.1", () => {
   console.log(`mock gateway on http://127.0.0.1:${PORT} (pair code ${pairCode})`);
   if (!PUSH) console.log("push: disabled (NO_PUSH=1)");
+  if (!VOICE) console.log("voice: disabled (NO_VOICE=1)");
 });
