@@ -1276,6 +1276,13 @@ export function parseConfig(value: unknown, baseDir = process.cwd()): PortConfig
     if (config.app.threadBadges === true && classifierModel === undefined) {
       throw new Error("app.threadBadges requires classifierModel");
     }
+    const voicePreset = config.app.voice?.preset;
+    if (voicePreset !== undefined) {
+      if (modelPresets === undefined) throw new Error("app.voice.preset requires named modelPresets");
+      if (!Object.hasOwn(modelPresets, voicePreset)) {
+        throw new Error("app.voice.preset must name an entry in modelPresets");
+      }
+    }
   }
   if (raw.web !== undefined) {
     config.web = parseWebConfig(raw.web);
@@ -1433,7 +1440,9 @@ function discordConfig(value: unknown): NonNullable<PortConfig["discord"]> {
 
 /** Exactly the accepted `app` keys; an unknown key is a typo that must not silently widen access. */
 const APP_KEYS = ["port", "staticRoot", "autoArchiveDays", "agentName", "avatarDir", "threadBadges", "push", "voice"] as const;
-const APP_VOICE_KEYS = ["apiKeyEnv", "sttModel", "ttsModel", "voice", "streamingDelayMs", "maxCallMinutes"] as const;
+const APP_VOICE_KEYS = [
+  "apiKeyEnv", "sttModel", "ttsModel", "voice", "streamingDelayMs", "maxCallMinutes", "preset",
+] as const;
 
 /** `app.voice`: every field but the key variable has a documented default. */
 export interface AppVoiceConfig {
@@ -1443,6 +1452,8 @@ export interface AppVoiceConfig {
   readonly voice: string;
   readonly streamingDelayMs: number;
   readonly maxCallMinutes: number;
+  /** Named `modelPresets` entry the app selects on a call's own thread; absent keeps its model. */
+  readonly preset?: string;
 }
 
 const VOICE_ID_PATTERN = /^[A-Za-z0-9._-]{1,80}$/u;
@@ -1473,6 +1484,7 @@ function appVoiceConfig(value: unknown): AppVoiceConfig {
     voice: id("voice", "voice_447"),
     streamingDelayMs: delay,
     maxCallMinutes: minutes,
+    ...(v.preset === undefined ? {} : { preset: modelPresetName(v.preset, "app.voice.preset") }),
   });
 }
 /** Exactly the accepted `app.push` keys; the private key is an environment variable name. */

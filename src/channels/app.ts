@@ -1232,7 +1232,9 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     socket.hello = true;
     sendOk({
       v: APP_PROTOCOL_VERSION, device: socket.session.label, head: headCursor(), agent: agentName, commands: commandInfos,
-      presets, uploads: files.available, ...(options.voice === undefined ? {} : { voice: true }),
+      presets, uploads: files.available,
+      ...(options.voice === undefined ? {} : { voice: true }),
+      ...(options.voice?.preset === undefined ? {} : { voicePreset: options.voice.preset }),
     });
     // Replay from the acknowledged position (or the retention floor), oldest first, bounded.
     const head = headCursor();

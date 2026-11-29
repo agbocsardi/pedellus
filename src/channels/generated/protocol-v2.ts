@@ -170,6 +170,8 @@ export type HelloResult = {
   v: 2; device: string; head: number | null; agent: string; commands: CommandInfo[]; presets: PresetInfo[]; uploads: boolean;
   /** Present and true only when the gateway accepts voice calls on `GET /v1/voice`. */
   voice?: true;
+  /** With `voice`: the preset (from `presets`) the app selects on a call's own thread (`app.voice.preset`). */
+  voicePreset?: string;
 };
 export type SendResult = { duplicate: boolean };
 export type ThreadsResult = { threads: ThreadInfo[] };

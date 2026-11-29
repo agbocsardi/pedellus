@@ -13,6 +13,7 @@ import {
   WebSocket,
   appState,
   context,
+  deviceClient,
   fauxAssistantMessage,
   fauxToolCall,
   openAppStore,
@@ -55,6 +56,17 @@ test('app.voice is opt-in with documented defaults and strict bounds', () => {
   assert.equal(app({ apiKeyEnv: 'K', streamingDelayMs: 2400 }).voice.streamingDelayMs, 2400);
   assert.throws(() => app({ apiKeyEnv: 'K', voice: 'a b' }), /app\.voice\.voice/u);
   assert.throws(() => app({ apiKeyEnv: 'K', language: 'hu' }), /not a recognized option/u);
+});
+
+test('app.voice.preset must name a configured model preset', () => {
+  const { model: _model, allowedModels: _allowed, ...rest } = BASE;
+  const named = { ...rest, modelPresets: { deep: BASE.model, quick: BASE.model }, modelPreset: 'deep' };
+  const app = (raw, voice) => parseConfig({ ...raw, app: { port: 43190, staticRoot: '/p', voice } }, '/tmp').app;
+  assert.equal(app(named, { apiKeyEnv: 'K', preset: 'quick' }).voice.preset, 'quick');
+  assert.equal(Object.hasOwn(app(named, { apiKeyEnv: 'K' }).voice, 'preset'), false);
+  assert.throws(() => app(named, { apiKeyEnv: 'K', preset: 'slow' }), /app\.voice\.preset must name an entry in modelPresets/u);
+  assert.throws(() => app(named, { apiKeyEnv: 'K', preset: 'default' }), /reserved name/u);
+  assert.throws(() => app(BASE, { apiKeyEnv: 'K', preset: 'quick' }), /app\.voice\.preset requires named modelPresets/u);
 });
 
 test('speech shaping speaks whole sentences without markdown, code or URLs', () => {
@@ -535,6 +547,28 @@ test('a fast reply with no partials is spoken before the steered input after it'
   }
 });
 
+test('hello reports the call preset', { timeout: 20_000 }, async () => {
+  const rawConfig = (raw) => {
+    const { model: _model, allowedModels: _allowed, ...rest } = raw;
+    return parseConfig({
+      ...rest,
+      modelPresets: { deep: { provider: 'fixture', modelId: 'alpha' }, quick: { provider: 'fixture', modelId: 'beta' } },
+      modelPreset: 'deep',
+    }, '/tmp');
+  };
+  await withVoiceChannel('voice-hello', {
+    configured: true, baseUrl: 'ws://127.0.0.1:9', voice: { preset: 'quick' }, store: { rawConfig },
+  }, async ({ base, cookie }) => {
+    const device = deviceClient(base, cookie);
+    await device.open();
+    device.send({ type: 'req', id: 'h1', op: 'hello', v: 2, cursor: null });
+    await device.wait(() => device.response('h1') !== undefined, 'hello reply');
+    assert.equal(device.response('h1').voice, true);
+    assert.equal(device.response('h1').voicePreset, 'quick');
+    await device.close();
+  });
+});
+
 /** `gateway` whose main chat's first submission settles only once `release` resolves. */
 function holdFirstSettlement(gateway, release) {
   const bind = (target, prop) => {
@@ -566,13 +600,13 @@ function holdFirstSettlement(gateway, release) {
 }
 
 /**
- * A channel with one paired device; `configured` adds `app.voice` pointed at the fake, `gateway`
- * wraps the gateway the adapter runs on.
+ * A channel with one paired device; `configured` adds `app.voice` pointed at the fake (plus
+ * `voice` fields), `gateway` wraps the gateway the adapter runs on.
  */
-async function withVoiceChannel(label, { configured, baseUrl, store: storeOptions = {}, gateway }, body) {
+async function withVoiceChannel(label, { configured, baseUrl, voice = {}, store: storeOptions = {}, gateway }, body) {
   const store = await openAppStore(label, {
     ...storeOptions,
-    appBlock: configured ? { voice: { apiKeyEnv: 'SYNTHETIC_VOICE_KEY', streamingDelayMs: 80 } } : {},
+    appBlock: configured ? { voice: { apiKeyEnv: 'SYNTHETIC_VOICE_KEY', streamingDelayMs: 80, ...voice } } : {},
   });
   const app = startApp(store, {
     ...(configured ? {
