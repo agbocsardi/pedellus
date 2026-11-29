@@ -74,7 +74,7 @@ gateway voice session (src/channels/app-voice.ts)
   `pwa/protocol/v2.ts`. A tag lasts until the next of its kind or the end of the input, and every
   sentence is its own TTS input, so the gateway restates the generation's current emotion and pace
   at the start of each following sentence that does not set its own; a new generation starts
-  plain. Valid tags are never stripped as markdown or cut between sentences, and a sentence that
+  plain, or at `app.voice.pace` when set (fillers too). Valid tags are never stripped as markdown or cut between sentences, and a sentence that
   is only tags is never spoken: its emotion and pace carry on, its sounds join the next sentence
   (a sound right after a sentence end stays with that sentence). A `[key=value]` bracket that is
   not a valid tag (`[emotion=ecstatic]`, `[mood=x]`) is dropped from speech; other bracketed
@@ -188,6 +188,7 @@ Absent `app.voice` keeps every voice code path unloaded, `hello` omits `voice` (
 | `voice` | `voice_447` | Preset voice id of `ttsModel` (see below) |
 | `streamingDelayMs` | `480` | STT `target_streaming_delay_ms` (80–1200 in steps of 80, or 2400) |
 | `maxCallMinutes` | `60` | A call is ended after this long |
+| `pace` | — | Speech pace every reply and filler starts at, one of the `[pace=…]` values (`very-slow` … `very-fast`); the model's own `[pace=…]` still overrides it within a reply. Mistral's TTS has no numeric speed setting, and how much faster `fast` is, is undocumented |
 | `preset` | — | Name of a `modelPresets` entry that fits the app's bounded preset list (checked at load); ideally a fast one. The app selects it on each call thread; absent keeps that thread's model. |
 | `summaryPreset` | — | Name of a `modelPresets` entry (checked at load) for the optional handback summary; absent sends a notice without calling a model |
 

@@ -467,7 +467,7 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
 
   const filler = (call: Call, line: string): void => {
     call.lastFiller = line;
-    speak(call, line, true);
+    speak(call, (config.pace === undefined ? "" : `[pace=${config.pace}]`) + line, true);
   };
 
   /**
@@ -758,7 +758,7 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
   const generationAfter = (call: Call, after: number): Generation => {
     if (call.generation?.after !== after) {
       call.generation = {
-        after, segmenter: new SpeechSegmenter(), muted: false, done: false, audioFrames: 0, reported: false,
+        after, segmenter: new SpeechSegmenter(config.pace), muted: false, done: false, audioFrames: 0, reported: false,
       };
     }
     return call.generation;
