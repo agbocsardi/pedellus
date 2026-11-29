@@ -154,6 +154,8 @@ export class Store {
   get presets() { return this.identity?.presets; }
   /** `hello.uploads`: whether this gateway accepts files (protocol v2, Files). */
   get uploads() { return this.identity?.uploads === true; }
+  /** `hello.voice`: whether this gateway accepts voice calls (protocol v2, Voice calls). */
+  get voice() { return this.identity?.voice === true; }
 
   /**
    * Open the cache and load it. Safe to call again after `dispose()` (React StrictMode mounts
@@ -792,16 +794,17 @@ export class Store {
   }
 
   setIdentity(device: string | undefined, agent: string | undefined, commands: CommandInfo[] | undefined,
-    presets: PresetInfo[] | undefined, uploads: boolean | undefined) {
+    presets: PresetInfo[] | undefined, uploads: boolean | undefined, voice?: boolean) {
     device ??= this.identity?.device;
     commands ??= this.identity?.commands;
     presets ??= this.identity?.presets;
     uploads ??= this.identity?.uploads;
+    voice ??= this.identity?.voice;
     if (this.identity?.device === device && this.identity?.agent === agent
       && JSON.stringify(this.identity?.commands) === JSON.stringify(commands)
       && JSON.stringify(this.identity?.presets) === JSON.stringify(presets)
-      && this.identity?.uploads === uploads) return;
-    this.identity = { device, agent, commands, presets, uploads };
+      && this.identity?.uploads === uploads && this.identity?.voice === voice) return;
+    this.identity = { device, agent, commands, presets, uploads, voice };
     this.searchCache = undefined;
     this.changed();
     void this.db?.put("settings", this.identity, "identity").catch(console.error);

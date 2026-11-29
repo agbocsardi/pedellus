@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 import { ArtifactViewer, type AttachmentView } from "./Attachments";
 import { Avatar } from "./Avatar";
+import { CallScreen } from "./CallScreen";
 import {
   CONFIRM, FALLBACK_COMMANDS, FINE_POINTER, canRun, isRunning, presence, presetName, ready, useStableCallback,
   type CommandState,
@@ -15,9 +16,13 @@ import type { Store } from "./store";
 import { ThreadBubbles } from "./ThreadBubbles";
 import { openThreads, ThreadList } from "./ThreadList";
 import { Icon } from "./ui";
+import { VoiceCall } from "./voice";
 
 /** From here the thread list is a sidebar and the chat sits beside it. */
 const WIDE = "(min-width: 900px)";
+/** The header's call button: a handset, the same shape as the hang-up icon on the call screen. */
+const CALL_ICON =
+  "M6.5 4h3L11 8l-2 1.3a12.5 12.5 0 0 0 5.7 5.7L16 13l4 1.5v3a1.6 1.6 0 0 1-1.8 1.6A16.6 16.6 0 0 1 4.4 5.8 1.6 1.6 0 0 1 6 4Z";
 /** A picked preset that the gateway accepts but never confirms stops pulsing after this. */
 const MODEL_PENDING_MS = 15_000;
 /** A DOM `MessageEvent`; the protocol's `MessageEvent` would shadow the global name. */
@@ -43,6 +48,8 @@ export function Chat({ store, conn }: { store: Store; conn: Connection }) {
   const [sheet, setSheet] = useState<Sheet | null>(null);
   /** The artifact in the full-screen viewer, if one is open. */
   const [artifact, setArtifact] = useState<AttachmentView | null>(null);
+  /** The open voice call, if any; it is the call screen and it owns its own audio. */
+  const [call, setCall] = useState<VoiceCall | null>(null);
   const wide = useWideLayout();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -93,6 +100,15 @@ export function Chat({ store, conn }: { store: Store; conn: Connection }) {
     if (store.pendingModel(thread)) store.setPendingModel(thread, undefined);
   }, [store, thread]);
 
+  // A call belongs to the thread it was started on: leaving that thread, or losing write
+  // access to it, hangs up rather than talking into a thread the owner cannot see.
+  useEffect(() => {
+    if (call && (call.thread !== thread || !writable)) call.hangUp();
+  }, [call, thread, writable]);
+  // The call screen going away (a reload, a pairing screen, the chat unmounting) takes the
+  // call with it, microphone first.
+  useEffect(() => () => call?.dispose(), [call]);
+
   const show = useStableCallback((next: Sheet, trigger?: HTMLElement) => {
     if (!sheet) opener.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     composer.current?.blur();
@@ -109,6 +125,14 @@ export function Chat({ store, conn }: { store: Store; conn: Connection }) {
   function command(c: string, args?: string) {
     conn.control(thread, c, args);
     setSheet(null);
+  }
+
+  /** Start a call inside this tap: iOS ties the microphone prompt and playback to the gesture. */
+  function startCall() {
+    if (call || !store.voice || !store.canWrite(thread)) return;
+    const next = new VoiceCall(thread);
+    setCall(next);
+    void next.start();
   }
 
   /** `args` is the text after `/name `; undefined when picked from a list. */
@@ -313,6 +337,11 @@ export function Chat({ store, conn }: { store: Store; conn: Connection }) {
           onClick={(e) => show({ kind: "model" }, e.currentTarget)}>
           <span className="model-chip-text">{chipText}</span><span aria-hidden="true">▾</span>
         </button>}
+        {/* Only where the gateway offers voice and this thread can be written to. */}
+        {store.voice && writable && <button className="icon-btn" aria-label="Start a voice call"
+          onClick={startCall}>
+          <Icon d={CALL_ICON} />
+        </button>}
         <button
           className="icon-btn"
           aria-label="Thread menu"
@@ -344,6 +373,9 @@ export function Chat({ store, conn }: { store: Store; conn: Connection }) {
         saveTitle={(value) => void saveTitle(value)} createThread={(from) => void createThread(from)} />}
 
       {artifact && <ArtifactViewer file={artifact} onClose={() => setArtifact(null)} />}
+
+      {call && <CallScreen call={call} agentName={store.agentName} avatar={presence(store, call.thread).avatar}
+        onClose={() => setCall(null)} />}
     </div>
   );
 }

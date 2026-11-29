@@ -634,7 +634,8 @@ export class Connection {
       const device = typeof res.device === "string" ? res.device : undefined;
       const name = typeof res.agent === "string" ? res.agent.trim() : "";
       this.store.setIdentity(device, validAgentName(name) ? name : undefined, commandList(res.commands),
-        parsePresets(res.presets), typeof res.uploads === "boolean" ? res.uploads : false);
+        parsePresets(res.presets), typeof res.uploads === "boolean" ? res.uploads : false,
+        res.voice === true);
       this.store.setMode("chat");
     });
   }
