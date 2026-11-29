@@ -69,6 +69,7 @@ import { journalTelemetry } from "./observability.js";
 import { emptyBackgroundStatus, readActiveWork, readBackgroundStatus } from "./background-status.js";
 import {
   createMcpAdmin,
+  createMcpElicitationBroker,
   createMcpIntegration,
   createMcpSurfaceRegistry,
   mcpHasEnabledServers,
@@ -652,6 +653,11 @@ export async function openGateway(config: PortConfig, context: Context, options:
     // A failed server contributes nothing and is reported through `gateway.mcp`. OAuth grants live
     // under the canonical data directory beside the private credential store (see MCP.md).
     const mcpDataDir = startupModels.credentialStoreDir ?? config.dataDir;
+    const mcpElicitation = createMcpElicitationBroker({
+      surfaces: askSurfaces,
+      sessionKeyFor,
+      isAuthorizedChat: (id: ConversationId) => registry.isChat(id),
+    });
     const mcpIntegration = (next: McpConfig) => createMcpIntegration({
       config: next,
       workspace,
@@ -660,6 +666,7 @@ export async function openGateway(config: PortConfig, context: Context, options:
       // grant is checked against its durable capture by the run-capability hook.
       isAuthorizedChat: (id: ConversationId) => registry.isChat(id) || registry.isWorker(id) || registry.isScheduledRun(id),
       delegatedToolNames: [CODEMODE_TOOL_NAME, TOOL_SEARCH_TOOL_NAME],
+      elicit: mcpElicitation.handle,
     });
     const codeModeIntegration = (namespaces: McpIntegration["namespaces"]) => createCodeModeIntegration({
       namespaces,
@@ -932,6 +939,9 @@ export async function openGateway(config: PortConfig, context: Context, options:
       beforeOwnerInput: async (sessionKey, conversationId, content, ctx) =>
         idleRollover?.beforeOwnerInput(sessionKey, conversationId, content, ctx),
       askSurfaces,
+      isPendingMcpElicitation: (questionId: string) => mcpElicitation.isPending(questionId),
+      resolveMcpElicitation: (questionId: string, optionId: "a" | "b" | "c" | "d") =>
+        mcpElicitation.resolve(questionId, optionId),
       get mcp() {
         return mcpRef.current === undefined ? undefined : { servers: mcpRef.current.status };
       },
@@ -1064,6 +1074,7 @@ export async function openGateway(config: PortConfig, context: Context, options:
         };
         // An MCP login waiting for its browser callback is stopped first: it must not reach a closed
         // Harness, and it must not store a grant while this process is tearing down.
+        await close(() => mcpElicitation.close());
         await close(() => mcpAdminRef.current?.close());
         await close(() => idleRollover?.close());
         await close(() => cronRouter?.close());

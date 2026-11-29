@@ -71,6 +71,10 @@ export interface ChannelGateway {
   mcpSurfaces?: McpSurfaceRegistry;
   /** Live owner-question surfaces for `ask_user`; the running adapter attaches here. */
   askSurfaces?: AskSurfaceRegistry;
+  /** True while `questionId` belongs to a live in-flight MCP form elicitation waiting for a tap. */
+  isPendingMcpElicitation?(questionId: string): boolean;
+  /** Resolve a live MCP form elicitation from a claimed question tap; returns true when consumed. */
+  resolveMcpElicitation?(questionId: string, optionId: "a" | "b" | "c" | "d"): boolean;
 }
 
 /**

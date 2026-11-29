@@ -7,20 +7,41 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import type { CodemodeNamespace } from "@earendil-works/pi-durable/codemode";
-import { MCP_LIMITS, mcpServerEnabled, type McpConfig, type McpServerConfig } from "./config.js";
+import { MCP_LIMITS, mcpServerEnabled, mcpServerUsesOAuth, type McpConfig, type McpServerConfig } from "./config.js";
+import type { McpElicitationHandler } from "./elicitation.js";
 import { mcpNamespaceName, mcpToolNames, mcpToolPrefix, MCP_TOOL_PREFIX } from "./naming.js";
 import { mcpOAuthStatePath } from "./oauth-store.js";
 import { McpServerConnection, type McpServerStatus } from "./server.js";
 import { createMcpToolRegistration } from "./tools.js";
 
 export {
+  MCP_ELICITATION_MAX_ROUNDS,
+  MCP_ELICITATION_PROTOCOL_VERSION,
+  MCP_ELICITATION_TTL_SECONDS,
+  buildElicitationMeta,
+  createMcpElicitationBroker,
+  extractFormElicitations,
+  parseStreamableJsonRpcResponse,
+  type McpElicitationBroker,
+  type McpElicitationBrokerOptions,
+  type McpElicitationHandler,
+  type McpElicitationOption,
+  type McpElicitationPrompter,
+  type McpElicitationResponse,
+  type McpFormElicitationPrompt,
+} from "./elicitation.js";
+
+export {
   DEFAULT_MCP_TIMEOUT_SECONDS,
   MCP_LIMITS,
   mcpServerEnabled,
+  mcpServerUsesOAuth,
   mcpTimeoutMs,
   parseMcpConfig,
   type McpConfig,
+  type McpHttpOAuthConfig,
   type McpHttpServerConfig,
+  type McpOAuthClientConfig,
   type McpServerBase,
   type McpServerConfig,
   type McpStdioServerConfig,
@@ -96,6 +117,8 @@ export interface McpIntegrationOptions {
   readonly delegatedToolNames: readonly string[];
   /** Host environment the configured variable names are resolved from. Defaults to `process.env`. */
   readonly environment?: Readonly<Record<string, string | undefined>>;
+  /** Optional owner approval prompt handler for HTTP servers with `elicitation: true`. */
+  readonly elicit?: McpElicitationHandler;
 }
 
 /**
@@ -185,7 +208,7 @@ async function connect(
     config,
     workspace,
     ...(environment === undefined ? {} : { environment }),
-    ...("url" in config && config.oauth === true && dataDir !== undefined
+    ...(mcpServerUsesOAuth(config) && dataDir !== undefined
       ? { oauth: { storePath: mcpOAuthStatePath(dataDir, config.url) } }
       : {}),
   });
@@ -241,7 +264,7 @@ export async function createMcpIntegration(options: McpIntegrationOptions): Prom
         if (used.has(registrationName)) continue;
         used.add(registrationName);
         nextOwners.set(registrationName, { server, serverTool });
-        registrations.push(createMcpToolRegistration(server, registrationName, tool));
+        registrations.push(createMcpToolRegistration(server, registrationName, tool, options.elicit));
       }
       namespaces.push(namespaceFor(server, entry));
     }

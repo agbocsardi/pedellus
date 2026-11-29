@@ -9,7 +9,7 @@ import {
   type ConversationId,
   type Extension,
 } from "@earendil-works/pi-durable";
-import { parseMcpConfig, mcpServerEnabled, type McpConfig, type McpHttpServerConfig, type McpServerConfig } from "./config.js";
+import { parseMcpConfig, mcpServerEnabled, mcpServerUsesOAuth, type McpConfig, type McpHttpServerConfig, type McpServerConfig } from "./config.js";
 import { removeMcpServerEntry, writeMcpServerEntry, type McpConfigEdit } from "./install.js";
 import {
   beginMcpLogin,
@@ -278,7 +278,7 @@ export function createMcpAdmin(options: McpAdminOptions): McpAdmin {
           name,
           kind: "url" in entry ? "http" as const : "stdio" as const,
           enabled: mcpServerEnabled(entry),
-          oauth: "url" in entry && entry.oauth === true,
+          oauth: mcpServerUsesOAuth(entry),
           ...(status === undefined ? {} : {
             state: status.state,
             tools: status.tools,
@@ -316,8 +316,11 @@ export function createMcpAdmin(options: McpAdminOptions): McpAdmin {
         text: `An MCP login for "${active.name}" is already waiting for its callback; finish or cancel it before starting another.`,
       };
     }
-    if (config.oauth !== true) {
-      return { ok: false, text: `Server "${name}" does not use OAuth (its entry needs "oauth": true first).` };
+    if (!mcpServerUsesOAuth(config)) {
+      return {
+        ok: false,
+        text: `Server "${name}" does not use OAuth (its entry needs "oauth": true or an OAuth client config first).`,
+      };
     }
     const surface = options.surfaces.surfaceFor(sessionKey);
     if (surface === undefined) {
@@ -365,7 +368,7 @@ export function createMcpAdmin(options: McpAdminOptions): McpAdmin {
         return {
           ok: false,
           text: `MCP login for "${name}" could not start: environment variable ${error.variable} (a configured ` +
-            "header or child variable) is not set on this host. No grant was stored and nothing was connected.",
+            "header, OAuth client credential, or child variable) is not set on this host. No grant was stored and nothing was connected.",
         };
       }
       return {
@@ -461,7 +464,7 @@ export function createMcpAdmin(options: McpAdminOptions): McpAdmin {
       // suppress browser authorization for an OAuth server that still needs it.
     }
     const live = options.servers().find((server) => server.name === name);
-    if (mcpServerEnabled(parsed) && "url" in parsed && parsed.oauth === true && live?.state !== "connected") {
+    if (mcpServerEnabled(parsed) && mcpServerUsesOAuth(parsed) && live?.state !== "connected") {
       const login = await startLogin(sessionKey, name, parsed);
       return {
         ok: login.ok,
@@ -525,7 +528,7 @@ export function createMcpAdmin(options: McpAdminOptions): McpAdmin {
     const canceledLogin = cancelLoginFor(name);
     const config = currentConfig();
     const entry = config?.servers[name];
-    if (config === undefined || !config.enabled || entry === undefined || !("url" in entry) || entry.oauth !== true) {
+    if (config === undefined || !config.enabled || entry === undefined || !mcpServerUsesOAuth(entry)) {
       return {
         ok: false,
         text: `Server "${name}" is not a configured OAuth Streamable HTTP server in this gateway.`,
@@ -580,8 +583,8 @@ export function createMcpAdmin(options: McpAdminOptions): McpAdmin {
               additionalProperties: true,
               description:
                 "MCP config entry for `add`: exactly one of `command` (stdio) or `url` (HTTP), plus " +
-                "optional `args`, `cwd`, `env`, `headers`, `oauth`, `description`, `timeoutSeconds`, `enabled`. " +
-                "`env` and `headers` values are host environment variable NAMES, never secrets.",
+                "optional `args`, `cwd`, `env`, `headers`, `oauth` (boolean or `{ clientIdEnv, clientSecretEnv?, scopes?, callbackPort? }`), `elicitation` (boolean, HTTP only), `description`, `timeoutSeconds`, `enabled`. " +
+                "`env`, `headers`, `clientIdEnv`, and `clientSecretEnv` values are host environment variable NAMES, never secrets.",
             })),
           }),
           outputLimits: { maxBytes: 32 * 1024, maxLines: 500, retain: "head" },

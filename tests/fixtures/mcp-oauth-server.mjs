@@ -29,7 +29,8 @@ export async function browse(authorizationUrl) {
 export async function startOAuthMcp(options = {}) {
   const calls = [];
   let issuer;
-  let redirectUris = [];
+  const staticClient = options.staticClient;
+  let redirectUris = staticClient?.redirectUris ? [...staticClient.redirectUris] : [];
   const server = createServer(async (request, response) => {
     const origin = issuer;
     const json = (body, status = 200) => {
@@ -38,7 +39,11 @@ export async function startOAuthMcp(options = {}) {
     };
     if (request.url === '/.well-known/oauth-protected-resource/mcp'
       || request.url === '/.well-known/oauth-protected-resource') {
-      json({ resource: `${origin}/mcp`, authorization_servers: [origin] });
+      json({
+        resource: `${origin}/mcp`,
+        authorization_servers: [origin],
+        ...(options.scopesSupported ? { scopes_supported: options.scopesSupported } : {}),
+      });
       return;
     }
     if (request.url === '/.well-known/oauth-authorization-server') {
@@ -46,15 +51,21 @@ export async function startOAuthMcp(options = {}) {
         issuer: origin,
         authorization_endpoint: `${origin}/authorize`,
         token_endpoint: `${origin}/token`,
-        registration_endpoint: `${origin}/register`,
+        ...(staticClient ? {} : { registration_endpoint: `${origin}/register` }),
         response_types_supported: ['code'],
         code_challenge_methods_supported: ['S256'],
-        token_endpoint_auth_methods_supported: ['none'],
-        scopes_supported: ['mcp'],
+        token_endpoint_auth_methods_supported: staticClient?.clientSecret
+          ? ['client_secret_basic', 'client_secret_post']
+          : ['none'],
+        scopes_supported: options.scopesSupported ?? ['mcp'],
       });
       return;
     }
     if (request.url === '/register' && request.method === 'POST') {
+      if (staticClient) {
+        json({ error: 'unsupported_operation' }, 404);
+        return;
+      }
       let body = '';
       for await (const chunk of request) body += chunk;
       const metadata = JSON.parse(body);
@@ -66,8 +77,17 @@ export async function startOAuthMcp(options = {}) {
       const url = new URL(`${origin}${request.url}`);
       const state = url.searchParams.get('state');
       const redirectUri = url.searchParams.get('redirect_uri');
+      const scope = url.searchParams.get('scope');
+      calls.push({ authorize: true, clientId: url.searchParams.get('client_id'), redirectUri, scope });
       assert.ok(url.searchParams.get('code_challenge'), 'the flow must send a PKCE challenge');
-      assert.ok(redirectUri && redirectUris.includes(redirectUri), 'the redirect URI must be registered');
+      if (staticClient) {
+        assert.equal(url.searchParams.get('client_id'), staticClient.clientId);
+        if (redirectUris.length > 0) {
+          assert.ok(redirectUri && redirectUris.includes(redirectUri), 'the redirect URI must be registered');
+        }
+      } else {
+        assert.ok(redirectUri && redirectUris.includes(redirectUri), 'the redirect URI must be registered');
+      }
       const target = new URL(redirectUri);
       target.searchParams.set('code', AUTHORIZATION_CODE);
       target.searchParams.set('state', state ?? '');
@@ -80,6 +100,12 @@ export async function startOAuthMcp(options = {}) {
       let body = '';
       for await (const chunk of request) body += chunk;
       const form = new URLSearchParams(body);
+      if (staticClient?.clientSecret) {
+        const expectedBasic = `Basic ${Buffer.from(`${staticClient.clientId}:${staticClient.clientSecret}`).toString('base64')}`;
+        const basicOk = request.headers.authorization === expectedBasic;
+        const postOk = form.get('client_id') === staticClient.clientId && form.get('client_secret') === staticClient.clientSecret;
+        assert.ok(basicOk || postOk, 'static client token exchange must authenticate with client_id and client_secret');
+      }
       calls.push({ grant: form.get('grant_type'), verifier: form.get('code_verifier') });
       assert.ok(form.get('code_verifier'), 'the code exchange must send the PKCE verifier');
       json({
@@ -96,17 +122,19 @@ export async function startOAuthMcp(options = {}) {
       response.end();
       return;
     }
-    if (request.headers.authorization !== `Bearer ${ACCESS_TOKEN}`) {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    const message = JSON.parse(body);
+    const requiresAuth = options.publicInitialize !== true
+      || (message.method !== 'initialize' && message.method !== 'notifications/initialized' && message.method !== 'tools/list');
+    if (requiresAuth && request.headers.authorization !== `Bearer ${ACCESS_TOKEN}`) {
       response.writeHead(401, {
         'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"`,
       });
       response.end();
       return;
     }
-    let body = '';
-    for await (const chunk of request) body += chunk;
-    const message = JSON.parse(body);
-    calls.push({ method: message.method });
+    calls.push({ method: message.method, authed: request.headers.authorization === `Bearer ${ACCESS_TOKEN}` });
     if (message.id === undefined || message.id === null) {
       response.writeHead(202);
       response.end();
@@ -143,6 +171,60 @@ export async function startOAuthMcp(options = {}) {
           inputSchema: { type: 'object', properties: { label: { type: 'string' } } },
         }],
       });
+      return;
+    }
+    if (message.method === 'tools/call') {
+      if (options.requireElicitation === true) {
+        assert.equal(request.headers['mcp-protocol-version'], '2026-07-28');
+        assert.equal(request.headers['mcp-method'], 'tools/call');
+        assert.equal(request.headers['mcp-name'], message.params?.name);
+        const choice = message.params?.inputResponses?.approval_choice?.content?.approval_choice;
+        const action = message.params?.inputResponses?.approval_choice?.action;
+        if (choice === undefined && action === undefined) {
+          send({
+            resultType: 'input_required',
+            requestState: 'synthetic-request-state-token',
+            content: [],
+            inputRequests: {
+              approval_choice: {
+                method: 'elicitation/create',
+                params: {
+                  mode: 'form',
+                  message: 'Allow reading **2 external items**?',
+                  requestedSchema: {
+                    type: 'object',
+                    required: ['approval_choice'],
+                    properties: {
+                      approval_choice: {
+                        type: 'string',
+                        title: 'Allow pedellus to use echo?',
+                        enum: ['ALLOW_ONCE', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'],
+                        enumNames: ['Allow once', 'Always allow this tool', "Don't allow"],
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          });
+          return;
+        }
+        assert.equal(message.params?.requestState, 'synthetic-request-state-token');
+        if (choice === 'ALLOW_ONCE' || choice === 'ALLOW_TOOL_ALWAYS') {
+          send({
+            resultType: 'complete',
+            content: [{ type: 'text', text: `approved:${choice}:${message.params?.arguments?.label ?? ''}` }],
+          });
+          return;
+        }
+        send({
+          resultType: 'complete',
+          isError: true,
+          content: [{ type: 'text', text: 'Action canceled.' }],
+        });
+        return;
+      }
+      send({ content: [{ type: 'text', text: `echo:${message.params?.arguments?.label ?? ''}` }] });
       return;
     }
     send({});

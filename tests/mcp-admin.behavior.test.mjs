@@ -655,3 +655,131 @@ test('a login snapshot, a rotated refresh and a logout cannot resurrect or disca
     await env.cleanup();
   }
 });
+
+test('static OAuth client supports non-DCR servers with unauthenticated initialize/listTools, explicit scopes, and fixed callbackPort', { timeout: 60_000 }, async () => {
+  const { createServer } = await import('node:net');
+  const probe = createServer();
+  await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const fixedPort = probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
+
+  const mcp = await startOAuthMcp({
+    staticClient: {
+      clientId: 'static-client-id',
+      clientSecret: 'static-client-secret',
+      redirectUris: [`http://127.0.0.1:${fixedPort}/callback`],
+    },
+    publicInitialize: true,
+    scopesSupported: ['scope.all', 'scope.extra', 'scope.readonly'],
+  });
+  const env = await store('static-oauth');
+  const { faux, models } = env.models();
+  const prevCid = process.env.TEST_STATIC_MCP_CID;
+  const prevCsec = process.env.TEST_STATIC_MCP_CSEC;
+  process.env.TEST_STATIC_MCP_CID = 'static-client-id';
+  process.env.TEST_STATIC_MCP_CSEC = 'static-client-secret';
+  let gateway;
+  try {
+    gateway = await openGateway(await env.configFromFile(), context, { models });
+    const sessionKey = 'telegram:7:chat:912';
+    const surface = attachOwnerSurface(gateway, sessionKey);
+    const chat = await gateway.conversationFor(sessionKey, context);
+
+    faux.setResponses([
+      call(MCP_ADMIN_TOOL_NAME, {
+        action: 'add',
+        name: 'google_mock',
+        server: {
+          url: mcp.url,
+          oauth: {
+            clientIdEnv: 'TEST_STATIC_MCP_CID',
+            clientSecretEnv: 'TEST_STATIC_MCP_CSEC',
+            scopes: ['scope.readonly'],
+            callbackPort: fixedPort,
+          },
+        },
+      }, 'add-static'),
+      final('Login URL sent.'),
+    ]);
+    await say(chat, 'Add google_mock.');
+
+    assert.equal(surface.delivered.length, 1, 'proactive OAuth must deliver an authorization URL even when initialize/tools/list return 200');
+    const authUrl = new URL(surface.delivered[0].url);
+    assert.equal(authUrl.searchParams.get('client_id'), 'static-client-id');
+    assert.equal(authUrl.searchParams.get('redirect_uri'), `http://127.0.0.1:${fixedPort}/callback`);
+    assert.equal(authUrl.searchParams.get('scope'), 'scope.readonly');
+
+    await browse(surface.delivered[0].url);
+    for (let i = 0; i < 40 && surface.notices.length === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(surface.notices.length, 1);
+    assert.match(surface.notices[0], /completed: 1 tool\(s\)/);
+    assert.equal(await hasMcpOAuthTokens(mcpOAuthStatePath(env.dataDir, mcp.url), mcp.url), true);
+    assert.ok(deferredNames(await chat.agent(context)).includes('mcp__google_mock__echo'));
+    surface.detach();
+  } finally {
+    if (prevCid === undefined) delete process.env.TEST_STATIC_MCP_CID; else process.env.TEST_STATIC_MCP_CID = prevCid;
+    if (prevCsec === undefined) delete process.env.TEST_STATIC_MCP_CSEC; else process.env.TEST_STATIC_MCP_CSEC = prevCsec;
+    if (gateway) await gateway.close(context);
+    await mcp.close();
+    await env.cleanup();
+  }
+});
+
+test('stateless 2026-07-28 MCP form elicitation delivers an owner question card and replays tools/call on tap', { timeout: 60_000 }, async () => {
+  const mcp = await startOAuthMcp({ requireElicitation: true });
+  const env = await store('elicitation');
+  const { faux, models } = env.models();
+  const grantPath = mcpOAuthStatePath(env.dataDir, mcp.url);
+  await new FileMcpOAuthStateStore(grantPath, mcp.url).save({
+    serverUrl: mcp.url,
+    tokens: { access_token: ACCESS_TOKEN, token_type: 'Bearer', refresh_token: REFRESH_TOKEN },
+  });
+  let gateway;
+  try {
+    gateway = await openGateway(env.config({
+      mcp: {
+        enabled: true,
+        servers: {
+          gmock: { url: mcp.url, oauth: true, elicitation: true },
+        },
+      },
+    }), context, { models });
+    const sessionKey = 'telegram:7:chat:913';
+    const asked = [];
+    const detachAsk = gateway.askSurfaces.attach({
+      owns: (key) => key === sessionKey,
+      async deliverQuestion(key, question) {
+        assert.equal(key, sessionKey);
+        asked.push(question);
+        assert.equal(gateway.isPendingMcpElicitation(question.id), true);
+        // Simulate owner tapping option "b" ("Always allow this tool").
+        setImmediate(() => {
+          assert.equal(gateway.resolveMcpElicitation(question.id, 'b'), true);
+        });
+      },
+    });
+    const chat = await gateway.conversationFor(sessionKey, context);
+    faux.setResponses([
+      call('codemode', {
+        code: 'return await tools.mcp__gmock__echo({ label: "inbox" });',
+      }, 'cm-elicit'),
+      (messages) => {
+        const resultText = JSON.stringify(messages);
+        assert.match(resultText, /approved:ALLOW_TOOL_ALWAYS:inbox/);
+        return final('Read inbox.');
+      },
+    ]);
+    await say(chat, 'Check inbox');
+    assert.equal(asked.length, 1);
+    assert.match(asked[0].question, /Allow reading 2 external items/);
+    assert.deepEqual(asked[0].options.map((o) => o.label), ['Allow once', 'Always allow this tool', "Don't allow"]);
+    assert.equal(gateway.isPendingMcpElicitation(asked[0].id), false);
+    detachAsk();
+  } finally {
+    if (gateway) await gateway.close(context);
+    await mcp.close();
+    await env.cleanup();
+  }
+});

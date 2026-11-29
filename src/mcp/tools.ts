@@ -3,6 +3,7 @@ import { defineTool, type JsonObject, type ToolRegistration } from "@earendil-wo
 import { toLlmContent, type Tool as McpTool } from "@earendil-works/pi-mcp";
 import type { JsonValue } from "@earendil-works/chord";
 import { MCP_LIMITS } from "./config.js";
+import type { McpElicitationHandler } from "./elicitation.js";
 import type { McpServerConnection } from "./server.js";
 
 /**
@@ -83,6 +84,7 @@ export function createMcpToolRegistration(
   server: McpServerConnection,
   registrationName: string,
   tool: McpTool,
+  elicit?: McpElicitationHandler,
 ): ToolRegistration {
   const description = bounded(
     tool.description?.trim() || tool.title?.trim() || tool.name,
@@ -94,8 +96,13 @@ export function createMcpToolRegistration(
     parameters: Type.Unsafe(boundedInputSchema(tool)),
     structuredOutputSchema: Type.Unsafe(CALL_TOOL_RESULT_SCHEMA),
     deferred: true,
-    async execute(args, _api, context) {
-      const result = await server.callTool(tool.name, args as JsonObject, context.abortSignal);
+    async execute(args, api, context) {
+      const result = await server.callTool(
+        tool.name,
+        args as JsonObject,
+        context.abortSignal,
+        elicit === undefined ? undefined : (prompt) => elicit(prompt, api, context),
+      );
       const content = Array.isArray(result.content) ? result.content : [];
       const value = {
         content,

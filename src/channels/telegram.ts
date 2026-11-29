@@ -2327,7 +2327,9 @@ export async function runTelegram(
         nowMs: Date.now(),
       }).result;
       const doc = await tx.doc(TelegramState, stateConversation.id);
-      if (claim.status === "accepted" && !doc.pending.some((entry) => entry.updateId === update.update_id)) {
+      const isElicitation = claim.status === "accepted"
+        && gateway.isPendingMcpElicitation?.(parsed.questionId) === true;
+      if (claim.status === "accepted" && !isElicitation && !doc.pending.some((entry) => entry.updateId === update.update_id)) {
         if (doc.pending.length >= MAX_ADMITTED) throw new Error("Telegram durable output queue is full");
         doc.pending.push({
           updateId: update.update_id,
@@ -2339,14 +2341,17 @@ export async function runTelegram(
         });
       }
       doc.offset = Math.max(doc.offset, update.update_id + 1);
-      return { claim, state: copyJson(doc) as unknown as ChannelState };
+      return { claim, isElicitation, state: copyJson(doc) as unknown as ChannelState };
     }, adapterContext);
     state = committed.state;
+    if (committed.isElicitation && committed.claim.status === "accepted") {
+      gateway.resolveMcpElicitation?.(parsed.questionId, committed.claim.optionId);
+    }
     await acknowledgeCallback(query, claimOutcomeText(committed.claim));
     if (committed.claim.status !== "invalid" && committed.claim.status !== "stale") {
       await removeQuestionKeyboard(chatId, message.message_id);
     }
-    drain();
+    if (!committed.isElicitation) drain();
   }
 
   /**

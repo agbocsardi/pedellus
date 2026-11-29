@@ -31,6 +31,25 @@ export interface McpStdioServerConfig extends McpServerBase {
   readonly env?: Readonly<Record<string, string>>;
 }
 
+/**
+ * Pre-registered OAuth 2.0 client configuration for a Streamable HTTP MCP server whose provider
+ * does not support dynamic client registration (for example Google Workspace MCP servers).
+ *
+ * Credentials are referenced by host environment variable name, never raw values.
+ */
+export interface McpOAuthClientConfig {
+  /** Host environment variable name supplying the OAuth `client_id`. */
+  readonly clientIdEnv: string;
+  /** Optional host environment variable name supplying the OAuth `client_secret`. */
+  readonly clientSecretEnv?: string;
+  /** Optional explicit OAuth scopes (space-joined in authorization requests). */
+  readonly scopes?: readonly string[];
+  /** Optional fixed loopback port on `127.0.0.1` for `/callback` (1–65535). Default: ephemeral port. */
+  readonly callbackPort?: number;
+}
+
+export type McpHttpOAuthConfig = boolean | McpOAuthClientConfig;
+
 /** A remote Streamable HTTP server. Legacy HTTP+SSE is not supported. */
 export interface McpHttpServerConfig extends McpServerBase {
   /** `https:` URL, or `http:` on a loopback host. */
@@ -40,10 +59,17 @@ export interface McpHttpServerConfig extends McpServerBase {
   /**
    * Use an OAuth bearer token from this runtime's private MCP token store instead of a configured
    * `Authorization` header. The token is obtained by an owner-approved browser login; the gateway
-   * only reads it, and never prints it, at connect time. `false` or absent requires a static header
-   * or an unauthenticated server.
+   * only reads it, and never prints it, at connect time. `true` uses dynamic client registration;
+   * an object configures a pre-registered client via host environment variable names. `false` or
+   * absent requires a static header or an unauthenticated server.
    */
-  readonly oauth?: boolean;
+  readonly oauth?: McpHttpOAuthConfig;
+  /**
+   * Enable stateless MCP 2026-07-28 form elicitation (MRTR) on `tools/call` for servers such as
+   * Google Workspace `/mcp/v1` endpoints. Approval prompts are rendered via the chat's owner
+   * question surface and replayed with `requestState` and `inputResponses`.
+   */
+  readonly elicitation?: boolean;
 }
 
 export type McpServerConfig = McpStdioServerConfig | McpHttpServerConfig;
@@ -83,6 +109,7 @@ const SERVER_KEYS = new Set([
   "url",
   "headers",
   "oauth",
+  "elicitation",
 ]);
 const REJECTED_KEYS: Readonly<Record<string, string>> = Object.freeze({
   sse: 'MCP legacy SSE is not supported; use the server\'s Streamable HTTP endpoint (often "/mcp")',
@@ -156,6 +183,75 @@ function headerMap(value: unknown, name: string): Readonly<Record<string, string
   return Object.freeze(result);
 }
 
+const OAUTH_KEYS = new Set([
+  "clientIdEnv",
+  "clientSecretEnv",
+  "scopes",
+  "callbackPort",
+]);
+const REJECTED_OAUTH_KEYS: Readonly<Record<string, string>> = Object.freeze({
+  clientId: 'oauth client credentials must reference host environment variable names via "clientIdEnv", never raw values',
+  clientSecret: 'oauth client credentials must reference host environment variable names via "clientSecretEnv", never raw values',
+  client_id: 'oauth client credentials must reference host environment variable names via "clientIdEnv", never raw values',
+  client_secret: 'oauth client credentials must reference host environment variable names via "clientSecretEnv", never raw values',
+});
+const MAX_OAUTH_SCOPES = 64;
+const MAX_OAUTH_SCOPE_CHARS = 256;
+
+function oauthScopes(value: unknown, name: string): readonly string[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new Error(`${name} must be a non-empty array of scope strings`);
+  }
+  if (value.length > MAX_OAUTH_SCOPES) {
+    throw new Error(`${name} must contain at most ${MAX_OAUTH_SCOPES} scopes`);
+  }
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (let index = 0; index < value.length; index += 1) {
+    const scope = nonempty(value[index], `${name}[${index}]`);
+    if (/\s/.test(scope)) throw new Error(`${name}[${index}] must not contain whitespace`);
+    if (scope.length > MAX_OAUTH_SCOPE_CHARS) throw new Error(`${name}[${index}] is too long`);
+    if (!seen.has(scope)) {
+      seen.add(scope);
+      result.push(scope);
+    }
+  }
+  return Object.freeze(result);
+}
+
+function callbackPort(value: unknown, name: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > 65_535) {
+    throw new Error(`${name} must be an integer TCP port from 1 to 65535`);
+  }
+  return value;
+}
+
+function parseOAuthConfig(value: unknown, name: string): true | McpOAuthClientConfig | undefined {
+  if (value === undefined || value === false) return undefined;
+  if (value === true) return true;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${name} must be a boolean or an object with "clientIdEnv"`);
+  }
+  const raw = object(value, name);
+  for (const key of Object.keys(raw)) {
+    const rejected = REJECTED_OAUTH_KEYS[key];
+    if (rejected !== undefined) throw new Error(`${name}: ${rejected}`);
+    if (!OAUTH_KEYS.has(key)) throw new Error(`${name} has an unsupported field: ${key}`);
+  }
+  const clientIdEnv = environmentName(raw.clientIdEnv, `${name}.clientIdEnv`);
+  const clientSecretEnv = raw.clientSecretEnv === undefined
+    ? undefined
+    : environmentName(raw.clientSecretEnv, `${name}.clientSecretEnv`);
+  const scopes = raw.scopes === undefined ? undefined : oauthScopes(raw.scopes, `${name}.scopes`);
+  const port = raw.callbackPort === undefined ? undefined : callbackPort(raw.callbackPort, `${name}.callbackPort`);
+  return Object.freeze({
+    clientIdEnv,
+    ...(clientSecretEnv === undefined ? {} : { clientSecretEnv }),
+    ...(scopes === undefined ? {} : { scopes }),
+    ...(port === undefined ? {} : { callbackPort: port }),
+  });
+}
+
 function httpUrl(value: unknown, name: string): string {
   const text = nonempty(value, name);
   let url: URL;
@@ -202,7 +298,7 @@ function serverConfig(name: string, value: unknown, workspace: string): McpServe
     throw new Error(`mcp.servers.${name} must set exactly one of "command" (stdio) or "url" (Streamable HTTP)`);
   }
   if (hasCommand) {
-    for (const key of ["url", "headers", "oauth"]) {
+    for (const key of ["url", "headers", "oauth", "elicitation"]) {
       if (raw[key] !== undefined) {
         throw new Error(`mcp.servers.${name}.${key} belongs to a Streamable HTTP server`);
       }
@@ -228,24 +324,26 @@ function serverConfig(name: string, value: unknown, workspace: string): McpServe
     if (raw[key] !== undefined) throw new Error(`mcp.servers.${name}.${key} belongs to a stdio server`);
   }
   const url = httpUrl(raw.url, `mcp.servers.${name}.url`);
-  if (raw.oauth !== undefined && typeof raw.oauth !== "boolean") {
-    throw new Error(`mcp.servers.${name}.oauth must be a boolean`);
+  const oauth = parseOAuthConfig(raw.oauth, `mcp.servers.${name}.oauth`);
+  if (raw.elicitation !== undefined && typeof raw.elicitation !== "boolean") {
+    throw new Error(`mcp.servers.${name}.elicitation must be a boolean`);
   }
+  const elicitation = raw.elicitation === true;
   const headers = raw.headers === undefined
     ? undefined
     : headerMap(raw.headers, `mcp.servers.${name}.headers`);
-  const oauth = raw.oauth === true;
-  if (oauth && headers !== undefined
+  if (oauth !== undefined && headers !== undefined
     && Object.keys(headers).some((header) => header.toLowerCase() === "authorization")) {
     throw new Error(
-      `mcp.servers.${name} selects one HTTP credential: remove the Authorization header when "oauth" is true`,
+      `mcp.servers.${name} selects one HTTP credential: remove the Authorization header when "oauth" is enabled`,
     );
   }
   return Object.freeze({
     ...base,
     url,
     ...(headers === undefined ? {} : { headers }),
-    ...(oauth ? { oauth: true } : {}),
+    ...(oauth === undefined ? {} : { oauth }),
+    ...(elicitation ? { elicitation: true } : {}),
   });
 }
 
@@ -278,6 +376,13 @@ export function parseMcpConfig(value: unknown, workspace: string): McpConfig {
 /** Whether a server entry connects at startup. */
 export function mcpServerEnabled(config: McpServerConfig): boolean {
   return config.enabled !== false;
+}
+
+/** Whether a server entry uses OAuth (dynamic registration or a pre-registered client). */
+export function mcpServerUsesOAuth(
+  config: McpServerConfig,
+): config is McpHttpServerConfig & { readonly oauth: true | McpOAuthClientConfig } {
+  return "url" in config && config.oauth !== undefined && config.oauth !== false;
 }
 
 /** Effective per-request timeout in milliseconds. */

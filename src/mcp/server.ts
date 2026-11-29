@@ -10,9 +10,20 @@ import {
 } from "@earendil-works/pi-mcp";
 import { McpOAuthProvider, adaptOAuthProvider } from "@earendil-works/pi-mcp/oauth";
 import {
+  mcpServerUsesOAuth,
   mcpTimeoutMs,
+  type McpHttpServerConfig,
   type McpServerConfig,
 } from "./config.js";
+import {
+  MCP_ELICITATION_MAX_ROUNDS,
+  MCP_ELICITATION_PROTOCOL_VERSION,
+  buildElicitationMeta,
+  extractFormElicitations,
+  parseStreamableJsonRpcResponse,
+  type McpElicitationPrompter,
+  type McpElicitationResponse,
+} from "./elicitation.js";
 import { FileMcpOAuthStateStore } from "./oauth-store.js";
 
 /**
@@ -85,6 +96,41 @@ export function headerValues(
     headers[name] = value;
   }
   return headers;
+}
+
+export interface ResolvedOAuthClient {
+  readonly clientId?: string;
+  readonly clientSecret?: string;
+  readonly scope?: string;
+  readonly callbackPort?: number;
+}
+
+/**
+ * Resolve configured pre-registered OAuth client credentials from the host environment.
+ * Throws `MissingEnvironmentError` (carrying only the variable name) if a required variable is absent or blank.
+ */
+export function resolveOAuthClient(
+  config: McpHttpServerConfig,
+  environment: Readonly<Record<string, string | undefined>>,
+): ResolvedOAuthClient {
+  if (typeof config.oauth !== "object" || config.oauth === null) return {};
+  const clientId = environment[config.oauth.clientIdEnv]?.trim();
+  if (clientId === undefined || clientId === "") {
+    throw new MissingEnvironmentError(config.oauth.clientIdEnv);
+  }
+  let clientSecret: string | undefined;
+  if (config.oauth.clientSecretEnv !== undefined) {
+    clientSecret = environment[config.oauth.clientSecretEnv]?.trim();
+    if (clientSecret === undefined || clientSecret === "") {
+      throw new MissingEnvironmentError(config.oauth.clientSecretEnv);
+    }
+  }
+  return {
+    clientId,
+    ...(clientSecret === undefined ? {} : { clientSecret }),
+    ...(config.oauth.scopes === undefined ? {} : { scope: config.oauth.scopes.join(" ") }),
+    ...(config.oauth.callbackPort === undefined ? {} : { callbackPort: config.oauth.callbackPort }),
+  };
 }
 
 /** A configured variable the host environment does not define. Carries the name, never a value. */
@@ -202,7 +248,7 @@ export class McpServerConnection {
   }
 
   /**
-   * Build the bearer-token provider for an `oauth: true` entry. An absent grant fails closed here,
+   * Build the bearer-token provider for an OAuth-enabled entry. An absent grant fails closed here,
    * before any request: the transport would otherwise start a dynamic registration and an
    * authorization redirect that nobody asked for. With a stored grant, the native provider refreshes
    * on a 401; if the server then requires a fresh authorization, `auth-required` is reported instead
@@ -210,14 +256,23 @@ export class McpServerConnection {
    */
   async #prepareOAuth(): Promise<void> {
     const config = this.#config;
-    if (!("url" in config) || config.oauth !== true) return;
+    if (!mcpServerUsesOAuth(config)) return;
+    const oauthClient = resolveOAuthClient(config, this.#environment);
     if (this.oauth === undefined) {
       throw new MissingOAuthGrantError();
     }
+    const defaultRedirect = oauthClient.callbackPort === undefined
+      ? "http://127.0.0.1/oauth-callback"
+      : `http://127.0.0.1:${oauthClient.callbackPort}/callback`;
     const provider = new McpOAuthProvider({
       serverUrl: config.url,
-      redirectUrl: this.oauth.redirectUrl ?? "http://127.0.0.1/oauth-callback",
-      clientMetadata: { client_name: "pedellus" },
+      redirectUrl: this.oauth.redirectUrl ?? defaultRedirect,
+      clientMetadata: {
+        client_name: "pedellus",
+        ...(oauthClient.scope === undefined ? {} : { scope: oauthClient.scope }),
+      },
+      ...(oauthClient.clientId === undefined ? {} : { clientId: oauthClient.clientId }),
+      ...(oauthClient.clientSecret === undefined ? {} : { clientSecret: oauthClient.clientSecret }),
       store: new FileMcpOAuthStateStore(this.oauth.storePath, config.url),
       onRedirect() {
         // A connect-time authorization attempt is never interactive.
@@ -321,8 +376,18 @@ export class McpServerConnection {
   /**
    * Call one tool once. `signal` cancels the wait; it never causes a retry, because a dropped
    * response may mean the server already performed the call.
+   *
+   * When the HTTP entry enables stateless 2026-07-28 form elicitation (`elicitation: true`),
+   * `tools/call` carries the 2026-07-28 request metadata headers and `_meta` capability envelope;
+   * an `input_required` response pauses for owner approval via `elicit` and replays with
+   * `requestState` and `inputResponses`.
    */
-  async callTool(tool: string, args: Record<string, unknown>, signal: AbortSignal | undefined): Promise<CallToolResult> {
+  async callTool(
+    tool: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal | undefined,
+    elicit?: McpElicitationPrompter,
+  ): Promise<CallToolResult> {
     const client = this.#client;
     if (this.#state !== "connected" || client === undefined) {
       throw new Error(`MCP server "${this.name}" is not connected`);
@@ -330,10 +395,116 @@ export class McpServerConnection {
     if (!this.#tools.has(tool)) {
       throw new Error(`MCP tool "${tool}" is no longer offered by server "${this.name}"`);
     }
+    if ("url" in this.#config && this.#config.elicitation === true) {
+      return this.#callToolWithElicitation(this.#config, tool, args, signal, elicit);
+    }
     return client.callTool(tool, args, {
       timeoutMs: this.#timeoutMs,
       ...(signal === undefined ? {} : { signal }),
     });
+  }
+
+  async #postStatelessRpc(
+    config: McpHttpServerConfig,
+    method: string,
+    toolName: string,
+    params: Record<string, unknown>,
+    requestId: number,
+    signal: AbortSignal | undefined,
+  ): Promise<Record<string, unknown>> {
+    const baseHeaders = headerValues(config, this.#environment);
+    const serverUrl = new URL(config.url);
+    const body = JSON.stringify({ jsonrpc: "2.0", id: requestId, method, params });
+    const onUnauthorized = this.#authProvider?.onUnauthorized?.bind(this.#authProvider);
+    for (let attempt = 0; ; attempt += 1) {
+      if (signal?.aborted || this.#shutdown.signal.aborted) {
+        throw new Error(`MCP tool "${toolName}" call aborted`);
+      }
+      const token = await this.#authProvider?.token();
+      const headers = new Headers(baseHeaders);
+      headers.set("Content-Type", "application/json");
+      headers.set("Accept", "application/json, text/event-stream");
+      headers.set("MCP-Protocol-Version", MCP_ELICITATION_PROTOCOL_VERSION);
+      headers.set("Mcp-Method", method);
+      headers.set("Mcp-Name", toolName);
+      if (token !== undefined) headers.set("Authorization", `Bearer ${token}`);
+      const signals: AbortSignal[] = [this.#shutdown.signal, AbortSignal.timeout(this.#timeoutMs)];
+      if (signal !== undefined) signals.push(signal);
+      const response = await guardedFetch(config.url, {
+        method: "POST",
+        headers,
+        body,
+        signal: AbortSignal.any(signals),
+      });
+      const isInsufficientScope = response.status === 403
+        && /(?:^|[\s,])error="?insufficient_scope"?/i.test(response.headers.get("www-authenticate") ?? "");
+      if (attempt === 0 && onUnauthorized !== undefined && (response.status === 401 || isInsufficientScope)) {
+        try {
+          await onUnauthorized({ response, serverUrl, fetch: guardedFetch, ...(token === undefined ? {} : { token }) });
+        } finally {
+          await response.body?.cancel().catch(() => undefined);
+        }
+        continue;
+      }
+      if (!response.ok) {
+        const text = (await response.text().catch(() => "")).trim().slice(0, 500);
+        throw new Error(`MCP HTTP request failed with status ${response.status}${text ? `: ${text}` : ""}`);
+      }
+      return parseStreamableJsonRpcResponse(response, requestId);
+    }
+  }
+
+  async #callToolWithElicitation(
+    config: McpHttpServerConfig,
+    tool: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal | undefined,
+    elicit: McpElicitationPrompter | undefined,
+  ): Promise<CallToolResult> {
+    const meta = buildElicitationMeta();
+    let requestId = 1;
+    let params: Record<string, unknown> = {
+      name: tool,
+      arguments: args,
+      _meta: meta,
+    };
+    const accumulatedResponses: Record<string, McpElicitationResponse> = {};
+    for (let round = 0; ; round += 1) {
+      const rpc = await this.#postStatelessRpc(config, "tools/call", tool, params, requestId, signal);
+      if (rpc.error !== undefined && typeof rpc.error === "object" && rpc.error !== null) {
+        const message = typeof (rpc.error as { message?: unknown }).message === "string"
+          ? (rpc.error as { message: string }).message
+          : "MCP tool call failed";
+        throw new Error(message);
+      }
+      const result = rpc.result;
+      const elicited = round < MCP_ELICITATION_MAX_ROUNDS
+        ? extractFormElicitations(result, this.name, tool)
+        : undefined;
+      if (elicited === undefined) {
+        const obj = (result !== null && typeof result === "object" && !Array.isArray(result))
+          ? result as Record<string, unknown>
+          : {};
+        return {
+          content: Array.isArray(obj.content) ? obj.content : [],
+          ...(obj.structuredContent === undefined ? {} : { structuredContent: obj.structuredContent }),
+          ...(obj.isError === true ? { isError: true } : {}),
+        } as CallToolResult;
+      }
+      for (const prompt of elicited.prompts) {
+        accumulatedResponses[prompt.requestKey] = elicit === undefined
+          ? { action: "cancel" }
+          : await elicit(prompt, signal);
+      }
+      requestId += 1;
+      params = {
+        name: tool,
+        arguments: args,
+        ...(elicited.requestState === undefined ? {} : { requestState: elicited.requestState }),
+        inputResponses: { ...accumulatedResponses },
+        _meta: meta,
+      };
+    }
   }
 
   /**

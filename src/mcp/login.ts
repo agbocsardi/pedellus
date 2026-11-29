@@ -7,7 +7,7 @@ import {
   authorizeMcp,
   type McpOAuthState,
 } from "@earendil-works/pi-mcp/oauth";
-import type { McpHttpServerConfig } from "./config.js";
+import { mcpServerUsesOAuth, type McpHttpServerConfig } from "./config.js";
 import {
   FileMcpOAuthStateStore,
   adoptMcpOAuthRefresh,
@@ -17,7 +17,13 @@ import {
   snapshotMcpOAuthGrant,
   type McpOAuthGrantSnapshot,
 } from "./oauth-store.js";
-import { McpServerConnection, guardedFetch, headerValues } from "./server.js";
+import {
+  McpServerConnection,
+  guardedFetch,
+  headerValues,
+  resolveOAuthClient,
+  type ResolvedOAuthClient,
+} from "./server.js";
 
 /**
  * One owner-initiated OAuth login for a configured Streamable HTTP MCP server.
@@ -135,7 +141,9 @@ function environment(options: McpLoginOptions): Readonly<Record<string, string |
  * `completion`, so the initiating surface is not blocked for minutes.
  */
 export async function beginMcpLogin(options: McpLoginOptions): Promise<McpLoginRun> {
-  if (options.config.oauth !== true) throw new Error("An MCP login needs a server entry with \"oauth\": true");
+  if (!mcpServerUsesOAuth(options.config)) throw new Error('An MCP login needs a server entry with OAuth enabled');
+  const env = environment(options);
+  const oauthClient = resolveOAuthClient(options.config, env);
   const timeoutMs = options.timeoutMs ?? MCP_LOGIN_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
 
@@ -161,13 +169,30 @@ export async function beginMcpLogin(options: McpLoginOptions): Promise<McpLoginR
   let authorizationUrl: URL | undefined;
   let discovered: number | undefined;
   try {
-    callback = await OAuthCallbackServer.listen({ timeoutMs });
+    callback = await OAuthCallbackServer.listen({
+      timeoutMs,
+      ...(oauthClient.callbackPort === undefined ? {} : { port: oauthClient.callbackPort }),
+    });
     const provider = new McpOAuthProvider({
       serverUrl: options.config.url,
       redirectUrl: callback.redirectUrl,
-      clientMetadata: { client_name: "pedellus" },
+      clientMetadata: {
+        client_name: "pedellus",
+        ...(oauthClient.scope === undefined ? {} : { scope: oauthClient.scope }),
+      },
+      ...(oauthClient.clientId === undefined ? {} : { clientId: oauthClient.clientId }),
+      ...(oauthClient.clientSecret === undefined ? {} : { clientSecret: oauthClient.clientSecret }),
       store: staging,
       onRedirect(url) {
+        if (oauthClient.scope !== undefined) {
+          url.searchParams.set("scope", oauthClient.scope);
+        }
+        // Google OAuth does not use OIDC's `offline_access` scope; request offline access explicitly
+        // so both Web and Desktop OAuth clients receive a refresh token.
+        if (url.origin === "https://accounts.google.com") {
+          if (!url.searchParams.has("access_type")) url.searchParams.set("access_type", "offline");
+          if (!url.searchParams.has("prompt")) url.searchParams.set("prompt", "consent");
+        }
         authorizationUrl = url;
       },
     });
@@ -189,7 +214,7 @@ export async function beginMcpLogin(options: McpLoginOptions): Promise<McpLoginR
         if (!canceled(options.signal)) {
           await client.connect(new StreamableHttpTransport({
             url: options.config.url,
-            headers: headerValues(options.config, environment(options)),
+            headers: headerValues(options.config, env),
             authProvider: adaptOAuthProvider(provider),
             fetch: guardedFetch,
           }));
@@ -221,23 +246,44 @@ export async function beginMcpLogin(options: McpLoginOptions): Promise<McpLoginR
       clearTimeout(startupTimer);
       releaseStartup();
     }
-    // A grant in the staging file already worked (the server accepted it without a browser step).
-    const redirect = authorizationUrl;
     await client.close().catch(() => undefined);
     client = undefined;
+    // Some MCP servers (such as Google Workspace MCP servers) answer `initialize` and `tools/list`
+    // with HTTP 200 without authentication and only return 401 on `tools/call`. When no stored token
+    // exists and startup produced no challenge redirect, run OAuth discovery and authorization
+    // proactively rather than mistaking the unauthenticated 200 for an already-authorized grant.
+    if (authorizationUrl === undefined) {
+      const stagedAfterStartup = await staging.load().catch(() => undefined);
+      if (stagedAfterStartup?.tokens === undefined) {
+        const remaining = Math.max(1, deadline - Date.now());
+        const authSignal = options.signal === undefined
+          ? AbortSignal.timeout(remaining)
+          : AbortSignal.any([options.signal, AbortSignal.timeout(remaining)]);
+        await authorizeMcp(provider, {
+          serverUrl,
+          ...(oauthClient.scope === undefined ? {} : { scope: oauthClient.scope }),
+          fetch: guardedFetch,
+          signal: authSignal,
+        });
+        if (canceled(options.signal)) throw new CancelledLoginError();
+      }
+    }
+    // A grant in the staging file already worked (the server accepted it without a browser step).
+    const redirect = authorizationUrl;
     if (redirect === undefined) {
       // The stored grant (or a token it refreshed in the staged copy) already authenticated, and any
       // rotation was adopted above. A live connection can refresh the same grant without retiring its
       // generation, so the staged copy is installed only while the stored grant still holds the token
       // material this attempt read: a newer rotation is kept, and a logout that happened meanwhile wins.
       const verified = await staging.load().catch(() => undefined);
-      if (verified !== undefined) {
-        try {
-          await commitMcpOAuthStateIfUnchanged(options.storePath, serverUrl, verified, snapshot, options.signal);
-        } catch {
-          if (canceled(options.signal)) throw new CancelledLoginError();
-          throw new McpGrantSupersededError();
-        }
+      if (verified?.tokens === undefined) {
+        throw new Error("OAuth authorization did not produce a redirect URL");
+      }
+      try {
+        await commitMcpOAuthStateIfUnchanged(options.storePath, serverUrl, verified, snapshot, options.signal);
+      } catch {
+        if (canceled(options.signal)) throw new CancelledLoginError();
+        throw new McpGrantSupersededError();
       }
       throw new McpAlreadyAuthorizedError(discovered);
     }
@@ -249,7 +295,7 @@ export async function beginMcpLogin(options: McpLoginOptions): Promise<McpLoginR
       callbackUrl,
       state,
       expiresAtMs: deadline,
-      completion: complete(options, provider, callback, stagingPath, snapshot, serverUrl, state, deadline),
+      completion: complete(options, provider, oauthClient, callback, stagingPath, snapshot, serverUrl, state, deadline),
       async submitCallback(pasted) {
         if (submitted) return "rejected";
         const target = callbackTarget(callbackUrl, state, pasted);
@@ -367,6 +413,7 @@ function outcome(error: unknown, reason: McpLoginFailure): McpLoginOutcome {
 async function complete(
   options: McpLoginOptions,
   provider: McpOAuthProvider,
+  oauthClient: ResolvedOAuthClient,
   callback: OAuthCallbackServer,
   stagingPath: string,
   snapshot: McpOAuthGrantSnapshot,
@@ -402,7 +449,9 @@ async function complete(
       await authorizeMcp(provider, {
         serverUrl,
         authorizationCode: code,
+        ...(oauthClient.scope === undefined ? {} : { scope: oauthClient.scope }),
         ...(iss === undefined ? {} : { iss }),
+        fetch: guardedFetch,
         signal: options.signal === undefined
           ? AbortSignal.timeout(Math.max(1, deadline - Date.now()))
           : AbortSignal.any([options.signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]),

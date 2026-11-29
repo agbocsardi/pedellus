@@ -88,12 +88,23 @@ authority from `toolAllowlist`; `toolAllowlist` still names only the coding tool
 - `url` must be `https:`, or `http:` on `localhost`, `127.0.0.1` or `[::1]`.
   Credentials in the URL and fragments are rejected. Redirects are refused, so a
   configured `Authorization` header cannot be forwarded to another origin.
-- `oauth` (HTTP only, boolean) uses a bearer token from this runtime's private
-  MCP token file instead of a configured header. It cannot be combined with an
-  `Authorization` header: an entry selects one credential. With no stored grant
-  the entry fails closed as `auth-required` and no request, dynamic registration
-  or browser flow happens; see [OAuth login](#oauth-login). It works in every
+- `oauth` (HTTP only, boolean or object) uses a bearer token from this runtime's
+  private MCP token file instead of a configured header. It cannot be combined
+  with an `Authorization` header: an entry selects one credential. `true` uses
+  dynamic client registration with an ephemeral loopback redirect URI; an object
+  `{ "clientIdEnv": "VAR", "clientSecretEnv": "VAR", "scopes": [...], "callbackPort": 43195 }`
+  configures a pre-registered OAuth 2.0 client (referencing host environment
+  variable names, never raw values), optional explicit scopes, and an optional
+  fixed loopback port on `127.0.0.1` for `/callback`. With no stored grant the
+  entry fails closed as `auth-required` and no request, dynamic registration or
+  browser flow happens; see [OAuth login](#oauth-login). It works in every
   execution mode; the file's trust boundary is described there.
+- `elicitation` (HTTP only, boolean) enables stateless MCP `2026-07-28` form
+  elicitation (MRTR) on `tools/call` (for servers such as Google Workspace
+  `/mcp/v1` endpoints). Approval prompts render via the active chat's owner
+  question surface and replay `tools/call` with `requestState` and
+  `inputResponses` when tapped; without a live surface or on timeout/abort,
+  the call cancels cleanly.
 
 ### Secrets
 
@@ -370,13 +381,14 @@ Real limitations:
   are consumed even without an active login, preventing stale callback replay
   from becoming model input.
 
-- The redirect URI is a loopback address on the **gateway host**. An owner whose
-  browser runs elsewhere must forward that port over SSH; a provider that refuses
-  a loopback public-client redirect (or requires a fixed registered redirect)
-  cannot be used.
-- Dynamic client registration must be supported. There is no configurable
-  `client_id`/`client_secret`, no authorization-server metadata override and no
-  device-code flow.
+- The redirect URI is a loopback address on the **gateway host** (`127.0.0.1` on
+  an ephemeral port by default, or on `oauth.callbackPort` when configured). An
+  owner whose browser runs elsewhere can paste the callback URL back into the
+  chat or forward that port over SSH; a provider that refuses a loopback
+  redirect cannot be used.
+- Providers without dynamic client registration must supply pre-registered
+  client credentials via `oauth: { clientIdEnv, clientSecretEnv?, scopes?, callbackPort? }`.
+  There is no authorization-server metadata override and no device-code flow.
 - A step-up scope challenge after a working grant is not implemented as an owner
   flow: the entry reports `auth-required`.
 - A grant is keyed by the exact URL, so renaming a server keeps it while changing

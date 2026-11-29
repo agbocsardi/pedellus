@@ -184,11 +184,23 @@ test('MCP config is explicit, strict, and value-free', () => {
   assert.throws(() => parse({ enabled: true, servers: { s: { url: 'http://example.test/mcp' } } }), /https/);
   assert.throws(() => parse({ enabled: true, servers: { s: { url: 'https://example.test/mcp', command: 'node' } } }), /exactly one/);
   assert.throws(() => parse({ enabled: true, servers: { s: { url: 'https://user:pass@example.test/mcp' } } }), /credentials/);
-  assert.throws(() => parse({ enabled: true, servers: { s: { url: 'https://example.test/mcp', oauth: {} } } }), /oauth must be a boolean/);
+  assert.throws(() => parse({ enabled: true, servers: { s: { url: 'https://example.test/mcp', oauth: 'yes' } } }), /oauth must be a boolean or an object/);
+  assert.throws(() => parse({ enabled: true, servers: { s: { url: 'https://example.test/mcp', oauth: {} } } }), /clientIdEnv/);
+  assert.throws(() => parse({ enabled: true, servers: { s: { url: 'https://example.test/mcp', oauth: { clientId: 'raw-id' } } } }), /clientIdEnv/);
+  assert.throws(() => parse({ enabled: true, servers: { s: { url: 'https://example.test/mcp', oauth: { clientIdEnv: 'MCP_CID', clientSecret: 'raw-secret' } } } }), /clientSecretEnv/);
+  assert.throws(() => parse({ enabled: true, servers: { s: { url: 'https://example.test/mcp', oauth: { clientIdEnv: 'MCP_CID', scopes: [] } } } }), /non-empty array/);
+  assert.throws(() => parse({ enabled: true, servers: { s: { url: 'https://example.test/mcp', oauth: { clientIdEnv: 'MCP_CID', scopes: ['a b'] } } } }), /whitespace/);
+  assert.throws(() => parse({ enabled: true, servers: { s: { url: 'https://example.test/mcp', oauth: { clientIdEnv: 'MCP_CID', callbackPort: 70000 } } } }), /TCP port/);
+  assert.throws(() => parse({ enabled: true, servers: { s: { url: 'https://example.test/mcp', elicitation: 'yes' } } }), /elicitation must be a boolean/);
+  assert.throws(() => parse({ enabled: true, servers: { s: { command: 'node', elicitation: true } } }), /Streamable HTTP/);
   assert.throws(() => parse({ enabled: true, servers: { s: { command: 'node', oauth: true } } }), /Streamable HTTP/);
   assert.throws(() => parse({
     enabled: true,
     servers: { s: { url: 'https://example.test/mcp', oauth: true, headers: { Authorization: 'MCP_HOST_TOKEN' } } },
+  }), /one HTTP credential/);
+  assert.throws(() => parse({
+    enabled: true,
+    servers: { s: { url: 'https://example.test/mcp', oauth: { clientIdEnv: 'MCP_CID' }, headers: { Authorization: 'MCP_HOST_TOKEN' } } },
   }), /one HTTP credential/);
   assert.throws(() => parse({ enabled: true, servers: { s: { command: 'node', env: { TOKEN: 'Bearer raw-value' } } } }), /environment variable/);
   assert.throws(() => parse({ enabled: true, servers: { s: { command: 'node', headers: { Authorization: TOKEN } } } }), /Streamable HTTP/);
@@ -216,6 +228,26 @@ test('MCP config is explicit, strict, and value-free', () => {
   assert.equal(accepted.mcp.servers.remote.url, 'http://127.0.0.1:9/mcp');
   const oauthEntry = parse({ enabled: true, servers: { remote: { url: 'https://example.test/mcp', oauth: true } } });
   assert.equal(oauthEntry.mcp.servers.remote.oauth, true);
+  const staticOAuthEntry = parse({
+    enabled: true,
+    servers: {
+      google: {
+        url: 'https://gmailmcp.googleapis.com/mcp/v1self',
+        oauth: {
+          clientIdEnv: 'GOOGLE_CID',
+          clientSecretEnv: 'GOOGLE_CSEC',
+          scopes: ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.readonly'],
+          callbackPort: 43195,
+        },
+      },
+    },
+  });
+  assert.deepEqual(staticOAuthEntry.mcp.servers.google.oauth, {
+    clientIdEnv: 'GOOGLE_CID',
+    clientSecretEnv: 'GOOGLE_CSEC',
+    scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+    callbackPort: 43195,
+  });
 });
 
 test('a disabled MCP block starts nothing and leaves the shipped tool set unchanged', { timeout: 30_000 }, async () => {

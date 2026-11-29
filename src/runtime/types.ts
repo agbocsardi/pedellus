@@ -279,6 +279,10 @@ export interface Gateway {
    * never to another chat or a sibling attachment.
    */
   readonly askSurfaces?: AskSurfaceRegistry;
+  /** True while `questionId` belongs to a live in-flight MCP form elicitation waiting for a tap. */
+  isPendingMcpElicitation?(questionId: string): boolean;
+  /** Resolve a live MCP form elicitation from a claimed question tap; returns true when consumed. */
+  resolveMcpElicitation?(questionId: string, optionId: "a" | "b" | "c" | "d"): boolean;
   conversationFor(sessionKey: string, context: Context): Promise<Conversation>;
   /**
    * Bounded, read-only background activity for one already-mapped conversation: its own live

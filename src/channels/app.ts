@@ -1353,6 +1353,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     }
     const sessionKey = sessionForThread(thread);
     let accepted = false;
+    let elicitationOption: "a" | "b" | "c" | "d" | undefined;
     let blocked: AppErrorCode | undefined;
     try {
       const conversation = await gateway.conversationFor(sessionKey, adapterContext);
@@ -1379,6 +1380,11 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
           }
           return;
         }
+        if (gateway.isPendingMcpElicitation?.(questionId) === true) {
+          elicitationOption = claim.result.optionId;
+          accepted = true;
+          return;
+        }
         if (doc.pending.length >= APP_LIMITS.maxPending) throw new Error(QUEUE_FULL);
         // Only the stored record's own label is admitted, never a client-supplied payload.
         doc.pending.push({
@@ -1398,11 +1404,14 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       return;
     }
     if (blocked !== undefined) return sendError(blocked);
+    if (elicitationOption !== undefined) {
+      gateway.resolveMcpElicitation?.(questionId, elicitationOption);
+    }
     // The reply precedes the state event; the app still treats the card as answered only once the
     // `question` event arrives (protocol v2, "Owner questions").
     sendOk({ accepted });
     pushEventsToSockets();
-    if (accepted) {
+    if (accepted && elicitationOption === undefined) {
       journalEvent("app.answered", { "send.key": `answer:${questionId}` });
       drain();
     }
