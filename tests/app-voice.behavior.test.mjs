@@ -72,6 +72,9 @@ test('app.voice.preset must name a configured model preset', () => {
   assert.throws(() => app(named, { apiKeyEnv: 'K', preset: 'slow' }), /app\.voice\.preset must name an entry in modelPresets/u);
   assert.throws(() => app(named, { apiKeyEnv: 'K', preset: 'default' }), /reserved name/u);
   assert.throws(() => app(BASE, { apiKeyEnv: 'K', preset: 'quick' }), /app\.voice\.preset requires named modelPresets/u);
+  assert.equal(app(named, { apiKeyEnv: 'K', summaryPreset: 'quick' }).voice.summaryPreset, 'quick');
+  assert.throws(() => app(named, { apiKeyEnv: 'K', summaryPreset: 'slow' }), /app\.voice\.summaryPreset must name an entry/u);
+  assert.throws(() => app(BASE, { apiKeyEnv: 'K', summaryPreset: 'quick' }), /app\.voice\.summaryPreset requires named modelPresets/u);
 });
 
 test('speech shaping speaks whole sentences without markdown, code or URLs', () => {
@@ -225,6 +228,146 @@ test('a call admits spoken turns as owner sends and speaks the answer, and a bar
     await fake.close();
   }
 });
+
+const handbackStore = {
+  rawConfig(raw) {
+    const { model, allowedModels: _allowed, ...rest } = raw;
+    return parseConfig({ ...rest, modelPresets: { chat: model, recap: { ...model, modelId: 'beta' } }, modelPreset: 'chat' }, '/tmp');
+  },
+};
+const isHandback = (event) => event.role === 'notice' && event.id.startsWith('notice:voice-handback:');
+const isSummaryRequest = (request) => request.system.startsWith('Write a brief plain-text record of this voice call:');
+
+async function handbackRequest(device, id, op, fields = {}) {
+  device.send({ type: 'req', id, op, ...fields });
+  await device.wait(() => device.response(id) !== undefined, `${op} reply`);
+  const response = device.response(id);
+  assert.equal(response.ok, true, JSON.stringify(response));
+  return response;
+}
+
+async function createCallFork(device) {
+  await handbackRequest(device, 'hello', 'hello', { v: 2, cursor: null });
+  await handbackRequest(device, 'anchor', 'send', { key: 'anchor', text: 'Before the call: inherited history.' });
+  const answer = () => device.events('message').find((event) => event.role === 'assistant' && event.key === 'anchor');
+  await device.wait(answer, 'committed fork anchor');
+  return (await handbackRequest(device, 'fork', 'thread.create', {
+    key: 'fork', title: '📞 Project call', from: { thread: 'main', messageId: answer().id },
+  })).thread;
+}
+
+test('handback waits for the call answer and returns to the recorded source with one passive note', { timeout: 30_000 }, async () => {
+  const fake = await fakeMistral({ utterances: [['What should we ship?']] });
+  try {
+    await withVoiceChannel('handback', {
+      configured: true, baseUrl: fake.url, voice: { summaryPreset: 'recap' }, store: handbackStore,
+    }, async ({ store, base, cookie }) => {
+      const device = deviceClient(base, cookie);
+      await device.open();
+      let call;
+      try {
+        const thread = await createCallFork(device);
+        const decoy = (await handbackRequest(device, 'decoy', 'thread.create', { key: 'decoy' })).thread;
+        const empty = await voiceClient(base, cookie);
+        try {
+          empty.send({ type: 'start', thread });
+          await empty.waitFor(({ type }) => type === 'ready', 'empty call ready');
+          empty.send({ type: 'end' });
+          await empty.waitClosed();
+        } finally {
+          empty.terminate();
+        }
+
+        store.script([
+          () => fauxAssistantMessage('[emotion=calm] Ship the small release. [sigh]'),
+          () => fauxAssistantMessage('Owner asked what to ship. Ship the small release.'),
+        ]);
+        const entered = store.gate.hold();
+        call = await voiceClient(base, cookie);
+        call.send({ type: 'start', thread, sourceThread: decoy, from: { thread: decoy } });
+        await call.waitFor(({ type }) => type === 'ready', 'call ready');
+        call.sendAudio(Buffer.alloc(3_200));
+        await call.waitFor((frame) => frame.type === 'heard' && frame.final, 'admitted speech');
+        await entered;
+        call.send({ type: 'end', thread: decoy, sourceThread: decoy });
+        await call.waitClosed();
+        assert.equal(store.captured.filter(isSummaryRequest).length, 0, 'still waiting on the call turn');
+        store.gate.release();
+        await device.wait(() => device.events('message').some(isHandback), 'handback notice');
+        const notices = device.events('message').filter(isHandback);
+        assert.deepEqual(notices.map(({ thread, text }) => [thread, text]), [
+          ['main', '📞 Call in “📞 Project call” (under 1 min): Owner asked what to ship. Ship the small release.'],
+        ]);
+        const summaries = store.captured.filter(isSummaryRequest);
+        assert.equal(summaries.length, 1);
+        assert.deepEqual(summaries[0].tools, []);
+        const transcript = userTexts(summaries)[0];
+        assert.match(transcript, /User: What should we ship\?[\s\S]*Assistant: Ship the small release\./u);
+        assert.doesNotMatch(transcript, /inherited history|Voice call:|\[emotion=|\[sigh\]/u);
+        assert.equal(store.captured.length, 3, 'the notice does not start a turn');
+        for (const [key, text] of [['first', 'Continue where we left off.'], ['second', 'One more thing.']]) {
+          await handbackRequest(device, key, 'send', { key, text });
+          await device.wait(() => device.events('settled').some((event) => event.key === key), 'source reply settled');
+          const modelText = userTexts(store.captured).at(-1);
+          if (key === 'first') {
+            assert.match(modelText, /Automatic summary of a voice call in thread "📞 Project call"/u);
+            assert.match(modelText, /Owner asked what to ship\. Ship the small release\./u);
+            assert.equal(device.events('message').find((event) => event.role === 'user' && event.key === key).text, text);
+          } else assert.equal(modelText, text);
+        }
+        assert.equal((await appState(store.gateway)).events.filter(isHandback).length, 1);
+      } finally {
+        store.gate.release();
+        call?.terminate();
+        await device.close();
+      }
+    });
+  } finally {
+    await fake.close();
+  }
+});
+
+for (const summaryEnabled of [true, false]) {
+  test(`socket close hands back honestly when ${summaryEnabled ? 'the model fails' : 'summaries are disabled'}`,
+    { timeout: 30_000 }, async () => {
+      const fake = await fakeMistral({ utterances: [['Hello from the call.']] });
+      try {
+        await withVoiceChannel(`handback-fallback-${summaryEnabled}`, {
+          configured: true, baseUrl: fake.url, voice: summaryEnabled ? { summaryPreset: 'recap' } : {}, store: handbackStore,
+        }, async ({ store, base, cookie }) => {
+          const device = deviceClient(base, cookie);
+          await device.open();
+          let call;
+          try {
+            const thread = await createCallFork(device);
+            store.script([
+              () => fauxAssistantMessage('Hello.'),
+              () => ({ ...fauxAssistantMessage('DO NOT PUBLISH'), stopReason: 'error' }),
+            ]);
+            call = await voiceClient(base, cookie);
+            call.send({ type: 'start', thread });
+            await call.waitFor(({ type }) => type === 'ready', 'call ready');
+            call.sendAudio(Buffer.alloc(3_200));
+            await call.waitFor((frame) => frame.type === 'heard' && frame.final, 'admitted speech');
+            call.terminate();
+            await call.waitClosed();
+            await device.wait(() => device.events('message').some(isHandback), 'fallback notice');
+            const notice = device.events('message').find(isHandback);
+            assert.equal(notice.thread, 'main');
+            const tail = summaryEnabled ? 'summary unavailable' : 'see the call thread';
+            assert.equal(notice.text, `📞 Call ended in “📞 Project call” (under 1 min); ${tail}.`);
+            assert.equal(store.captured.filter(isSummaryRequest).length, summaryEnabled ? 1 : 0);
+            assert.equal((await appState(store.gateway)).callSummaries, undefined);
+          } finally {
+            call?.terminate();
+            await device.close();
+          }
+        });
+      } finally {
+        await fake.close();
+      }
+    });
+}
 
 test('a call speaks text before a tool call, repeats equal replies, drops a callback and bounds captions', { timeout: 30_000 }, async () => {
   const callback = 'https://login.example/cb?state=s1&code=SECRET-CODE';

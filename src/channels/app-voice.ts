@@ -66,7 +66,17 @@ const realSchedule: VoiceSchedule = (run, ms) => {
   return () => clearTimeout(timer);
 };
 
-/** What the adapter offers a call: exactly the owner-send admission of one device. */
+export interface VoiceHangup {
+  readonly id: string;
+  readonly thread: string;
+  readonly watermark: number;
+  readonly durationMs: number;
+  /** True only if a spoken send committed, including one racing the hang-up. */
+  readonly admitted: Promise<boolean>;
+  readonly pendingKeys: readonly string[];
+}
+
+/** What the adapter offers a call: owner-send admission and notification of a hang-up. */
 export interface VoiceCallHost {
   /** Whether `thread` is an open thread that can take a send now. */
   threadOpen(thread: string): boolean;
@@ -83,6 +93,7 @@ export interface VoiceCallHost {
     readonly text: string;
     readonly interrupted: boolean;
   }): Promise<boolean>;
+  hangup?(call: VoiceHangup): void;
 }
 
 export interface VoiceCallOptions {
@@ -187,6 +198,9 @@ interface Call {
   finalizeTimer?: ReturnType<typeof setTimeout> | undefined;
   startTimer?: ReturnType<typeof setTimeout>;
   turns: number;
+  readyAt: number;
+  admitted: boolean;
+  readonly admissions: Map<string, Promise<boolean>>;
   /** Agent audio was sent and the app has not reported its playback drained since. */
   audible: boolean;
   /** Binary audio frames sent to the app; an `idle` counting fewer predates some of them. */
@@ -272,6 +286,17 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
     void call.tts?.then((tts) => tts.close(), () => undefined);
     call.socket.close(code);
     journalEvent("app.voice.ended", error === undefined ? {} : { reason: error });
+  };
+
+  const hangup = (call: Call): void => {
+    if (!call.ended && call.ready && call.thread !== undefined && (call.admitted || call.admissions.size > 0)) {
+      host.hangup?.({
+        id: call.id, thread: call.thread, watermark: call.watermark, durationMs: performance.now() - call.readyAt,
+        admitted: Promise.all(call.admissions.values()).then((results) => call.admitted || results.includes(true)),
+        pendingKeys: [...call.admissions.keys()],
+      });
+    }
+    end(call);
   };
 
   const openTts = (call: Call): Promise<MistralTts> => {
@@ -419,7 +444,7 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
     call.heard = "";
     call.heardOverflow = false;
     syncProgress(call);
-    if (call.ended || call.thread === undefined) return;
+    if (call.ended || !call.ready || call.thread === undefined) return;
     // Cutting an utterance could change what it is (a long URL cut short), so it is dropped whole.
     if (overflowed) {
       journalEvent("app.voice.utterance_dropped", { reason: "too_long" });
@@ -437,13 +462,17 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
     const interrupted = call.interruptedNext;
     call.interruptedNext = false;
     const answers = call.answerSentences;
-    let admitted = false;
-    try {
-      admitted = await host.admit({ deviceId: call.socket.deviceId, thread: call.thread, key, text, interrupted });
-    } catch (error) {
-      journalEvent("app.voice.admit_failed", {}, error);
-    }
+    const thread = call.thread;
+    const admission = (async () => host.admit({ deviceId: call.socket.deviceId, thread, key, text, interrupted }))()
+      .catch((error: unknown) => {
+        journalEvent("app.voice.admit_failed", {}, error);
+        return false;
+      });
+    call.admissions.set(key, admission);
+    const admitted = await admission;
+    call.admissions.delete(key);
     if (!admitted) return end(call, "thread");
+    call.admitted = true;
     armAck(call, answers);
     // The next utterance may be captioned already (its words arrived while this one was admitted).
     if (call.captioned > utterance) return;
@@ -520,6 +549,7 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
       return;
     }
     call.watermark = watermark;
+    call.readyAt = performance.now();
     call.ready = true;
     call.limitTimer = setTimeout(() => end(call, "limit"), config.maxCallMinutes * 60_000);
     call.limitTimer.unref?.();
@@ -549,7 +579,7 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
         syncProgress(call);
       }
     } else if (frame.type === "end") {
-      end(call);
+      hangup(call);
     } else {
       end(call, undefined, APP_CLOSE.protocol);
     }
@@ -588,6 +618,7 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
         socket, id: randomBytes(9).toString("base64url"), abort: new AbortController(), ready: false, ended: false,
         speech: Promise.resolve(), epoch: 0, heard: "", heardOverflow: false, turns: 0, audible: false,
         utterance: 0, captioned: -1, sentFrames: 0, interruptedNext: false, watermark: -1, finishedThrough: -1,
+        readyAt: 0, admitted: false, admissions: new Map(),
         queued: 0, inFlight: 0, answerSentences: 0,
       };
       // One call per gateway: the newer one wins, like a second stream for the same device.
@@ -606,7 +637,7 @@ export function createVoiceCalls(options: VoiceCallOptions): VoiceCalls {
         if (!call.ready || pcm.length % 2 !== 0) return end(call, undefined, APP_CLOSE.protocol);
         call.stt?.append(pcm);
       });
-      hooks.onClosed(() => end(call));
+      hooks.onClosed((fromPeer) => fromPeer ? hangup(call) : end(call));
     },
     listening(thread) {
       return callOn(thread) !== undefined;

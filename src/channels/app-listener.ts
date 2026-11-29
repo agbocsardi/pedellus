@@ -99,7 +99,7 @@ export interface AppVoiceSocket {
 export interface AppVoiceHooks {
   onText(handler: (frame: string) => void): void;
   onAudio(handler: (pcm: Buffer) => void): void;
-  onClosed(handler: () => void): void;
+  onClosed(handler: (fromPeer: boolean) => void): void;
 }
 
 /** The authority surface the adapter implements behind the listener. */
@@ -279,10 +279,11 @@ export async function startAppListener(options: {
     }
     let textHandler: ((frame: string) => void) | undefined;
     let audioHandler: ((pcm: Buffer) => void) | undefined;
-    let closeHandler: (() => void) | undefined;
+    let closeHandler: ((fromPeer: boolean) => void) | undefined;
     let didClose = false;
     /** Closed from this side: nothing received after it reaches the call. */
     let closing = false;
+    ws.on("error", () => { closing = true; });
     /** One outbound budget for text and audio; an app that stops reading is cut off at once. */
     const sendFrame = (data: string | Buffer, bytes: number): boolean => {
       if (ws.readyState !== WebSocket.OPEN) return true;
@@ -318,13 +319,13 @@ export async function startAppListener(options: {
     });
     ws.on("close", () => {
       didClose = true;
-      closeHandler?.();
+      closeHandler?.(!closing);
     });
     onVoiceSocket(voice, {
       onText(handler) { textHandler = handler; },
       onAudio(handler) { audioHandler = handler; },
       onClosed(handler) {
-        if (didClose) handler();
+        if (didClose) handler(!closing);
         else closeHandler = handler;
       },
     });

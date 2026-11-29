@@ -37,6 +37,14 @@ const CANONICAL_TAG = /\[(?:(emotion|pace)=([a-z-]+)|([a-z]+(?: [a-z]+)?))\]/gu;
 
 type TagKind = "emotion" | "pace" | "sound";
 
+/** Strip valid speech tags without changing other transcript text. */
+export function stripSpeechTags(text: string): string {
+  return text.replace(TAG_SHAPED, (bracket: string, key?: string, value?: string, words?: string) => {
+    const canonical = canonicalTag(bracket, key, value, words);
+    return canonical !== "" && (key !== undefined || isSound(bracket)) ? "" : bracket;
+  });
+}
+
 /** A valid tag's canonical form, `""` for an unknown `[key=value]`, the bracket itself otherwise. */
 function canonicalTag(bracket: string, key?: string, value?: string, words?: string): string {
   if (key !== undefined) {

@@ -1276,11 +1276,12 @@ export function parseConfig(value: unknown, baseDir = process.cwd()): PortConfig
     if (config.app.threadBadges === true && classifierModel === undefined) {
       throw new Error("app.threadBadges requires classifierModel");
     }
-    const voicePreset = config.app.voice?.preset;
-    if (voicePreset !== undefined) {
-      if (modelPresets === undefined) throw new Error("app.voice.preset requires named modelPresets");
-      if (!Object.hasOwn(modelPresets, voicePreset)) {
-        throw new Error("app.voice.preset must name an entry in modelPresets");
+    for (const field of ["preset", "summaryPreset"] as const) {
+      const preset = config.app.voice?.[field];
+      if (preset === undefined) continue;
+      if (modelPresets === undefined) throw new Error(`app.voice.${field} requires named modelPresets`);
+      if (!Object.hasOwn(modelPresets, preset)) {
+        throw new Error(`app.voice.${field} must name an entry in modelPresets`);
       }
     }
   }
@@ -1441,7 +1442,7 @@ function discordConfig(value: unknown): NonNullable<PortConfig["discord"]> {
 /** Exactly the accepted `app` keys; an unknown key is a typo that must not silently widen access. */
 const APP_KEYS = ["port", "staticRoot", "autoArchiveDays", "agentName", "avatarDir", "threadBadges", "push", "voice"] as const;
 const APP_VOICE_KEYS = [
-  "apiKeyEnv", "sttModel", "ttsModel", "voice", "streamingDelayMs", "maxCallMinutes", "preset",
+  "apiKeyEnv", "sttModel", "ttsModel", "voice", "streamingDelayMs", "maxCallMinutes", "preset", "summaryPreset",
 ] as const;
 
 /** `app.voice`: every field but the key variable has a documented default. */
@@ -1454,6 +1455,8 @@ export interface AppVoiceConfig {
   readonly maxCallMinutes: number;
   /** Named `modelPresets` entry the app selects on a call's own thread; absent keeps its model. */
   readonly preset?: string;
+  /** Named `modelPresets` entry for one optional, tool-free summary on hang-up. */
+  readonly summaryPreset?: string;
 }
 
 const VOICE_ID_PATTERN = /^[A-Za-z0-9._-]{1,80}$/u;
@@ -1485,6 +1488,9 @@ function appVoiceConfig(value: unknown): AppVoiceConfig {
     streamingDelayMs: delay,
     maxCallMinutes: minutes,
     ...(v.preset === undefined ? {} : { preset: modelPresetName(v.preset, "app.voice.preset") }),
+    ...(v.summaryPreset === undefined ? {} : {
+      summaryPreset: modelPresetName(v.summaryPreset, "app.voice.summaryPreset"),
+    }),
   });
 }
 /** Exactly the accepted `app.push` keys; the private key is an environment variable name. */

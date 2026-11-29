@@ -34,13 +34,12 @@ gateway voice session (src/channels/app-voice.ts)
   and open that thread behind the call screen. A refused or unconfirmed step (10 s each) ends the
   call with "Couldn’t open a thread for the call" before anything reached `/v1/voice`; a full
   side-thread list ends it with "Archive a side thread to start a call" before the microphone
-  is asked for. The original thread is untouched and stays selectable (the fork's origin chip
-  leads back to it). No gateway path is added: fork admission, presets and controls are the
-  existing reviewed ones (APP.md).
+  is asked for. The original thread stays selectable (the fork's origin chip leads back to it).
+  Creating a call thread uses the ordinary fork admission, presets and controls (APP.md).
 - **Authority.** A spoken utterance is admitted by the same `admitSend` as a typed `send` from the
   same paired device: same bounds, echo event, pending record, idempotency key and question
-  settlement. The voice socket grants nothing else. There is no second model, no speech-to-speech
-  brain and no audio in the transcript; only text reaches Durable.
+  settlement. The voice socket grants nothing else. During the call there is no second model or
+  speech-to-speech brain, and no audio reaches Durable.
 - **Input framing.** The pending (model-facing) text gets a fixed prefix saying the input was
   spoken, transcribed automatically (may be misheard) and that the reply will be read aloud, so it
   should be brief spoken prose without markdown, code or URLs, and that before any tool call it
@@ -112,6 +111,30 @@ spoken framing, and the delivery's live/answer/tool-step taps). App side: `pwa/a
 (the call) and `startCall` in `pwa/app/src/Chat.tsx` (the call thread). Offline check:
 `tests/app-voice.behavior.test.mjs`.
 
+## Handback
+
+After at least one spoken utterance was admitted, an owner hang-up (`end` or the app socket
+closing) queues one durable notice back in the thread recorded as the call fork's origin.
+The gateway never takes that destination from a voice frame. It skips and journals an admitted
+call with no origin (a plain new thread) or a source that is no longer open; it never posts in
+another thread instead. Empty calls, gateway shutdown, and gateway-initiated call termination
+(e.g. revocation, replacement, limits or provider failures) do not trigger handback.
+
+With `summaryPreset`, hang-up is the explicit owner action that authorizes one off-path model call.
+The gateway waits for the call thread's queued/in-flight work to settle, with a shared 60-second
+deadline for the wait and completion. The configured model gets only committed user/assistant
+text after the call became ready (up to the last 200 entries and 12,000 excerpt characters,
+with voice framing and speech tags removed). No tools, attachments, tool payloads, or retry.
+The receipt is `📞 Call in “<title>” (<duration>): <summary>`, bounded to 1,500 characters.
+Without the preset it reads `📞 Call ended in “<title>” (<duration>); see the call thread.`
+If a summary could not be made it reads `📞 Call ended in “<title>” (<duration>); summary unavailable.`
+
+The notice is published through the ordinary durable queue. In the same commit, a successful
+summary is retained as untrusted passive reference for the next ordinary owner message admitted
+to the source thread after publication. Up to four summaries per thread are retained; on that
+send, the same admission commit consumes the notes, omitting any older than an hour. It doesn't
+edit the owner's echo or start a turn on its own.
+
 ## Configuration
 
 ```json
@@ -119,7 +142,8 @@ spoken framing, and the delivery's live/answer/tool-step taps). App side: `pwa/a
   "voice": {
     "apiKeyEnv": "MISTRAL_API_KEY",
     "voice": "voice_3147",
-    "preset": "fast"
+    "preset": "fast",
+    "summaryPreset": "fast"
   }
 }
 ```
@@ -136,6 +160,7 @@ Absent `app.voice` keeps every voice code path unloaded, `hello` omits `voice` (
 | `streamingDelayMs` | `480` | STT `target_streaming_delay_ms` (80–1200 in steps of 80, or 2400) |
 | `maxCallMinutes` | `60` | A call is ended after this long |
 | `preset` | — | Name of a `modelPresets` entry (checked at load) the app selects on each call's own thread, ideally a fast one; absent keeps the thread's model |
+| `summaryPreset` | — | Name of a `modelPresets` entry (checked at load) for the optional handback summary; absent sends a notice without calling a model |
 
 English presets of `voxtral-mini-tts-3-0` (Mistral's voice list; `voices.search` in their API
 lists more): `voice_478` Sheila (US, F), `voice_447` Margaret (US, F), `voice_485` Rob (US, M),
@@ -210,6 +235,13 @@ Gateway → app:
 
 ## Known gaps
 
+- A crash before the handback notice is durably queued can lose it. Unknown summary outcomes
+  aren't retried at restart; a queued notice is published and retired atomically, never duplicated.
+  A full notice queue can also drop a handback (journaled).
+- The recap is based on written text, not what the owner actually heard. It may be incomplete,
+  and is omitted if the call thread receives a new input after hang-up before the excerpt can be
+  read, or if eight handbacks are already in flight. The notice names the call thread but does
+  not link to it: ordinary notices have no thread-link field.
 - The call thread forks at the newest answer: an input still running, or one that failed without
   an answer, is not in the fork, and its answer lands in the original thread. A step that fails
   after the thread was created leaves that thread as an ordinary empty side thread; so does a
