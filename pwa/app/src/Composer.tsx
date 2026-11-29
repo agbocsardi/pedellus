@@ -409,6 +409,15 @@ export function Composer({
             aria-label="Message"
             onChange={(e) => { setText(e.target.value); setSlashPick(0); setSlashHidden(false); }}
             onKeyDown={onKeyDown}
+            onPaste={(e) => {
+              // A pasted image (screenshot, copied image) becomes a pick like the attach button.
+              // Rich text from office apps carries a rendered image too; it pastes as text.
+              const pasted = [...e.clipboardData.files];
+              if (!store.uploads || !pasted.length || e.clipboardData.types.includes("text/plain")) return;
+              e.preventDefault();
+              setHint("");
+              addFiles(pasted);
+            }}
             enterKeyHint={FINE_POINTER ? "send" : "enter"}
           />
           {!running && canVoice && text.trim() === "" && files.length === 0 ? (
