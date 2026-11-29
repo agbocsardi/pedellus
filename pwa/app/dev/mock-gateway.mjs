@@ -165,7 +165,7 @@ const REACTIONS = ["👍", "👎", "❤️", "😂", "🤔", "🎉"];
 
 function isDurable(ev) {
   return ev.event === "message" || ev.event === "settled" || ev.event === "divider" ||
-    ev.event === "reaction" || ev.event === "thread" || ev.event === "question";
+    ev.event === "reaction" || ev.event === "read" || ev.event === "thread" || ev.event === "question";
 }
 
 function broadcast(ev) {
@@ -962,6 +962,17 @@ function onStream(ws, token) {
         if (!events.some((e) => e.event === "message" && e.thread === thread.info.id && e.id === message)) return invalid();
         reply(ws, frame.id, true);
         emit(thread, "reaction", { message, by: "owner", emoji });
+        break;
+      }
+      case "read": {
+        // The owner's read cursor per thread, shared by every device; only a rise is appended.
+        const { upTo } = frame;
+        if (!thread || !Number.isSafeInteger(upTo) || upTo < 1 || upTo > cursor) return invalid();
+        reply(ws, frame.id, true);
+        if (upTo > (thread.read ?? 0)) {
+          thread.read = upTo;
+          emit(thread, "read", { upTo });
+        }
         break;
       }
       case "answer": {

@@ -160,6 +160,7 @@ export type Request =
   | { type: "req"; id: string; op: "push.unsubscribe" }
   | { type: "req"; id: string; op: "answer"; thread: ThreadId; question: string; option: QuestionOptionId }
   | { type: "req"; id: string; op: "react"; thread?: ThreadId; message: string; emoji: Reaction | null }
+  | { type: "req"; id: string; op: "read"; thread: ThreadId; upTo: number }
   | { type: "req"; id: string; op: "tasks"; thread?: ThreadId }
   | { type: "req"; id: string; op: "task.cancel"; thread?: ThreadId; task: string };
 
@@ -225,6 +226,9 @@ export type ReactionEvent = {
   type: "event"; event: "reaction"; cursor: number; thread: ThreadId; message: string; by: "owner"; emoji: Reaction | null;
 };
 
+/** The owner read `thread` up to cursor `upTo` on some device; every device shares it (v2.md, Read state). */
+export type ReadEvent = { type: "event"; event: "read"; cursor: number; thread: ThreadId; upTo: number };
+
 export type TaskInfo = {
   id: string; kind: "worker" | "cron"; title: string;
   state: "running" | "queued" | "scheduled" | "done" | "failed" | "cancelled";
@@ -249,7 +253,7 @@ export type LoginEvent = { type: "event"; event: "login"; thread: ThreadId; serv
  */
 export type ModelEvent = { type: "event"; event: "model"; thread: ThreadId; preset: string | null; request?: string };
 
-export type DurableEvent = MessageEvent | SettledEvent | DividerEvent | ThreadEvent | QuestionEvent | ReactionEvent;
+export type DurableEvent = MessageEvent | SettledEvent | DividerEvent | ThreadEvent | QuestionEvent | ReactionEvent | ReadEvent;
 export type Event = DurableEvent | PreviewEvent | StatusEvent | ModelEvent | ActivityEvent | LoginEvent;
 export type ServerFrame = Response | Event;
 
@@ -276,7 +280,7 @@ export interface ResultMap {
   hello: HelloResult; send: SendResult; ack: NoResult; control: NoResult; ping: NoResult;
   threads: ThreadsResult; "thread.create": ThreadCreateResult; "thread.rename": NoResult; "thread.archive": NoResult;
   "push.key": PushKeyResult; "push.subscribe": NoResult; "push.unsubscribe": NoResult;
-  answer: AnswerResult; react: NoResult; tasks: TasksResult; "task.cancel": TaskCancelResult;
+  answer: AnswerResult; react: NoResult; read: NoResult; tasks: TasksResult; "task.cancel": TaskCancelResult;
 }
 /** The reply to one request op. Fields are as the gateway sends them; a client still checks them. */
 export type ResponseMap = {
@@ -456,7 +460,7 @@ export function validThreadBadge(value: unknown): value is ThreadBadge {
 const QUESTION_OPTION_IDS = ["a", "b", "c", "d"] as const;
 
 /**
- * One durable server event (`message`, `settled`, `divider`, `reaction`, `question`, `thread`), or
+ * One durable server event (`message`, `settled`, `divider`, `reaction`, `read`, `question`, `thread`), or
  * `undefined` when a required field is missing or malformed. Malformed optional fields are dropped
  * rather than refusing the event. The result holds only known fields, so it is safe to persist.
  */
@@ -498,6 +502,9 @@ export function parseDurableEvent(raw: unknown): DurableEvent | undefined {
     case "reaction":
       if (!isId(f.message) || f.by !== "owner" || (f.emoji !== null && !oneOf(f.emoji, REACTIONS))) return;
       return { type: "event", event: "reaction", cursor, thread, message: f.message, by: "owner", emoji: f.emoji };
+    case "read":
+      if (!isCursor(f.upTo) || f.upTo >= cursor) return;
+      return { type: "event", event: "read", cursor, thread, upTo: f.upTo };
     case "question": {
       if (!isText(f.id) || !LIMITS.questionIdPattern.test(f.id) || !isText(f.prompt) || !isText(f.expiresAt) ||
           !oneOf(f.state, ["open", "answered", "expired", "cancelled", "unknown"] as const) || !Array.isArray(f.options)) return;

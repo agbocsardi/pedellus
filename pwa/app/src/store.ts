@@ -2,6 +2,7 @@ import { DEFAULT_AGENT_NAME, QUEUE_CHANNEL } from "./db-constants";
 import {
   loadSnapshot, openAppDb, retireRecords, RETENTION,
   type AppDb, type Identity, type Outgoing, type OutgoingState, type PushState, type StoredFile, type ThreadCreate,
+  type ViewMark,
 } from "./db";
 import {
   MAIN_THREAD, parseDurableEvent,
@@ -93,6 +94,10 @@ export class Store {
   private pendingModels = new Map<ThreadId, string>();
   private unfinished = new Map<ThreadId, Set<string>>();
   private viewed = new Map<ThreadId, number>();
+  /** The gateway's shared read cursor per thread (v2.md, Read state), from `read` events. */
+  private sharedRead = new Map<ThreadId, number>();
+  /** Set by the connection: report a view mark above the shared read cursor to the gateway. */
+  onRead?: (thread: ThreadId, cursor: number) => void;
   /** Split messages by `${thread}\u0000${id}`: the parts received so far, keyed by `i`. */
   private splitMessages = new Map<string, { n: number; texts: Map<number, string> }>();
   private db: AppDb | null = null;
@@ -243,7 +248,10 @@ export class Store {
       }
     }
     for (const c of snap.creates) this.creates.set(c.key, c);
-    for (const v of snap.view) this.viewed.set(v.thread, v.cursor);
+    for (const v of snap.view) {
+      this.viewed.set(v.thread, v.cursor);
+      if (typeof v.shared === "number") this.sharedRead.set(v.thread, v.shared);
+    }
     if (typeof snap.openThread === "string") {
       this.ensureThread(snap.openThread);
       this.openThread = snap.openThread;
@@ -285,6 +293,8 @@ export class Store {
     if (this.seenCursors.has(ev.cursor)) return !!this.db && !this.durableWriteFailed;
     this.seenCursors.add(ev.cursor);
     this.cursor = Math.max(this.cursor ?? 0, ev.cursor);
+    // Read state lives in the view row, not the event log, so it outlasts local retention.
+    if (ev.event === "read") return this.applyRead(ev.thread, ev.upTo);
     let outgoing: Outgoing | undefined;
     let info: ThreadInfo | undefined;
     if (ev.event === "thread") {
@@ -702,7 +712,34 @@ export class Store {
     if (!this.replayReady || cursor <= (this.viewed.get(thread) ?? 0)) return;
     this.viewed.set(thread, cursor);
     this.changed(thread);
-    void this.db?.put("view", { thread, cursor }).catch(console.error);
+    void this.db?.put("view", this.viewMark(thread)).catch(console.error);
+    if (cursor > (this.sharedRead.get(thread) ?? 0)) this.onRead?.(thread, cursor);
+  }
+
+  /** Threads this device viewed past the gateway's shared read cursor, e.g. while offline. */
+  unsharedReads(): [ThreadId, number][] {
+    return [...this.viewed].filter(([thread, cursor]) => cursor > (this.sharedRead.get(thread) ?? 0));
+  }
+
+  private viewMark(thread: ThreadId): ViewMark {
+    const shared = this.sharedRead.get(thread);
+    return { thread, cursor: this.viewed.get(thread) ?? 0, ...(shared === undefined ? {} : { shared }) };
+  }
+
+  /** A `read` event: the owner saw `thread` up to `upTo` on some device. Only ever rises. */
+  private async applyRead(thread: ThreadId, upTo: number): Promise<boolean> {
+    if (upTo > (this.sharedRead.get(thread) ?? 0)) this.sharedRead.set(thread, upTo);
+    if (upTo > (this.viewed.get(thread) ?? 0)) this.viewed.set(thread, upTo);
+    this.changed(thread);
+    if (!this.db || this.durableWriteFailed) return false;
+    try {
+      await this.db.put("view", this.viewMark(thread));
+      return true;
+    } catch (err) {
+      this.durableWriteFailed = true;
+      console.error("event not persisted; acks stop", err);
+      return false;
+    }
   }
 
   status(thread: ThreadId): AgentStatus { return this.statuses.get(thread) ?? IDLE; }

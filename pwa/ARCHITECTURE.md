@@ -299,7 +299,7 @@ IndexedDB database `durable-app` (version 3):
 | `files` | Blob bytes for a queued send, until its turn is over |
 | `threads` | Thread metadata (`ThreadInfo`) |
 | `creates` | Offline `thread.create` keys |
-| `view` | Last viewed cursor per thread (unread state) |
+| `view` | Per thread: this device's view mark and the gateway's shared read cursor (`read` events, which never enter `events`) |
 | `settings` | `openThread`, `resumeCursor`, `identity` (device, agent, commands, presets, uploads), `push` |
 
 Retention (`RETENTION` in `src/db.ts`): only events at or below the replay

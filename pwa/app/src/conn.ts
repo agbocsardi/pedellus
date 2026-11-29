@@ -57,6 +57,8 @@ export class Connection {
   private ws: WebSocket | null = null;
   private nextId = 0;
   private pending = new Map<string, (res?: AnyReply) => void | Promise<void>>();
+  /** The highest `read.upTo` sent per thread whose reply is still owed. */
+  private readsInFlight = new Map<ThreadId, number>();
   private attempt = 0;
   private sending = new Set<string>();
   private creating = new Set<string>();
@@ -109,6 +111,7 @@ export class Connection {
     );
     document.addEventListener("visibilitychange", this.onVisible);
     addEventListener("online", this.onOnline);
+    store.onRead = (thread, cursor) => this.read(thread, cursor);
     this.offQueueChange = store.onQueueChange(() => {
       void store.reloadQueue().then(() => this.flushQueue()).catch(console.error);
     });
@@ -122,6 +125,7 @@ export class Connection {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.store.onRead) this.store.onRead = undefined;
     this.dead = true;
     clearInterval(this.pingTimer);
     clearTimeout(this.pingWatch);
@@ -237,6 +241,19 @@ export class Connection {
   react(thread: ThreadId, message: string, emoji: Reaction | null) {
     if (this.store.connState !== "open" || !this.store.canWrite(thread)) return;
     this.request({ type: "req", id: this.id(), op: "react", thread, message, emoji }, () => undefined);
+  }
+
+  /**
+   * Share one view mark (protocol v2, Read state). Fire and forget: the shared cursor follows the
+   * durable `read` event, and a mark not shared yet is resent on the next open stream.
+   */
+  read(thread: ThreadId, upTo: number) {
+    if (this.store.connState !== "open" || (this.readsInFlight.get(thread) ?? 0) >= upTo) return;
+    this.readsInFlight.set(thread, upTo);
+    const sent = this.request({ type: "req", id: this.id(), op: "read", thread, upTo }, () => {
+      if (this.readsInFlight.get(thread) === upTo) this.readsInFlight.delete(thread);
+    });
+    if (!sent) this.readsInFlight.delete(thread);
   }
 
   /** The VAPID public key to subscribe to; `unsupported` when push is off. */
@@ -455,6 +472,7 @@ export class Connection {
   private flushQueue() {
     if (this.disposed) return;
     this.flushOutgoing();
+    for (const [thread, cursor] of this.store.unsharedReads()) this.read(thread, cursor);
     for (const c of this.store.creates.values()) if (!c.failed) this.sendCreate(c);
   }
 
@@ -594,6 +612,7 @@ export class Connection {
       case "settled":
       case "divider":
       case "reaction":
+      case "read":
       case "question":
       case "thread": {
         // Only a well-formed durable event is stored; a malformed one from a broken gateway is
