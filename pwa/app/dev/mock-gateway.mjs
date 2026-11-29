@@ -1118,10 +1118,23 @@ function tone(rate, ms, hz) {
   return pcm;
 }
 
+/** Root mean square of PCM s16le, 0..32767. */
+function rms(pcm) {
+  const n = Math.floor(pcm.length / 2);
+  if (!n) return 0;
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    const v = pcm.readInt16LE(i * 2);
+    sum += v * v;
+  }
+  return Math.sqrt(sum / n);
+}
+
 /**
  * One fake call. `start` answers `ready`; every ~1 s of audio earns a caption (`heard`) and then
- * ~1.5 s of tone announced by a `format`, in 100 ms frames — the shape a real call has.
- * `idle` only notes the drain; `end` (or any close) hangs up.
+ * ~3 s of tone announced by a `format`, in 100 ms frames — the shape a real call has.
+ * Barge-in: ~0.5 s of loud audio (talking over the reply) before the app reports `idle` sends
+ * `stop`, cuts the tone and takes that audio as the next utterance. `end` (or any close) hangs up.
  */
 function onVoice(ws, token) {
   if (!VOICE) {
@@ -1137,6 +1150,11 @@ function onVoice(ws, token) {
   let started = false;
   let captured = 0;
   let speaking = false;
+  /** Audio was sent and the app has not reported `idle`: new speech is a barge-in. */
+  let playing = false;
+  let loud = 0;
+  /** The reply being streamed; replacing it stops the old one's frames. */
+  let speech = null;
   const send = (frame) => {
     if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(frame));
   };
@@ -1150,11 +1168,15 @@ function onVoice(ws, token) {
   const speak = () => {
     if (speaking) return;
     speaking = true;
-    const pcm = tone(VOICE_OUT_RATE, 1_500, 440);
+    playing = true;
+    const self = {};
+    speech = self;
+    const pcm = tone(VOICE_OUT_RATE, 3_000, 440);
     const frameBytes = (VOICE_OUT_RATE / 10) * 2; // 100 ms of s16le
     send({ type: "format", sampleRate: VOICE_OUT_RATE });
     let offset = 0;
     const step = () => {
+      if (speech !== self) return;
       if (ws.readyState !== ws.OPEN) {
         speaking = false;
         return;
@@ -1168,6 +1190,16 @@ function onVoice(ws, token) {
       later(100, step);
     };
     step();
+  };
+  const bargeIn = () => {
+    console.log(`voice call barge-in: ${device}`);
+    speech = null;
+    speaking = false;
+    playing = false;
+    loud = 0;
+    captured = 0;
+    send({ type: "stop" });
+    heard();
   };
   const heard = () => {
     if (speaking) return;
@@ -1190,6 +1222,14 @@ function onVoice(ws, token) {
       if (!started || data.length > VOICE_MAX_AUDIO_BYTES) {
         ws.close(4400);
         return;
+      }
+      // Talking over the reply (about -30 dBFS for half a second) interrupts it.
+      if (playing && rms(data) > 1_000) {
+        loud += data.length;
+        if (loud >= VOICE_IN_RATE) {
+          bargeIn();
+          return;
+        }
       }
       captured += data.length;
       // One second of speech (16 kHz s16le) is one utterance in the mock.
@@ -1229,7 +1269,9 @@ function onVoice(ws, token) {
       return;
     }
     if (frame?.type === "idle") {
-      // Playback drained on the app; the mock never interrupts, so nothing follows.
+      // Playback drained on the app: speech from here on is a new turn, not a barge-in.
+      playing = false;
+      loud = 0;
       console.log(`voice call idle: ${device}`);
       return;
     }
