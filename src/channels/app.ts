@@ -36,7 +36,7 @@ import { copyJson } from "@earendil-works/chord";
 import { withCancel, withoutAbortSignal, withTelemetry } from "@earendil-works/chord/context";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { journalEvent, observeOperation } from "../observability.js";
-import type { Conversation, ConversationId, EntryId, Harness, Submission, Tx } from "@earendil-works/pi-durable";
+import type { Conversation, ConversationId, EntryId, EntryRecord, Harness, Submission, Tx } from "@earendil-works/pi-durable";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { AppVoiceConfig, FollowUpMode } from "../config.js";
 import type { CronDeliveryRecord } from "../automation/cron-delivery.js";
@@ -100,6 +100,7 @@ import {
   resolveOwnerBusyMode,
   resolveSharedDeliveryGroup,
   SubmissionOrderQueue,
+  type PreviewFrame,
   type SubmissionSlot,
 } from "./turn-runtime.js";
 import { taskCancelReceipt, type AppTaskCancelResult, type AppTaskList } from "./app-tasks.js";
@@ -179,6 +180,8 @@ const PREVIEW_COALESCE_MS = 700;
 const ACTIVITY_COALESCE_MS = 400;
 /** Entries read per transcript page while deriving a turn's activity steps. */
 const ACTIVITY_SCAN_PAGE = 200;
+/** How far back an answer's generation is looked up for a voice call. */
+const VOICE_SCAN_PAGE = 200;
 const MAX_DELIVERY_FAILURES = 10;
 const SCHEDULED_SCAN_INTERVAL_MS = 2_000;
 const MAX_SCHEDULED_ACTIVE = 4;
@@ -781,6 +784,32 @@ async function readRunActivity(
   return tally;
 }
 
+/** A committed assistant message's text, and whether it ended in a tool call (voice taps). */
+function assistantText(entry: EntryRecord): { readonly text: string; readonly toolCalling: boolean } | undefined {
+  const message = entry.model?.[0] as { readonly role?: unknown; readonly content?: unknown } | undefined;
+  if (message?.role !== "assistant" || !Array.isArray(message.content)) return undefined;
+  let text = "";
+  let toolCalling = false;
+  for (const part of message.content as readonly { readonly type?: unknown; readonly text?: unknown }[]) {
+    if (part?.type === "text" && typeof part.text === "string") text += part.text;
+    else if (part?.type === "toolCall") toolCalling = true;
+  }
+  return { text, toolCalling };
+}
+
+/**
+ * The newest assistant entry before `entry` in the conversation's visible history, from one
+ * bounded page; `-1` when none is within it. Names the generation an answer finishes (VOICE.md).
+ */
+async function assistantBefore(conversation: Conversation, entry: EntryId, context: Context): Promise<number> {
+  const page = await conversation.commit((tx) => tx.scanEntries({
+    conversationId: conversation.id,
+    maxEntryId: (entry - 1) as EntryId,
+    order: "descending",
+  }, VOICE_SCAN_PAGE), context);
+  return page.items.find((item) => assistantText(item) !== undefined)?.id ?? -1;
+}
+
 export async function runApp(gateway: AppGateway, options: AppOptions, context: Context): Promise<void> {
   validateOptions(options);
   const now = options.now ?? (() => Date.now());
@@ -1011,6 +1040,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     admitSend: (deviceId, frame) => admitSend(deviceId, frame),
     closeDevice(deviceId) {
       sockets.get(deviceId)?.session.close(APP_CLOSE.unauthorized, "revoked");
+      voice?.closeDevice(deviceId);
     },
   });
   const threads = createAppThreads({
@@ -1465,7 +1495,10 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
   async function admitSend(
     deviceId: string | undefined,
     frame: Record<string, unknown>,
-    /** A spoken utterance from a voice call: framed for the model and always offered as a steer. */
+    /**
+     * A spoken utterance from a voice call: framed for the model and always offered as a steer,
+     * and refused unless `deviceId` is still a live device at the admission commit.
+     */
     spoken?: { readonly interrupted: boolean },
   ): Promise<SendAdmission> {
     const thread = parseThreadId(frame.thread === undefined ? APP_MAIN_THREAD : frame.thread);
@@ -1519,6 +1552,12 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       await mutateState(async (doc, tx) => {
         if (!openThread(doc, thread)) { blocked = "bad_request"; return; }
         if (threads.archiving(thread)) { blocked = "not_ready"; return; }
+        // Revocation commits on this same line, so a revoked device's call admits nothing more.
+        if (spoken !== undefined &&
+            !doc.devices.some((device) => device.id === deviceId && device.revokedAtMs === undefined)) {
+          blocked = "bad_request";
+          return;
+        }
         if (doc.sendKeys.some((entry) => entry.key === key)) return;
         if (doc.pending.some((entry) => entry.key === key && entry.notice !== true)) return;
         // A key whose echo is still in the log is a duplicate even if its window entry was pruned.
@@ -1860,6 +1899,26 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
         "pi.inbox": await tx.doc(InboxDoc, conversation.id),
       } });
     }, adapterContext);
+    /**
+     * The live generation is named by the newest committed assistant entry before it. When that
+     * entry is itself a tool-calling answer of this run, its text is that generation's final text,
+     * so a sentence held back at the end of a partial ("Let me check.") is spoken before the tool.
+     */
+    const tapVoice = (calls: VoiceCalls, entries: readonly EntryRecord[], live: PreviewFrame["live"]): void => {
+      const first = live?.run?.first as number | undefined;
+      let before = -1;
+      let newest: { readonly id: number; readonly text: string; readonly toolCalling: boolean } | undefined;
+      for (const entry of entries) {
+        const message = assistantText(entry);
+        if (message === undefined) continue;
+        if (newest !== undefined) before = newest.id;
+        newest = { id: entry.id, ...message };
+      }
+      if (newest !== undefined && newest.toolCalling && first !== undefined && newest.id >= first) {
+        calls.final(thread, newest.id, before, newest.text);
+      }
+      calls.live(thread, newest?.id ?? -1, liveGenerationText(live));
+    };
     // One preview per run: the run's first input owns the single live preview and activity stream.
     const watcher = await createPreviewWatcher({
       conversation,
@@ -1873,8 +1932,8 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
         if (frame.live?.run?.first !== undefined) activityFrom = frame.live.run.first as EntryId;
         if (frame.ownsRun) {
           queueActivity();
-          // A call speaks every committed partial, not the coalesced preview.
-          voice?.live(thread, liveGenerationText(frame.live));
+          // A call speaks every committed partial, not the coalesced preview (VOICE.md, Output).
+          if (voice?.listening(thread) === true) tapVoice(voice, view.entries, frame.live);
         }
       },
       ...(signal === undefined ? {} : { signal }),
@@ -1935,7 +1994,11 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       const message = answer?.model?.[0] as AssistantMessage | undefined;
       const answerText = message?.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("") ?? "";
       const text = answerText.trim() === "" ? "The assistant returned no text response." : answerText;
-      voice?.answer(thread, answerText);
+      if (voice?.listening(thread) === true) {
+        // Every input of a run settles with the same answer entry; the call speaks it once.
+        const after = await assistantBefore(conversation, settled.answer, adapterContext).catch(() => undefined);
+        if (after !== undefined) voice.final(thread, settled.answer, after, answerText);
+      }
       // The final complete step list goes out before the answer, which carries it too.
       const steps = await finalActivity(settled.answer);
       if (steps !== undefined) sendActivity(steps);

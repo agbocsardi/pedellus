@@ -28,6 +28,9 @@ import { VOICE, type AttachmentInfo } from "./generated/protocol-v2.js";
 /** A refused upload body is read at most this far before the connection is dropped. */
 const REFUSED_BODY_DRAIN_BYTES = 64 * 1024;
 
+/** Agent audio queued on a voice socket beyond this means the app stopped reading (over a minute at 24 kHz). */
+const VOICE_MAX_BUFFERED_AUDIO_BYTES = 4 * 1024 * 1024;
+
 const HOST = "127.0.0.1";
 const NOT_FOUND_BODY = JSON.stringify({ error: "not_found" });
 const PAIR_ERRORS: Readonly<Record<string, [number, string]>> = Object.freeze({
@@ -79,7 +82,8 @@ export interface AppDeviceSession {
 export interface AppVoiceSocket {
   readonly deviceId: string;
   sendText(text: string): void;
-  sendAudio(pcm: Buffer): void;
+  /** `false` (nothing sent) when the app is not reading what was already sent. */
+  sendAudio(pcm: Buffer): boolean;
   close(code: number, reason?: string): void;
   isOpen(): boolean;
 }
@@ -246,6 +250,9 @@ export async function startAppListener(options: {
       return;
     }
     sockets.handleUpgrade(request, socket as never, head, (ws) => {
+      // Registered before any await: a receive error (a bad frame, an oversized message) is then
+      // a close like any other, never an unhandled 'error' event. The error itself is not logged.
+      ws.on("error", () => ws.terminate());
       const handOff = path === "/v1/voice" ? handOffVoice : handOffStream;
       void handOff(ws, request).catch(() => undefined);
     });
@@ -274,7 +281,10 @@ export async function startAppListener(options: {
         if (ws.readyState === WebSocket.OPEN) ws.send(text);
       },
       sendAudio(pcm) {
-        if (ws.readyState === WebSocket.OPEN) ws.send(pcm, { binary: true });
+        if (ws.readyState !== WebSocket.OPEN) return true;
+        if (ws.bufferedAmount > VOICE_MAX_BUFFERED_AUDIO_BYTES) return false;
+        ws.send(pcm, { binary: true });
+        return true;
       },
       close(code, reason) {
         ws.close(code, reason);
