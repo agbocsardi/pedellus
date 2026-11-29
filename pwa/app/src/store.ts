@@ -8,6 +8,7 @@ import {
   type ActivityEvent, type CommandInfo, type DurableEvent, type LoginEvent, type ModelEvent, type PresetInfo,
   type Reaction, type StatusEvent, type ThreadId, type ThreadInfo, type ThreadOrigin,
 } from "./protocol";
+import { withoutSpeechTags } from "./speech-tags";
 
 export type { Outgoing, OutgoingState, PendingFile, PushState, ThreadCreate } from "./db";
 export type ConnState = "offline" | "connecting" | "replaying" | "open";
@@ -458,7 +459,7 @@ export class Store {
       if (previous === undefined || ev.cursor > previous.cursor) seen.set(ev.message, { emoji: ev.emoji, cursor: ev.cursor });
     }
     if (ev.event === "message") {
-      const text = normalize(ev.text);
+      const text = normalize(ev.role === "assistant" ? withoutSpeechTags(ev.text) : ev.text);
       this.searchText.set(ev.cursor, { text, lower: text.toLowerCase() });
       this.searchCache = undefined;
       if (ev.part) this.absorbPart(ev.thread, ev.id, ev.part.n, ev.part.i, ev.text);

@@ -13,6 +13,7 @@ import {
 import { QuestionCard } from "./Question";
 import { Reactions } from "./Reactions";
 import type { Sheet } from "./Sheets";
+import { withoutSpeechTags } from "./speech-tags";
 import type { Outgoing, OutgoingState, Store } from "./store";
 import { ThreadSignals } from "./ThreadList";
 import { Icon, REMOVE_ICON } from "./ui";
@@ -215,21 +216,25 @@ function OriginCard({ store, origin, onJump }: {
   const source = store.threads.get(origin.thread);
   const sourceMessage = store.events.get(origin.thread)?.find((ev): ev is MessageEvent =>
     ev.event === "message" && ev.id === origin.messageId);
+  const sourceText = sourceMessage?.role === "assistant" ? withoutSpeechTags(sourceMessage.text) : sourceMessage?.text ?? "";
   const sourceTitle = origin.thread === MAIN_THREAD ? "Main" : source?.title ?? "another thread";
   return (
     <div className="msg origin-card-wrap">
       <button className="origin-card" onClick={() => onJump(sourceMessage?.cursor)}>
         <b>Started from {sourceTitle}</b>
-        <span>{sourceMessage?.text.slice(0, 220).trim() || "Original message not cached."}
-          {(sourceMessage?.text.length ?? 0) > 220 ? "…" : ""}</span>
+        <span>{sourceText.slice(0, 220).trim() || "Original message not cached."}
+          {sourceText.length > 220 ? "…" : ""}</span>
       </button>
     </div>
   );
 }
 
-/** Markdown is the expensive part of a row; it re-renders only when its text changes. */
+/**
+ * Markdown is the expensive part of a row; it re-renders only when its text changes. Voice-call
+ * speech tags are hidden here only; the stored text keeps them.
+ */
 const MessageBody = memo(function MessageBody({ text }: { text: string }) {
-  return <Streamdown mode="static">{text}</Streamdown>;
+  return <Streamdown mode="static">{withoutSpeechTags(text)}</Streamdown>;
 });
 
 function EventRow({ ev, text, partial, store, conn, thread, last, forks, onActions, onRetry, onOpenArtifact, openArtifactId }: {
