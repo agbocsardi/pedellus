@@ -165,7 +165,10 @@ Gateway → app:
   (the call ends as `"limit"`; no error frame can reach an app that is not reading); microphone
   audio Mistral has not taken (1 MiB queued) fails transcription (`"provider"`). Provider messages
   are capped at 8 MiB and a WAV header at 64 KiB, however it arrives; a generation that ends
-  (`speech.audio.done`) inside its header fails that speech session.
+  (`speech.audio.done`) inside its header fails that speech session. The app plays what it has
+  read, so it bounds its own queue: more than 30 s of agent audio waiting to play (speech faster
+  than realtime, or an audio context that stopped running) hangs up with "Call audio fell too
+  far behind".
 - A hang-up while the provider sessions are still opening abandons their handshakes.
 - A receive error on `/v1/voice` or `/v1/stream` (an oversized or invalid frame) closes that
   socket; it is not logged.

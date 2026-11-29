@@ -23,6 +23,7 @@ export type VoiceFailure =
   | "microphone" // the microphone was refused or unavailable
   | "micLost" // the microphone track ended mid-call (unplugged, revoked, taken by another app)
   | "audio" // the audio context would not start
+  | "playback" // agent audio piled up faster than it could play (or the audio context stalled)
   | "network" // the socket failed or closed without saying why
   | "unsupported"; // no WebSocket, no AudioWorklet, or no secure context to run one
 
@@ -43,6 +44,12 @@ export type VoiceSnapshot = {
 const DEFAULT_OUTPUT_RATE = 24_000;
 /** Playback starts this far ahead after an empty queue, so the chunks behind it never gap. */
 const SCHEDULE_LEAD_S = 0.06;
+/**
+ * The most agent audio that may wait to be played. Speech arriving faster than realtime, or a
+ * context that stopped running, would otherwise queue buffers without end (the gateway's socket
+ * budget only sees unread frames, and these were read): past it the call ends.
+ */
+const MAX_QUEUED_S = 30;
 /** Worklet chunk: 100 ms of input, i.e. 1600 samples and the 3200 bytes the gateway expects. */
 const CAPTURE_CHUNK = 1_600;
 /**
@@ -213,6 +220,8 @@ export class VoiceCall {
     // The socket and both sides of the audio context first, while the gesture is still on:
     // the microphone prompt below may take as long as the owner does.
     this.openSocket();
+    // A socket that could not even be created ended the call; nothing else may be opened.
+    if (this.closed) return;
     this.holdScreen();
     document.addEventListener("visibilitychange", this.onHide);
     let ctx: AudioContext;
@@ -304,13 +313,18 @@ export class VoiceCall {
     const out = buffer.getChannelData(0);
     for (let i = 0; i < samples; i++) out[i] = pcm[i] / 32_768;
 
-    const source = ctx.createBufferSource();
-    source.buffer = buffer;
-    source.connect(output);
     // Back to back while the queue runs; the lead only after it ran dry (start or underrun),
     // so arrival jitter never turns into gaps between chunks.
     const now = ctx.currentTime;
     const at = this.nextTime > now ? this.nextTime : now + SCHEDULE_LEAD_S;
+    if (at + buffer.duration - now > MAX_QUEUED_S) {
+      this.send({ type: "end" });
+      this.finish("playback");
+      return;
+    }
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(output);
     this.nextTime = at + buffer.duration;
     this.sources.add(source);
     this.played = true;

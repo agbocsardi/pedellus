@@ -23,6 +23,7 @@ const FAILURE_TEXT: Record<VoiceFailure, string> = {
   microphone: "Microphone access was denied",
   micLost: "The microphone stopped",
   audio: "Call audio couldn’t start",
+  playback: "Call audio fell too far behind",
   network: "The call lost its connection",
   unsupported: "This browser can’t make voice calls",
 };
