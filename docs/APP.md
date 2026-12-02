@@ -155,7 +155,8 @@ forks a validated open app chat at a committed message; admission resolves that 
 typed committed transcript entry equal to the native fork cutoff, per exact session key, at
 creation and reopen. The fork inherits only the context through that message, records `origin`,
 and receives the same ordinary chat policy. A queued echo, host notice, or isolated cron reply
-has no entry in that chat and cannot be forked. No other kind of fork receives chat authority. There is no per-device conversation. The registry and log live in the
+has no committed user or assistant message in that chat and cannot be forked (an isolated cron
+reply's model-facing copy, CRON.md *Origin transcript copy*, is not a fork anchor). No other kind of fork receives chat authority. There is no per-device conversation. The registry and log live in the
 `app:channel-state` conversation (`nanobot.app-state`), never in a plaintext sidecar.
 
 `threads` returns `main`, every open thread and the 200 most recently active archived threads,

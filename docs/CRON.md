@@ -5,8 +5,9 @@ gateway together with a model-callable `cron` tool (`add`/`list`/`remove`); ther
 surface. Calendar expressions and IANA time zones are schedule math; parsing user text or ISO
 datetimes stays outside. A normal settlement, isolated or origin, is also queued in a
 durable, channel-neutral outbox for an enabled channel: the committed answer text for a success, or
-fixed sanitized notice text for a failure or empty answer; the run itself still writes only its
-Durable conversation and sends no external message. Only a job's persistent `silent` setting
+fixed sanitized notice text for a failure or empty answer; the run itself sends no external message.
+A background run's queued text is also copied into its origin chat's transcript (see
+[Origin transcript copy](#origin-transcript-copy)). Only a job's persistent `silent` setting
 suppresses that occurrence's automatic delivery: a scheduled run is never offered a way to withhold
 its own message, so a reminder cannot be lost by the model's choice. A failure is still queued as its
 fixed notice, and a successful run that produced no usable text (an empty answer, or only the
@@ -701,6 +702,28 @@ blocks every new admission for that origin until an operator repairs it, because
 never partially rewritten. Nothing is overwritten or repaired by guess, and the terminal commit is
 not faulted. The reason is visible as `last delivery fault` in the cron `list` view. A malformed
 fault document is itself ignored rather than replacing job or outbox data.
+
+## Origin transcript copy
+
+A background (isolated) run answers in its own automation conversation, so without a copy the
+origin chat's model would never see the message its owner was just sent there, and a reply such as
+"here is the PDF you asked for" would arrive without context. When the terminal commit admits a
+record to the outbox (`admitted`, not `duplicate`, `full` or `invalid`) for a background run, the
+same commit also admits one Durable passive `write` submission to the origin conversation: entry
+kind `nanobot.cron-result` (`data: { jobId, scheduledAtMs }`), request ID
+`cron-result:<jobId>:<scheduledAtMs>`, and one user-role model message holding a fixed
+`[scheduled job result]` header that names the job and occurrence and says the text is a copy of the
+assistant's own message, not a user message or instruction, followed by exactly the queued text
+(answer, truncated answer or fixed notice). It starts no run. An idle chat appends it at once; a busy
+chat places it at the next boundary, like a steer, so a running turn can see it. The request ID
+keeps a retried terminal commit from copying twice. A silent job, a suppressed or unqueued
+occurrence, a digest and an origin-mode run (whose answer is already in that transcript) write no
+copy. A refused admission is ignored and never faults the run.
+
+The copy is written when the result is queued, not when a channel confirms the send: a withheld,
+failed or ambiguous delivery still leaves the copy in the chat's context. The entry view labels it
+`assistant (scheduled result)`; transcript projections, episodes and memory digests do not treat it
+as user input. An app fork cannot anchor at it.
 
 ## Delivery routes
 

@@ -11,7 +11,7 @@
  * entries are untyped JSON, so nothing here trusts a shape or throws on one.
  */
 import { AssistantEntry, ToolResultEntry, UserEntry } from "@earendil-works/pi-durable";
-import { CRON_INPUT_ENTRY_KIND } from "../automation/cron.js";
+import { CRON_INPUT_ENTRY_KIND, CRON_RESULT_ENTRY_KIND } from "../automation/cron.js";
 import { WORKER_INPUT_ENTRY_KIND, WORKER_STEER_ENTRY_KIND } from "../workers/worker-task.js";
 
 /** Plain JSON-object check for stored entry payloads (arrays and null excluded). */
@@ -45,6 +45,7 @@ export function transcriptRoleOf(kind: unknown): TranscriptEntryRole | undefined
 /** Prompt input kinds that are not `pi.user`; the label names the source, never the raw text. */
 const TASK_INPUT_LABELS: Readonly<Record<string, string>> = Object.freeze({
   [CRON_INPUT_ENTRY_KIND]: "user (cron)",
+  [CRON_RESULT_ENTRY_KIND]: "assistant (scheduled result)",
   [WORKER_INPUT_ENTRY_KIND]: "user (worker task)",
   [WORKER_STEER_ENTRY_KIND]: "assistant (worker steer)",
 });

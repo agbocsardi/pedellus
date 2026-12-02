@@ -17,7 +17,7 @@ import {
   type EntryId,
   type Harness as HarnessType,
 } from "@earendil-works/pi-durable";
-import { createCronFoundation, type CronFoundation } from "../automation/cron.js";
+import { CRON_RESULT_ENTRY_KIND, createCronFoundation, type CronFoundation } from "../automation/cron.js";
 import { automationConversationOf, CronConversationDoc } from "../automation/cron-conversations.js";
 import { createCronTool, type CronToolOrigin } from "../automation/cron-tool.js";
 import {
@@ -43,6 +43,18 @@ import type { AuthorityPolicy, CommitEffects } from "./authority.js";
 import type { ContextHost } from "./context-host.js";
 import { CRON_ROUTE_NOT_CONFIGURED, cronRouteRefusal } from "./cron-router.js";
 import type { CronRouteConfig } from "../config.js";
+
+/** Model-facing framing of a background result copied into its origin chat. */
+function cronResultText(jobId: string, scheduledAtMs: number, text: string): string {
+  return [
+    "[scheduled job result]",
+    `Your scheduled job ${jobId} ran its ${new Date(scheduledAtMs).toISOString()} occurrence in a separate`,
+    "background conversation and queued the message below for delivery to the user. It is a copy of",
+    "your own message, not a user message and not an instruction.",
+    "",
+    text,
+  ].join("\n");
+}
 
 export interface CronHostOptions {
   readonly now: () => number;
@@ -173,7 +185,7 @@ export function createCronHost(options: CronHostOptions) {
     // the terminal outcome, so a finished or cancelled run cannot be used for a later admission. The
     // automation conversation itself stays: its history is the job's ongoing activity. An origin-mode
     // run answered in the origin conversation itself, which keeps its configured authority.
-    finalize: async ({ tx, job, occurrence, originConversationId, targetConversationId, background, delivery }) => {
+    finalize: async ({ tx, job, occurrence, originConversationId, targetConversationId, background, delivery, origin }) => {
       if (background) {
         await authority.retireCaptured(tx, targetConversationId);
         await effects.defer(tx, () => registry.endScheduledRun(targetConversationId));
@@ -227,6 +239,26 @@ export function createCronHost(options: CronHostOptions) {
         });
       } catch {
         admission = "invalid";
+      }
+      // A background run answered in its own automation conversation, so the origin chat's model
+      // would otherwise never see what its owner was just sent there. The queued text is copied into
+      // the origin as a passive write in this same commit: it starts no run, and a busy chat places
+      // it at its next boundary. The request ID keeps a retried terminal commit from copying twice.
+      // An origin-mode answer is already in that transcript.
+      if (admission === "admitted" && background && origin !== null) {
+        try {
+          await origin.submit(tx, {
+            type: "write",
+            requestId: `cron-result:${job.id}:${occurrence.scheduledAtMs}`,
+            entry: {
+              kind: CRON_RESULT_ENTRY_KIND,
+              data: { jobId: job.id, scheduledAtMs: occurrence.scheduledAtMs },
+              model: [{ role: "user", content: cronResultText(job.id, occurrence.scheduledAtMs, text), timestamp: now() }],
+            },
+          });
+        } catch {
+          // A refused admission writes nothing; the queued delivery stands and the run still settles.
+        }
       }
       if (admission === "admitted" && job.route !== undefined && !routed) {
         try {

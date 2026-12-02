@@ -461,6 +461,11 @@ test('isolated-mode delivery remains admitted for a Telegram origin', { timeout:
     assert.equal(records.length, 1);
     assert.equal(records[0].text, 'ISOLATED-RESULT');
     assert.equal(records[0].status, 'pending');
+    // The queued result is also copied once into the origin chat's own model context.
+    const copied = (await chat.context(context)).messages
+      .filter((message) => message.role === 'user' && JSON.stringify(message.content).includes('ISOLATED-RESULT'));
+    assert.equal(copied.length, 1, 'the origin chat model sees the scheduled result once');
+    assert.match(JSON.stringify(copied[0].content), /\[scheduled job result\]/);
     // The settled isolated target retires its captured authority with its terminal commit.
     const jobs = await store.gateway.harness.snapshot(CronJobsDoc, chat.id, context);
     const capture = await store.gateway.harness.snapshot(
