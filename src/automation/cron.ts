@@ -58,6 +58,11 @@ export class CronRequestError extends TypeError {}
 export const CRON_EXTENSION_NAME = "nanobot.cron";
 /** Entry kind for a scheduled input placed by the cron run. */
 export const CRON_INPUT_ENTRY_KIND = "nanobot.cron";
+/**
+ * A background run's queued channel result, copied into its origin chat as a passive write so the
+ * chat's own model context holds what the owner was sent there. It starts no run.
+ */
+export const CRON_RESULT_ENTRY_KIND = "nanobot.cron-result";
 export const CRON_TIMER_TASK_NAME = "nanobot.cron.timer";
 export const CRON_RUN_TASK_NAME = "nanobot.cron.run";
 export const CRON_JOBS_KIND = "nanobot.cron.jobs";
@@ -346,6 +351,11 @@ export interface CronFinalization {
    * commit as `lastOutcome`, without re-running or re-reading the model.
    */
   readonly delivery: CronRunDelivery | null;
+  /**
+   * The origin conversation, bound to this run's invocation, when `delivery` is present. A host may
+   * admit a passive write to it in this same commit (before any table write of the commit).
+   */
+  readonly origin: ConversationHandle | null;
 }
 /**
  * One normal run settlement. `answerEntryId` identifies the committed final assistant entry in the
@@ -1016,12 +1026,14 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
     occurrence: CronOccurrenceInput,
     delivery: CronRunDelivery | null,
     context: Context,
+    origin: ConversationHandle | null = null,
   ): Promise<void> => {
     if (finalize === undefined) return;
     await finalize({
       tx, job, occurrence, originConversationId, targetConversationId,
       background: targetConversationId !== originConversationId,
       delivery,
+      origin,
     }, context);
   };
 
@@ -1568,6 +1580,9 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
     settlement: WaitSettlement, targetConversationId: ConversationId, context: Context,
   ): Promise<void> {
     const now = runtime.now();
+    // Bound to this invocation, so the host can copy a background result into the origin chat in the
+    // terminal commit below.
+    const origin = await runtime.conversation(conversationId, context) ?? null;
     await runtime.commit(async (tx) => {
       const doc = await tx.doc(CronJobsDoc, conversationId);
       // A one-off run leaves the catch-all queue in the same commit as its outcome, whatever the
@@ -1624,7 +1639,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
         status: settlement.status,
         error: settlement.error,
         answerEntryId: settlement.answerEntryId,
-      }, context);
+      }, context, origin);
       return terminalCompleted<CronRunCheckpoint, CronRunResult>(
         runResult(
           input,
