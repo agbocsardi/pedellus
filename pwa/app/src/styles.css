@@ -699,6 +699,14 @@ input#pair-code {
   margin: 4px 4px 0 0;
   font-variant-numeric: tabular-nums;
 }
+/* An answer's time, in its control row; a user message shows it in its delivery line. */
+.msg-time {
+  align-self: center;
+  padding-inline: 2px;
+  font-size: 0.7rem;
+  color: var(--muted-ink);
+  font-variant-numeric: tabular-nums;
+}
 .deliv-icon svg {
   width: 15px;
   height: 15px;

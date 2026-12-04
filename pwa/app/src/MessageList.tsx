@@ -278,6 +278,7 @@ function EventRow({ ev, text, partial, store, conn, thread, last, forks, onActio
       {/* One control row per message: the reaction control sits beside ⋯, not on its own line. */}
       {anchor && (ev.role === "user" || ev.role === "assistant") &&
         <Reactions store={store} conn={conn} thread={thread} messageId={ev.id} />}
+      {anchor && ev.role === "assistant" && clock(ev.at) && <span className="msg-time">{clock(ev.at)}</span>}
       {forks?.map((t) => <button key={t.id} className="fork-chip" onClick={() => store.selectThread(t.id)}>
         <span aria-hidden="true">↳</span><span className="fork-title">{t.title}</span>
         <ThreadSignals store={store} thread={t.id} />
