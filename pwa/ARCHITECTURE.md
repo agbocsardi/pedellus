@@ -281,7 +281,7 @@ Main thread plus owner-created side threads, in one window.
 - **Copying text**: a copy button on each user and assistant message opens its
   text full screen, selectable, with "Copy all" for the message's source text.
   On touch screens the list itself is not selectable, since a selection left
-  behind a modal sheet stranded iOS.
+  behind a modal sheet once stranded iOS.
 - **Notifications**: the "Notifications" row in the thread menu asks for
   permission on tap and hides itself when the gateway has no push configured.
 - **No swipe navigation and no long-press gestures**: edge swipes collide with

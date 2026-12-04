@@ -902,8 +902,8 @@ input#pair-code {
 [data-message-id] {
   -webkit-touch-callout: none;
 }
-/* On a touch screen a long press opens the message actions; native selection there left iOS
-   stuck with a selection under the modal sheet. Text is selected in the text viewer instead. */
+/* A native selection in the list once left iOS stuck under a modal sheet; on a touch screen
+   text is selected in the text viewer instead. */
 @media (pointer: coarse) {
   [data-message-id] {
     -webkit-user-select: none;
