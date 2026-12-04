@@ -133,11 +133,11 @@ function ArtifactCard({ file, onOpen, inViewer }: {
 }
 
 /**
- * The full-screen dialog an artifact or an image opens in: a dialog, not a route, so
- * there is no swipe and the page behind stays put.
+ * The full-screen dialog an artifact, an image or a message's text opens in: a dialog, not
+ * a route, so there is no swipe and the page behind stays put.
  */
-function Viewer({ file, label, onClose, children }: {
-  file: AttachmentView; label: string; onClose: () => void; children: ReactNode;
+export function Viewer({ title, label, action, onClose, children }: {
+  title: string; label: string; action: ReactNode; onClose: () => void; children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const close = useRef<HTMLButtonElement>(null);
@@ -163,8 +163,8 @@ function Viewer({ file, label, onClose, children }: {
           <button ref={close} className="artifact-close" onClick={onClose} aria-label="Close">
             <Icon d={REMOVE_ICON} />
           </button>
-          <h2 className="artifact-view-title">{file.name}</h2>
-          <DownloadAction file={file} />
+          <h2 className="artifact-view-title">{title}</h2>
+          {action}
         </header>
         {children}
       </div>
@@ -179,7 +179,7 @@ function Viewer({ file, label, onClose, children }: {
  */
 export function ArtifactViewer({ file, onClose }: { file: AttachmentView; onClose: () => void }) {
   return (
-    <Viewer file={file} label={`${file.name} artifact`} onClose={onClose}>
+    <Viewer title={file.name} label={`${file.name} artifact`} action={<DownloadAction file={file} />} onClose={onClose}>
       <iframe className="artifact-view-frame" title={file.name} src={artifactUrl(file.id)}
         sandbox="allow-scripts" referrerPolicy="no-referrer" allow="" />
     </Viewer>
@@ -202,7 +202,7 @@ function ImageViewer({ file, url, onClose }: { file: AttachmentView; url: string
     return () => { original.onload = null; };
   }, [full, url]);
   return (
-    <Viewer file={file} label={`${file.name} image`} onClose={onClose}>
+    <Viewer title={file.name} label={`${file.name} image`} action={<DownloadAction file={file} />} onClose={onClose}>
       <div className="image-view" data-actual={actual ? "" : undefined}>
         <img src={full ? url : previewUrl(file.id)} alt={file.name} decoding="async"
           onClick={() => setActual((v) => !v)} />
