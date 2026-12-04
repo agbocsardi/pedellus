@@ -902,6 +902,14 @@ input#pair-code {
 [data-message-id] {
   -webkit-touch-callout: none;
 }
+/* On a touch screen a long press opens the message actions; native selection there left iOS
+   stuck with a selection under the modal sheet. Text is selected in the text viewer instead. */
+@media (pointer: coarse) {
+  [data-message-id] {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
 [data-message-cursor]:focus {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
@@ -1038,7 +1046,8 @@ input#pair-code {
   font-size: 0.92rem;
   line-height: 1;
 }
-.reaction-trigger {
+.reaction-trigger,
+.text-trigger {
   min-width: 44px;
   min-height: 44px;
   display: grid;
@@ -1049,7 +1058,8 @@ input#pair-code {
   color: var(--muted-ink);
   opacity: 0.55;
 }
-.reaction-trigger svg {
+.reaction-trigger svg,
+.text-trigger svg {
   width: 18px;
   height: 18px;
 }
@@ -1059,12 +1069,14 @@ input#pair-code {
   opacity: 1;
 }
 @media (pointer: fine) {
-  .reaction-trigger {
+  .reaction-trigger,
+  .text-trigger {
     min-width: 32px;
     min-height: 32px;
     opacity: 0;
   }
-  .fork-links:hover .reaction-trigger,
+  .fork-links:hover :is(.reaction-trigger, .text-trigger),
+  .text-trigger:focus-visible,
   .reaction-trigger:focus-visible,
   .reaction-trigger[aria-expanded="true"] {
     opacity: 1;
@@ -2474,6 +2486,20 @@ input#pair-code {
   max-width: none;
   max-height: none;
   cursor: zoom-out;
+}
+/* A message's text, selectable, in the reading column. */
+.text-view {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  -webkit-user-select: text;
+  user-select: text;
+  padding: 16px var(--gutter) calc(env(safe-area-inset-bottom) + 24px);
+}
+.text-view-plain {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
 }
 .artifact-view-frame {
   position: relative;

@@ -1,7 +1,7 @@
-import { memo, useEffect, useRef, useSyncExternalStore, type HTMLAttributes, type ReactNode, type RefObject } from "react";
+import { memo, useEffect, useRef, useState, useSyncExternalStore, type HTMLAttributes, type ReactNode, type RefObject } from "react";
 import { Streamdown } from "streamdown";
 import { ActivitySteps } from "./ActivitySteps";
-import { AttachmentList, messageViews, pendingViews, type AttachmentView } from "./Attachments";
+import { AttachmentList, messageViews, pendingViews, Viewer, type AttachmentView } from "./Attachments";
 import { Avatar } from "./Avatar";
 import { clock, isRunning, presence } from "./chat-shared";
 import type { Connection } from "./conn";
@@ -237,6 +237,33 @@ const MessageBody = memo(function MessageBody({ text }: { text: string }) {
   return <Streamdown mode="static">{withoutSpeechTags(text)}</Streamdown>;
 });
 
+const COPY_ICON = "M9 9h11v11H9zM5 15H4V4h11v1";
+
+/**
+ * A message's text, full screen and selectable, with Copy all for its source. The list itself is
+ * not selectable on touch screens: there a long press opens the message actions instead.
+ */
+function TextViewer({ text, markdown, onClose }: { text: string; markdown: boolean; onClose: () => void }) {
+  const [note, setNote] = useState<string>();
+  const copy = () => {
+    void navigator.clipboard.writeText(text).then(() => setNote("Copied"), () => setNote("Couldn't copy"));
+  };
+  useEffect(() => {
+    if (!note) return;
+    const timer = setTimeout(() => setNote(undefined), 2000);
+    return () => clearTimeout(timer);
+  }, [note]);
+  return (
+    <Viewer title="Message" label="Message text" onClose={onClose}
+      action={<button className="artifact-action is-primary" onClick={copy}>{note ?? "Copy all"}</button>}>
+      <div className="text-view">
+        {markdown ? <div className="msg assistant"><MessageBody text={text} /></div>
+          : <p className="msg text-view-plain">{text}</p>}
+      </div>
+    </Viewer>
+  );
+}
+
 function EventRow({ ev, text, partial, store, conn, thread, last, forks, onActions, onRetry, onOpenArtifact, openArtifactId }: {
   ev: DurableEvent; text?: string; partial?: boolean; store: Store; conn: Connection; thread: string;
   last: boolean; forks?: ThreadInfo[];
@@ -245,6 +272,7 @@ function EventRow({ ev, text, partial, store, conn, thread, last, forks, onActio
   onOpenArtifact: (file: AttachmentView) => void;
   openArtifactId?: string;
 }) {
+  const [reading, setReading] = useState(false);
   if (ev.event === "question") return <QuestionCard ev={ev} store={store} conn={conn} />;
   if (ev.event === "divider") {
     const t = clock(ev.at);
@@ -256,6 +284,7 @@ function EventRow({ ev, text, partial, store, conn, thread, last, forks, onActio
   }
   if (ev.event !== "message") return null; // settled only drives delivery state
   const body = text ?? ev.text;
+  const copyText = ev.role === "assistant" ? withoutSpeechTags(body) : body;
   // Stored events come from IndexedDB too; render only well-formed steps.
   const steps = ev.role === "assistant" ? parseActivitySteps(ev.steps) : [];
   const incomplete = partial ? <span className="msg-partial">Incomplete</span> : null;
@@ -283,6 +312,9 @@ function EventRow({ ev, text, partial, store, conn, thread, last, forks, onActio
     {(anchor || !!forks?.length) && <div className="msg fork-links" data-role={ev.role}>
       {anchor && <button className="message-actions" aria-label="Message actions" aria-haspopup="dialog"
         onClick={(e) => onActions(ev, e.currentTarget)}>⋯</button>}
+      {anchor && (ev.role === "user" || ev.role === "assistant") && copyText.trim() &&
+        <button className="text-trigger" aria-label="Select or copy text" aria-haspopup="dialog"
+          onClick={() => setReading(true)}><Icon d={COPY_ICON} /></button>}
       {/* One control row per message: the reaction control sits beside ⋯, not on its own line. */}
       {anchor && (ev.role === "user" || ev.role === "assistant") &&
         <Reactions store={store} conn={conn} thread={thread} messageId={ev.id} />}
@@ -291,6 +323,7 @@ function EventRow({ ev, text, partial, store, conn, thread, last, forks, onActio
         <ThreadSignals store={store} thread={t.id} />
       </button>)}
     </div>}
+    {reading && <TextViewer text={copyText} markdown={ev.role === "assistant"} onClose={() => setReading(false)} />}
   </>;
 }
 
