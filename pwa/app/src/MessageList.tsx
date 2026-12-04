@@ -21,12 +21,6 @@ import { useAnchoredScroll } from "./useAnchoredScroll";
 
 type Row = { kind: "ev"; ev: DurableEvent; text?: string; partial?: boolean } | { kind: "pending"; m: Outgoing };
 
-function forkAction(target: EventTarget | null, thread: string): Sheet | undefined {
-  if (!(target instanceof Element) || target.closest("a, button, input, summary")) return;
-  const data = target.closest<HTMLElement>("[data-message-id]")?.dataset;
-  if (data?.messageId) return { kind: "message", from: { thread, messageId: data.messageId } };
-}
-
 /**
  * The open thread's conversation. It renders only when something in this thread changes (the
  * store's `threadSnapshot`) or a prop does, so typing in the composer or traffic in another thread
@@ -49,7 +43,6 @@ export const MessageList = memo(function MessageList({
   useSyncExternalStore(store.subscribe, () => store.threadSnapshot(thread));
   const scroller = useRef<HTMLDivElement>(null);
   const jumpCursor = useRef<number | undefined>(undefined);
-  const press = useRef<{ x: number; y: number; timer: ReturnType<typeof setTimeout> } | null>(null);
 
   const main = thread === MAIN_THREAD;
   const info = store.threads.get(thread);
@@ -111,12 +104,6 @@ export const MessageList = memo(function MessageList({
     atBottom: () => store.markViewed(thread, latest),
   });
 
-  function cancelPress() {
-    if (press.current) clearTimeout(press.current.timer);
-    press.current = null;
-  }
-  useEffect(() => cancelPress, []);
-
   const discard = (key: string) => {
     void store.discardOutgoing(key).catch(() => onError("Could not discard this queued message."));
   };
@@ -125,34 +112,7 @@ export const MessageList = memo(function MessageList({
     <div
       className="messages"
       ref={scroller}
-      onScroll={(e) => {
-        cancelPress();
-        onScroll(e.currentTarget);
-      }}
-      onContextMenu={(e) => {
-        const action = forkAction(e.target, thread);
-        if (!action) return;
-        e.preventDefault();
-        cancelPress();
-        onSheet(action);
-      }}
-      onPointerDown={(e) => {
-        cancelPress();
-        if (e.button !== 0 || !e.isPrimary) return;
-        const action = forkAction(e.target, thread);
-        if (!action) return;
-        press.current = { x: e.clientX, y: e.clientY, timer: setTimeout(() => {
-          press.current = null;
-          onSheet(action);
-        }, 550) };
-      }}
-      onPointerMove={(e) => {
-        const at = press.current;
-        if (at && Math.hypot(e.clientX - at.x, e.clientY - at.y) > 10) cancelPress();
-      }}
-      onPointerUp={cancelPress}
-      onPointerCancel={cancelPress}
-      onPointerLeave={cancelPress}
+      onScroll={(e) => onScroll(e.currentTarget)}
     >
       {origin && <OriginCard store={store} origin={origin} onJump={(cursor) => {
         jumpCursor.current = cursor;
@@ -240,8 +200,8 @@ const MessageBody = memo(function MessageBody({ text }: { text: string }) {
 const COPY_ICON = "M9 9h11v11H9zM5 15H4V4h11v1";
 
 /**
- * A message's text, full screen and selectable, with Copy all for its source. The list itself is
- * not selectable on touch screens: there a long press opens the message actions instead.
+ * A message's text, full screen and selectable, with Copy all for its source. On touch screens
+ * this is the only way to select: the list itself is not selectable there.
  */
 function TextViewer({ text, markdown, onClose }: { text: string; markdown: boolean; onClose: () => void }) {
   const [note, setNote] = useState<string>();
@@ -318,6 +278,7 @@ function EventRow({ ev, text, partial, store, conn, thread, last, forks, onActio
       {/* One control row per message: the reaction control sits beside ⋯, not on its own line. */}
       {anchor && (ev.role === "user" || ev.role === "assistant") &&
         <Reactions store={store} conn={conn} thread={thread} messageId={ev.id} />}
+      {anchor && ev.role === "assistant" && clock(ev.at) && <span className="msg-time">{clock(ev.at)}</span>}
       {forks?.map((t) => <button key={t.id} className="fork-chip" onClick={() => store.selectThread(t.id)}>
         <span aria-hidden="true">↳</span><span className="fork-title">{t.title}</span>
         <ThreadSignals store={store} thread={t.id} />
