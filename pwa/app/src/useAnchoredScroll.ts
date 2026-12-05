@@ -7,9 +7,12 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, type RefObject } fr
  * or marked viewed while one is open.
  *
  * `pinned` is shared so a send can pin the list; `jumpCursor` is set before a thread switch to land
- * on that message. The layout effect runs after every render of the list, and only then.
+ * on that message. While a replay is catching up (`replaying`) appends do not move the view: a
+ * backlog of thousands of events would otherwise scroll visibly through the whole history, so the
+ * view holds its place and lands at the bottom once, after the replay, when it was pinned. The
+ * layout effect runs after every render of the list, and only then.
  */
-export function useAnchoredScroll({ scroller, thread, covered, wide, pinned, jumpCursor, atBottom }: {
+export function useAnchoredScroll({ scroller, thread, covered, wide, pinned, jumpCursor, replaying, atBottom }: {
   scroller: RefObject<HTMLDivElement | null>;
   thread: string;
   /** A sheet is open over the list. */
@@ -17,6 +20,8 @@ export function useAnchoredScroll({ scroller, thread, covered, wide, pinned, jum
   wide: boolean;
   pinned: RefObject<boolean>;
   jumpCursor: RefObject<number | undefined>;
+  /** A replay is still streaming in; hold the view still. */
+  replaying: boolean;
   /** The newest content is in view. */
   atBottom: () => void;
 }) {
@@ -78,12 +83,14 @@ export function useAnchoredScroll({ scroller, thread, covered, wide, pinned, jum
         return;
       }
     }
+    // Catching up: hold the view. The effect follows the bottom again, once, when it is done.
+    if (replaying) return;
     if (pinned.current) el.scrollTop = el.scrollHeight;
     markAtBottom(el);
   });
   const followBottom = useEffectEvent(() => {
     const el = scroller.current;
-    if (!el || covered || document.hidden) return;
+    if (!el || covered || document.hidden || replaying) return;
     if (pinned.current) el.scrollTop = el.scrollHeight;
     markAtBottom(el);
   });
@@ -119,6 +126,10 @@ export function useAnchoredScroll({ scroller, thread, covered, wide, pinned, jum
   /** The list's own scroll handler. */
   return function onScroll(el: HTMLDivElement) {
     if (covered || document.hidden) return;
+    // Catching up: the content moves under the reader and the browser adjusts the scroll to keep
+    // it steady (a layout shift or a clamp of 1px is not a scroll), so this is not a statement of
+    // intent. The pin from before the replay decides where the list lands when it finishes.
+    if (replaying) return;
     pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
     if (pinned.current) markAtBottom(el);
     rememberTop(el);
