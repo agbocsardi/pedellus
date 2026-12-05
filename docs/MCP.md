@@ -432,9 +432,10 @@ MCP tools are registered `deferred`:
   description;
 - a Code Mode script reaches them through `searchTools()`, `describeTool()`,
   `ALL_TOOLS` or `tools.mcp__<server>__<tool>()`;
-- they are never model tools: native `tool_search` is not installed, so nothing
-  loads them into the model's tool list, and a declaration loaded by an older
-  version is dropped by the next policy pass (at the latest, the next open);
+- they are never model tools: each registration accepts only nested callers
+  (`callers: ["tools"]`), so Durable neither offers nor executes one for the
+  model even when stored `modelTools` names it (for example a load by the
+  former `tool_search`), and native `tool_search` is not installed;
 - the server's own instructions are exposed only through
   `describeNamespace("mcp__<server>")`, bounded and labeled untrusted, never as a
   tool description.

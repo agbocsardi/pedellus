@@ -25,7 +25,6 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { CODEMODE_TOOL_NAME } from "@earendil-works/pi-durable/codemode";
-import { TOOL_SEARCH_TOOL_NAME } from "@earendil-works/pi-durable/tool-search";
 import { createCodeModeIntegration } from "./extensions/codemode.js";
 
 // `storage`, `models`, `context`, and `modelRef` are host-owned. This example's
@@ -63,14 +62,13 @@ const requireTool = (name: string): ToolRegistration => {
   return tool;
 };
 const codemodeTool = requireTool(CODEMODE_TOOL_NAME);
-const toolSearchTool = requireTool(TOOL_SEARCH_TOOL_NAME);
 const conversation = await harness.createConversation({
   ownership: { kind: "ownerless" }, agent: { model: modelRef },
 }, context);
 await conversation.configure({
   extensions: [...codeMode.extensions, reviewedExtension],
-  tools: [codemodeTool, toolSearchTool, reviewedEcho],
-  modelTools: [codemodeTool, toolSearchTool],
+  tools: [codemodeTool, reviewedEcho],
+  modelTools: [codemodeTool],
 }, context);
 
 // Shutdown: stop Code Mode admission, close/abort the owning Harness so Durable
@@ -83,7 +81,7 @@ await codeMode.close();
 ## Contract and limits
 
 `createCodeModeIntegration()` composes `@earendil-works/pi-durable@1.5.0`'s
-`createCodemodeExtension` and `createToolSearchExtension`, with the exact direct
+`createCodemodeExtension` (native `createToolSearchExtension` is deliberately not installed), with the exact direct
 `@earendil-works/pi-codemode@1.5.0` dependency. The SDK barrel `src/index.ts`
 exports the factory, fixed `CODEMODE_BUDGETS`, and integration/options types.
 Importing that barrel or creating a bundle does not install it. Its extensions use Durable's registry and

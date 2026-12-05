@@ -335,7 +335,7 @@ test('gateway Code Mode discovers and calls stdio MCP tools with namespaces and 
     // MCP tools stay out of the main prompt but are reachable and discoverable.
     assert.ok(!toolNames(agent).includes(echo), `declared tools: ${toolNames(agent)}`);
     assert.ok(callableNames(agent).includes(echo));
-    assert.ok(deferredNames(agent).includes(echo));
+    assert.ok(!deferredNames(agent).includes(echo), 'never model-loadable: scripts only');
 
     await say(chat, 'use the synthetic server');
     const results = await toolResults(chat);
@@ -393,15 +393,23 @@ test('MCP tools are reachable only through Code Mode, never as model tools', { t
     const agent = await chat.agent(context);
     assert.ok(!toolNames(agent).includes(echo) && !toolNames(agent).includes('tool_search'), `offered: ${toolNames(agent)}`);
 
-    // A chat that loaded the tool with the former `tool_search` loses it on the next open.
+    // A stored load by the former `tool_search` (or an unfinished round that re-adds it) cannot
+    // make the tool a model tool: the registration accepts only nested callers.
     const registration = agent.callable.find((tool) => tool.name === echo);
     await chat.configure({ modelTools: { add: [registration] } }, context);
-    assert.ok(toolNames(await chat.agent(context)).includes(echo), 'the legacy load is offered before reopen');
+    assert.ok(!toolNames(await chat.agent(context)).includes(echo), 'a stored modelTools entry offers nothing');
     await gateway.close(context);
     gateway = undefined;
-    gateway = await openGateway(config, context, { models: env.models().models });
+    const second = env.models();
+    second.faux.setResponses([call(echo, { label: 'legacy' }, 'legacy-direct'), final('legacy answer')]);
+    gateway = await openGateway(config, context, { models: second.models });
+    const stored = await gateway.harness.conversation(chat.id, context);
+    assert.ok(!toolNames(await stored.agent(context)).includes(echo), 'not offered after reopen either');
     const reopened = await gateway.conversationFor(key, context);
-    assert.ok(!toolNames(await reopened.agent(context)).includes(echo), 'reopen drops a legacy-loaded MCP tool');
+    await say(reopened, 'call the legacy tool directly');
+    const legacy = (await toolResults(reopened)).find((result) => result.id === 'legacy-direct');
+    assert.equal(legacy.isError, true, 'a direct call is refused');
+    assert.doesNotMatch(legacy.text, /echo:legacy/);
   } finally {
     if (gateway) await gateway.close(context);
     await env.cleanup();
@@ -622,6 +630,36 @@ test('reopening with a failed server removes its persisted tools from every call
     assert.equal(nested.isError, false, nested.text.slice(0, 300));
     assert.match(nested.text, /"names":\[\]/);
     assert.match(nested.text, /does not exist/);
+  } finally {
+    if (gateway) await gateway.close(context);
+    await env.cleanup();
+  }
+});
+
+test('codemode.timeoutSeconds from config bounds a script and its slow MCP call through the gateway', { timeout: 60_000 }, async () => {
+  const env = await store('timeout');
+  const { faux, models } = env.models();
+  const slow = mcpToolNames('synthetic', ['slow']).get('slow');
+  faux.setResponses([
+    // No options line: the configured deadline is also the default.
+    call('codemode', { code: `return await tools.${slow}({ ms: 30000 });` }, 'slow-code'),
+    final('slow answer'),
+  ]);
+  let gateway;
+  try {
+    gateway = await openGateway(env.config({
+      codemode: { enabled: true, timeoutSeconds: 1 },
+      mcp: { enabled: true, servers: { synthetic: stdioServer(env.workspace) } },
+    }), context, { models });
+    const chat = await gateway.conversationFor('telegram:7:chat:907', context);
+    const started = Date.now();
+    await say(chat, 'call the slow tool');
+    const elapsed = Date.now() - started;
+    const result = (await toolResults(chat)).find((entry) => entry.id === 'slow-code');
+    assert.equal(result.isError, true, result.text.slice(0, 300));
+    assert.match(result.text, /time/i);
+    assert.doesNotMatch(result.text, /slow answer/);
+    assert.ok(elapsed < 15_000, `the 1-second deadline ended the 30-second call (took ${elapsed}ms)`);
   } finally {
     if (gateway) await gateway.close(context);
     await env.cleanup();

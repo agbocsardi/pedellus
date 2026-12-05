@@ -187,7 +187,7 @@ test('direct add and remove manage the live gateway with no proposal or approval
     assert.equal(gateway.mcp.servers.find((server) => server.name === 'synthetic')?.state, 'connected');
     const afterAdd = await chat.agent(context);
     assert.ok(callableNames(afterAdd).some((name) => name.startsWith('mcp__synthetic__')));
-    assert.ok(deferredNames(afterAdd).some((name) => name.startsWith('mcp__synthetic__')));
+    assert.ok(!deferredNames(afterAdd).some((name) => name.startsWith('mcp__synthetic__')), 'MCP is never model-loadable');
     assert.ok(toolNames(afterAdd).includes('codemode'), 'the live first server installs legacy Code Mode');
 
     await say(chat, 'remove the synthetic MCP server');
@@ -716,7 +716,7 @@ test('static OAuth client supports non-DCR servers with unauthenticated initiali
     assert.equal(surface.notices.length, 1);
     assert.match(surface.notices[0], /completed: 1 tool\(s\)/);
     assert.equal(await hasMcpOAuthTokens(mcpOAuthStatePath(env.dataDir, mcp.url), mcp.url), true);
-    assert.ok(deferredNames(await chat.agent(context)).includes('mcp__google_mock__echo'));
+    assert.ok(callableNames(await chat.agent(context)).includes('mcp__google_mock__echo'));
     surface.detach();
   } finally {
     if (prevCid === undefined) delete process.env.TEST_STATIC_MCP_CID; else process.env.TEST_STATIC_MCP_CID = prevCid;

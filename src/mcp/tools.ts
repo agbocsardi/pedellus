@@ -72,8 +72,8 @@ function boundedInputSchema(tool: McpTool): Record<string, unknown> {
 /**
  * One MCP tool as a native Durable registration.
  *
- * - `deferred`: absent from the main prompt and never a model tool; only a Code Mode script reaches
- *   it (`searchTools()`, `tools.<name>()`). Native `tool_search` is not installed.
+ * - `deferred` and `callers: ["tools"]`: never a model tool, whatever a stored `modelTools` names;
+ *   only a Code Mode script reaches it (`searchTools()`, `tools.<name>()`). `tool_search` is not installed.
  * - No `replay`: an interrupted call is `unsafe` and is never rerun after a restart, so an
  *   interrupted external effect is not repeated. Annotations are not consulted at all.
  * - `execute` rechecks the connection and the server's current tool list, so a stale registration
@@ -96,6 +96,9 @@ export function createMcpToolRegistration(
     parameters: Type.Unsafe(boundedInputSchema(tool)),
     structuredOutputSchema: Type.Unsafe(CALL_TOOL_RESULT_SCHEMA),
     deferred: true,
+    // Scripts only: Durable never offers or executes it as a model tool, even when a stored
+    // `modelTools` entry (such as one loaded by the former `tool_search`) still names it.
+    callers: ["tools"],
     async execute(args, api, context) {
       const result = await server.callTool(
         tool.name,
