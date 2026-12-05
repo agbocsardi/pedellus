@@ -627,6 +627,8 @@ export class Connection {
     // A frame without a cursor is live (status, preview, the end of a batch): it must not overtake
     // the replay events before it, so their pending batch write commits first.
     if (this.replaying && durableCursor(raw) === undefined) await this.flushReplayWrites(ws);
+    // The socket may have closed during that commit; a replacement stream owns the replay state now.
+    if (this.ws !== ws) return;
     switch (f.event) {
       case "message":
       case "settled":

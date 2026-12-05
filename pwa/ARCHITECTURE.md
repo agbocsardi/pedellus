@@ -226,8 +226,8 @@ the hole is gone, so a replay can never skip a message.
 Catching up is the same flow at a coarser grain. While a replay streams in, the
 connection holds its durable events and the store commits them in bounded
 chunks (`applyDurableBatch`: wire order, the same derived state, outbox
-receipts and thread snapshots in one transaction), at most one store write per
-200 events, flushed before any frame that is not a durable event; notifications
+receipts and thread snapshots in one transaction), one event-log commit per
+200 events at most (a `read` event still writes its own view row), flushed before any frame that is not a durable event; notifications
 are coalesced to one render per animation frame. Thousands of backlog events
 are therefore a handful of commits and renders, not thousands. Nothing changes
 for durability: an event is acknowledged or checkpointed only after the chunk

@@ -29,6 +29,10 @@ export function useAnchoredScroll({ scroller, thread, covered, wide, pinned, jum
   const anchor = useRef<{ cursor: string; offset: number; width: number } | null>(null);
   const layoutWidth = useRef(0);
   const reflowedAt = useRef(0);
+  /** The list has been placed once since mount or the last thread switch; a replay holds only after that. */
+  const placed = useRef(false);
+  /** The last scroll position seen during a replay, to tell a reader scrolling up from appends below. */
+  const replayTop = useRef(0);
 
   function markAtBottom(el: HTMLDivElement) {
     if (!covered && !document.hidden && el.scrollHeight - el.scrollTop - el.clientHeight <= 2) atBottom();
@@ -67,7 +71,7 @@ export function useAnchoredScroll({ scroller, thread, covered, wide, pinned, jum
     }
   }
 
-  useLayoutEffect(() => { pinned.current = true; anchor.current = null; }, [thread, pinned]);
+  useLayoutEffect(() => { pinned.current = true; anchor.current = null; placed.current = false; }, [thread, pinned]);
 
   // Follow new content only if already at the bottom.
   useLayoutEffect(() => {
@@ -83,10 +87,13 @@ export function useAnchoredScroll({ scroller, thread, covered, wide, pinned, jum
         return;
       }
     }
-    // Catching up: hold the view. The effect follows the bottom again, once, when it is done.
-    if (replaying) return;
+    // Catching up: hold the view once it is placed. The effect follows the bottom again, once,
+    // when it is done. A list opened mid-replay still lands at the bottom of what is cached.
+    if (replaying && placed.current) return;
+    placed.current = true;
     if (pinned.current) el.scrollTop = el.scrollHeight;
-    markAtBottom(el);
+    replayTop.current = el.scrollTop;
+    if (!replaying) markAtBottom(el);
   });
   const followBottom = useEffectEvent(() => {
     const el = scroller.current;
@@ -126,10 +133,16 @@ export function useAnchoredScroll({ scroller, thread, covered, wide, pinned, jum
   /** The list's own scroll handler. */
   return function onScroll(el: HTMLDivElement) {
     if (covered || document.hidden) return;
-    // Catching up: the content moves under the reader and the browser adjusts the scroll to keep
-    // it steady (a layout shift or a clamp of 1px is not a scroll), so this is not a statement of
-    // intent. The pin from before the replay decides where the list lands when it finishes.
-    if (replaying) return;
+    // Catching up: content grows below the held view and the browser may nudge the scroll to keep
+    // it steady, so only a move up (the reader scrolling away) unpins, and reaching the bottom pins.
+    if (replaying) {
+      const top = el.scrollTop;
+      if (top < replayTop.current - 2) pinned.current = false;
+      else if (el.scrollHeight - top - el.clientHeight <= 2) pinned.current = true;
+      replayTop.current = top;
+      rememberTop(el);
+      return;
+    }
     pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
     if (pinned.current) markAtBottom(el);
     rememberTop(el);

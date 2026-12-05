@@ -11,6 +11,8 @@
 import { chromium, pair, startStack } from "./browser-harness.mjs";
 
 const PAIR_CODE = "BCDEFGHJ";
+/** `DB_NAME` in src/db-constants.ts. */
+const DB_NAME = "durable-app";
 const BACKLOG = Number(process.argv[2] ?? 600);
 const failures = [];
 
@@ -42,9 +44,17 @@ try {
     new MutationObserver(() => probe.mutated.add(probe.ticks.length))
       .observe(document, { childList: true, subtree: true, characterData: true });
   });
+  // Wipe the local cache before the app opens it on the reload, so the pairing session's own
+  // catch-up cannot turn the reload into a warm start.
+  await page.addInitScript((name) => {
+    if (sessionStorage.getItem("wipe") === null) return;
+    sessionStorage.removeItem("wipe");
+    indexedDB.deleteDatabase(name);
+  }, DB_NAME);
   await pair(page, stack.url, PAIR_CODE);
-  // The device cookie is set now: a reload replays the whole backlog from an empty checkpoint,
-  // which is the cold catch-up this check is about.
+  // The device cookie is set now: with the cache wiped, the reload replays the whole backlog from
+  // an empty checkpoint, which is the cold catch-up this check is about.
+  await page.evaluate(() => sessionStorage.setItem("wipe", "1"));
   await page.reload();
   await page.waitForFunction((n) => document.body.innerText.includes(`Backlog message ${n}:`), BACKLOG,
     { timeout: 300_000 });
