@@ -223,7 +223,7 @@ const TRUSTED_CONFIG_FIELDS = new Set([
   "media.transcription.maxDurationSeconds", "media.transcription.timeoutMs", "media.transcription.backend",
   "media.transcription.whisperCli", "media.transcription.hex",
   "web", "web.search", "web.search.keyEnv", "web.fetch",
-  "mcp", "mcp.enabled", "mcp.servers", "codemode", "codemode.enabled",
+  "mcp", "mcp.enabled", "mcp.servers", "codemode", "codemode.enabled", "codemode.timeoutSeconds",
   "proactiveMemory", "proactiveMemory.timeoutMs", "proactiveMemory.maxTopics", "proactiveMemory.topicGateThreshold",
   "proactiveMemory.topicMinProbability", "proactiveMemory.historyGateThreshold",
   "idleRollover", "idleRollover.afterMinutes", "visionHandoff", "visionHandoff.describerPreset",

@@ -22,7 +22,7 @@
   },
   "workers": {
     "enabled": false,
-    "toolAllowlist": ["read", "write", "edit", "bash", "skill", "history", "web_search", "web_fetch", "codemode", "tool_search", "mcp"]
+    "toolAllowlist": ["read", "write", "edit", "bash", "skill", "history", "web_search", "web_fetch", "codemode", "mcp"]
   },
   "digest": {
     "preset": "fast",

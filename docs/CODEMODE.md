@@ -92,8 +92,10 @@ not implement a second runner, VM, journal, nested-call router, receipt store,
 or discovery index. All script tool
 calls use Durable `executeTool()` and therefore its schema validation, callers,
 `ToolTask` hooks, ownership, replay policy, structured results and cancellation.
-`tool_search` only loads the enabled deferred tools in the current agent. Disabled
-or otherwise unenabled tools are neither searchable nor callable from Code Mode.
+Native `tool_search` is deliberately not installed: it would load deferred tools
+(every MCP tool) into the model's own tool list. Deferred tools are reached only from
+a script (`searchTools()`, `describeTool()`, `tools.<name>()`). Disabled or otherwise
+unenabled tools are neither searchable nor callable from Code Mode.
 
 The host adapter clamps the native Code Mode options line (and injects defaults)
 so Durable persists a restart-stable deadline and output budget with its native
@@ -102,7 +104,7 @@ run document. The QuickJS sandbox and shared worker admission defaults are:
 | Limit | Default / behavior |
 | --- | --- |
 | QuickJS heap | 128 MiB per script; not a cap on Node worker/process RSS |
-| Script deadline | 60 seconds, also the maximum accepted `timeout_ms` |
+| Script deadline | 60 seconds (`codemode.timeoutSeconds`, 1–3600, changes it), also the maximum accepted `timeout_ms`; wall clock, nested tool calls included |
 | Model-visible output | 4,000 tokens, also the maximum accepted `max_output_tokens` |
 | Native tool output | Durable's 4 MiB / 100,000-line output limit |
 | Worker capacity | Two workers per bundle; excess admission fails fast, no waiting queue |
@@ -110,7 +112,8 @@ run document. The QuickJS sandbox and shared worker admission defaults are:
 
 All Code Mode executions from one bundle share its two-worker capacity. Create
 one bundle per Harness/runtime, not one per conversation, or each instance would
-have a separate allowance; `tool_search` itself does not start a VM. Native `CodemodeSandbox`
+have a separate allowance. A longer `codemode.timeoutSeconds` lets one script hold a
+worker slot that much longer. Native `CodemodeSandbox`
 can settle a cancelled result before the worker exits; this adapter holds each
 slot through the native `acquireWorker()` release callback and makes `close()`
 await `onWorkerStarted(exited)`. A non-interruptible native worker operation can
@@ -186,7 +189,7 @@ pruned durable capture must still contain `codemode`, the current worker grants
 must still include it, and the capture records the classifier model identity:
 removing or changing `classifierModel` prunes that identity in the same commit, so
 restoring the same configuration later cannot resurrect it for an existing worker.
-A live background scheduled run follows the same capture rule: it captures Code Mode, tool search
+A live background scheduled run follows the same capture rule: it captures Code Mode
 and the classifier identity from its authenticated origin, and its own call-time hook rechecks
 them (see [CRON.md](./CRON.md)).
 Root, channel-state, fork, raw/other task-owned, idle automation, memory-digest and
@@ -243,7 +246,7 @@ and at least one server entry must not be `enabled: false`. No block, a disabled
 block, or only disabled entries means no client and no MCP namespaces. When that
 gate passes, `openGateway()` connects the configured servers before building the
 Durable registry. If every enabled server fails, Code Mode is still available
-(for authenticated mapped chats) with `tool_search` and zero MCP namespaces.
+(for authenticated mapped chats) with zero MCP namespaces.
 Direct MCP management applies a new configuration or a completed login live:
 the affected server reconnects, registrations are replaced in the running
 registry, the native Code Mode namespace view is updated in place, and current
@@ -252,12 +255,15 @@ Mode when no explicit `codemode` block chooses otherwise.
 
 Code Mode itself is an independent compositor. `codemode.enabled: true` installs
 it without any MCP server; with no `codemode` block the previous rule applies
-(MCP configured means Code Mode on). Its enabled tool filter includes
-`codemode`, `tool_search`, the native classifier nested tool and the deferred
+(MCP configured means Code Mode on). `codemode.timeoutSeconds` (integer, 1–3600,
+default 60) sets the default and maximum script deadline, for example
+`{ "codemode": { "enabled": true, "timeoutSeconds": 180 } }` when an MCP tool is slow or
+asks the owner a question mid-call. Its enabled tool filter includes
+`codemode`, the native classifier nested tool and the deferred
 `mcp__*` registrations when MCP is
-connected, while `modelTools` offers only `codemode` and `tool_search` until
-`tool_search` loads a match. A dedicated authority hook extension is selected with the bundle
-and blocks `codemode`/`tool_search` and the classifier nested tool outside authenticated
+connected, while `modelTools` offers only `codemode`: MCP tools are never model tools, in any
+conversation. A dedicated authority hook extension is selected with the bundle
+and blocks `codemode` (and the uninstalled `tool_search` name) and the classifier nested tool outside authenticated
 mapped chats, live captured workers and live background scheduled runs; it also refuses the reserved generation
 name unconditionally. It does not depend on MCP being connected. The worker's (and scheduled run's) additional hook checks
 its durable per-tool capture, the captured classifier model identity and its authorized origin on
@@ -276,7 +282,7 @@ tool now accepts nested Code Mode callers while keeping its live-adapter,
 current-chat, observed-target, write-ahead journal, duplicate-effect fence and
 task-id checks; an unobserved target is denied by the host, not by a blanket
 caller rule. Code Mode
-stays non-recursive (`codemode` and `tool_search` remain model-only).
+stays non-recursive (`codemode` remains model-only).
 
 The prior MCP-only wiring was accepted: standalone review passed `4d61f50` with
 documentation corrections in `1c38146`, and a fresh combined

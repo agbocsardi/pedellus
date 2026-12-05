@@ -82,7 +82,6 @@ import {
   CLASSIFIER_MODEL_TOOL_NAME,
   CODEMODE_TOOL_NAME,
   createCodeModeIntegration,
-  TOOL_SEARCH_TOOL_NAME,
   type CodeModeIntegration,
 } from "./extensions/codemode.js";
 import { WORKER_TASK_NAME, createWorkerFoundation, type WorkerFoundation } from "./workers/worker-task.js";
@@ -353,7 +352,7 @@ export async function openGateway(config: PortConfig, context: Context, options:
         // predicate is false unless that hook is installed, so a stale selection is no authority.
         delegatedTools: (name: string) =>
           (codeModeRef.current !== undefined
-            && (name === CODEMODE_TOOL_NAME || name === TOOL_SEARCH_TOOL_NAME || name === CLASSIFIER_MODEL_TOOL_NAME))
+            && (name === CODEMODE_TOOL_NAME || name === CLASSIFIER_MODEL_TOOL_NAME))
           || (mcpRef.current !== undefined && mcpRef.current.ownsTool(name)),
       })
     : undefined;
@@ -665,7 +664,7 @@ export async function openGateway(config: PortConfig, context: Context, options:
       // A live scheduled run's captured MCP tools stay callable for that run; the exact per-tool
       // grant is checked against its durable capture by the run-capability hook.
       isAuthorizedChat: (id: ConversationId) => registry.isChat(id) || registry.isWorker(id) || registry.isScheduledRun(id),
-      delegatedToolNames: [CODEMODE_TOOL_NAME, TOOL_SEARCH_TOOL_NAME],
+      delegatedToolNames: [CODEMODE_TOOL_NAME],
       elicit: mcpElicitation.handle,
     });
     const codeModeIntegration = (namespaces: McpIntegration["namespaces"]) => createCodeModeIntegration({
@@ -673,6 +672,7 @@ export async function openGateway(config: PortConfig, context: Context, options:
       // Native `models.*`: only the one configured classifier model plus read-only catalog helpers.
       models: true,
       ...(classifierGrant === undefined ? {} : { classifierModel: classifierGrant }),
+      ...(codeModeConfig?.timeoutSeconds === undefined ? {} : { timeoutMs: codeModeConfig.timeoutSeconds * 1000 }),
       // A live worker child or background scheduled run may compose its captured tools; its own
       // capability hook rechecks the capture, and every nested call still passes that tool's own
       // call-time hook, so retirement or a narrowed ceiling denies stale composition.

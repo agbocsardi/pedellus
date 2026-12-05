@@ -707,7 +707,7 @@ test("native Code Mode reaches configured web and MCP tools through nested hooks
     const chat = await gateway.conversationFor("telegram:3:chat:33", context);
     const agent = await chat.agent(context);
     const names = toolNames(agent);
-    for (const expected of ["web_search", "web_fetch", "codemode", "tool_search"]) {
+    for (const expected of ["web_search", "web_fetch", "codemode"]) {
       assert.ok(names.includes(expected), `missing ${expected} in ${names}`);
     }
     // MCP server tools stay deferred from the direct prompt while remaining nested-callable.
@@ -828,7 +828,7 @@ test("Code Mode composes coding, memory recall and web without an MCP server", {
     assert.equal(gateway.mcp, undefined);
     const chat = await gateway.conversationFor("telegram:4:chat:44", context);
     const names = toolNames(await chat.agent(context));
-    for (const expected of ["codemode", "tool_search", "read", "memory_search", "memory_browse", "memory_read", "web_search", "web_fetch"]) {
+    for (const expected of ["codemode", "read", "memory_search", "memory_browse", "memory_read", "web_search", "web_fetch"]) {
       assert.ok(names.includes(expected), `missing ${expected} in ${names}`);
     }
     assert.ok(!names.includes("history"), `model history is retired: ${names}`);

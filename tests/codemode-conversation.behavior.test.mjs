@@ -57,7 +57,7 @@ test('native Code Mode conversation requires exact host grant and is isolated pe
     return tool;
   };
   const codemode = requireTool(CODEMODE_TOOL_NAME);
-  const toolSearch = requireTool(TOOL_SEARCH_TOOL_NAME);
+  assert.ok(!registrations.has(TOOL_SEARCH_TOOL_NAME), 'native tool_search is not installed');
   const effect = requireTool('synthetic_counter');
   const faux = fauxProvider();
   faux.setResponses([
@@ -99,8 +99,8 @@ test('native Code Mode conversation requires exact host grant and is isolated pe
     // Grant exact installed registrations only to the approved conversation.
     await approved.configure({
       extensions: [...integration.extensions, syntheticExtension],
-      tools: [codemode, toolSearch, effect],
-      modelTools: [codemode, toolSearch],
+      tools: [codemode, effect],
+      modelTools: [codemode],
     }, context);
     const granted = await approved.agent(context);
     assert.ok(granted.tools.some((tool) => tool.name === CODEMODE_TOOL_NAME));
@@ -130,6 +130,74 @@ test('native Code Mode conversation requires exact host grant and is isolated pe
     assert.ok(deniedResults.every(({ content }) => JSON.stringify(content).includes('not available')));
     assert.ok(deniedEntries.some((entry) => entry.model?.some((message) =>
       message.role === 'assistant' && message.content?.some((part) => part.type === 'text' && part.text === 'ungranted final answer'))));
+  } finally {
+    integration.stopAdmission();
+    if (harness) await harness.close(context);
+    await integration.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('the configured Code Mode timeout is the script deadline, nested calls included', { timeout: 30_000 }, async () => {
+  const { parseConfig } = await import(join(packageRoot, 'dist/config.js'));
+  const base = { workspace: '/workspace', dataDir: '/state', model, allowedModels: [model] };
+  assert.equal(parseConfig({ ...base, codemode: { enabled: true, timeoutSeconds: 180 } }, '/').codemode.timeoutSeconds, 180);
+  assert.equal(parseConfig({ ...base, codemode: { enabled: true } }, '/').codemode.timeoutSeconds, undefined);
+  for (const timeoutSeconds of [0, 3601, 1.5, '60']) {
+    assert.throws(() => parseConfig({ ...base, codemode: { enabled: true, timeoutSeconds } }, '/'), /codemode\.timeoutSeconds/);
+  }
+
+  // A nested call that only ends when aborted: the script fails at the configured deadline, far
+  // below the 60-second default, and even a larger requested `timeout_ms` is clamped to it.
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-codemode-timeout-'));
+  const integration = createCodeModeIntegration({ timeoutMs: 300 });
+  const pending = defineTool({
+    name: 'synthetic_pending',
+    description: 'Wait until cancelled',
+    parameters: Type.Object({}),
+    callers: ['tools'],
+    replay: 'unsafe',
+    execute: (_args, _api, ctx) => new Promise((_resolve, reject) => {
+      const signal = ctx.abortSignal;
+      if (signal?.aborted) reject(signal.reason);
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }),
+  });
+  const pendingExtension = defineExtension({ name: 'synthetic-pending', tools: [pending] });
+  const registry = createRegistry();
+  for (const extension of integration.extensions) registry.install(extension);
+  registry.install(pendingExtension);
+  const registrations = new Map(registry.snapshot().tools().map(({ tool }) => [tool.name, tool]));
+  const faux = fauxProvider();
+  faux.setResponses([
+    call(CODEMODE_TOOL_NAME, {
+      code: '// @options: {"timeout_ms": 60000}\nreturn await tools.synthetic_pending({});',
+    }, 'pending-code'),
+    final('timed out'),
+  ]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  let harness;
+  try {
+    harness = await Harness.open(await openNodeSqliteStorage(join(directory, 'sessions.sqlite')), {
+      models, registry, settings: { extensions: [] },
+    }, context);
+    const conversation = await harness.createConversation({ ownership: { kind: 'ownerless' }, agent: { model } }, context);
+    await conversation.configure({
+      extensions: [...integration.extensions, pendingExtension],
+      tools: [registrations.get(CODEMODE_TOOL_NAME), pending],
+      modelTools: [registrations.get(CODEMODE_TOOL_NAME)],
+    }, context);
+    harness.resume();
+    const started = Date.now();
+    const run = await within((await conversation.submit({ type: 'input', content: 'wait' }, context)).wait(context), 10_000);
+    assert.equal(run.status, 'done');
+    assert.ok(Date.now() - started < 10_000, 'the configured deadline, not 60 seconds, ended the script');
+    const results = [...(await conversation.entries({}, 100, undefined, context)).items]
+      .filter(ToolResultEntry.is).map((entry) => entry.model[0]);
+    const script = results.find((result) => result.toolCallId === 'pending-code');
+    assert.equal(script?.isError, true, JSON.stringify(script?.content));
+    assert.match(JSON.stringify(script.content), /time/i);
   } finally {
     integration.stopAdmission();
     if (harness) await harness.close(context);

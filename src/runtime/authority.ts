@@ -40,7 +40,7 @@ import {
 import type { CronOwner } from "../automation/cron.js";
 import type { CronConversationClass } from "../automation/cron-conversations.js";
 import { SKILL_TOOL_NAME } from "../context/skill-tool.js";
-import { CLASSIFIER_MODEL_TOOL_NAME, CODEMODE_TOOL_NAME, TOOL_SEARCH_TOOL_NAME, type CodeModeIntegration } from "../extensions/codemode.js";
+import { CLASSIFIER_MODEL_TOOL_NAME, CODEMODE_TOOL_NAME, type CodeModeIntegration } from "../extensions/codemode.js";
 import type { DigestRunLimits } from "../history/digest-limits.js";
 import { memoryDigestCurationTools } from "../history/memory-digest.js";
 import { isChatSessionKey } from "../history/scope.js";
@@ -322,7 +322,7 @@ export interface AuthorityOptions {
 export type AuthorityPolicy = ReturnType<typeof createAuthorityPolicy>;
 
 /** The outer Code Mode names a background capture holds as one grant. */
-const CODE_MODE_TOOL_NAMES: readonly string[] = [CODEMODE_TOOL_NAME, TOOL_SEARCH_TOOL_NAME, CLASSIFIER_MODEL_TOOL_NAME];
+const CODE_MODE_TOOL_NAMES: readonly string[] = [CODEMODE_TOOL_NAME, CLASSIFIER_MODEL_TOOL_NAME];
 
 /** Whether a classifier call names exactly the model identity a durable capture recorded. */
 function classifierCallMatches(args: Record<string, unknown>, captured: string | null | undefined): boolean {
@@ -362,7 +362,7 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
       ...(skillRegistration === undefined ? [] : [SKILL_TOOL_NAME]),
       ...webRegistrations.map((tool) => tool.name),
       ...(options.historyEnabled ? [...MEMORY_TOOL_NAMES] : []),
-      ...(codeModeGranted ? [CODEMODE_TOOL_NAME, TOOL_SEARCH_TOOL_NAME] : []),
+      ...(codeModeGranted ? [CODEMODE_TOOL_NAME] : []),
       ...(classifierGranted ? [CLASSIFIER_MODEL_TOOL_NAME] : []),
       ...(mcp?.toolNames ?? []),
     ].filter((name) => name === CLASSIFIER_MODEL_TOOL_NAME || configured === undefined || configured.includes(name)
@@ -371,7 +371,7 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
 
   /**
    * The non-coding capabilities a scheduled run may capture from its authenticated origin right now:
-   * the read-only memory recall that origin holds, Code Mode with tool search (and the configured
+   * the read-only memory recall that origin holds, Code Mode (and the configured
    * classifier) when installed, and the exact tools of its connected MCP servers, which stay deferred
    * behind Code Mode. Scheduling, worker delegation, MCP management/login and channel actions are
    * deliberately absent, as is anything the origin does not currently hold. Every call is rechecked
@@ -382,7 +382,7 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
     const codeMode = live.codeMode() !== undefined;
     return [
       ...(options.historyEnabled ? [...MEMORY_TOOL_NAMES] : []),
-      ...(codeMode ? [CODEMODE_TOOL_NAME, TOOL_SEARCH_TOOL_NAME] : []),
+      ...(codeMode ? [CODEMODE_TOOL_NAME] : []),
       ...(codeMode && options.classifierGrantKey !== undefined ? [CLASSIFIER_MODEL_TOOL_NAME] : []),
       ...(live.mcp()?.toolNames ?? []),
     ];
@@ -583,9 +583,9 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
         // run, not a captured tool, so its restored snapshot decides and it is never filtered here.
         || (scheduledRun && tool.name === SKILL_TOOL_NAME));
     const codeMode = live.codeMode();
-    // MCP stays deferred in mapped chats, captured workers and scheduled runs.
+    // MCP stays deferred everywhere: enabled for nested Code Mode calls, never a model tool.
     const codeModeOfferedBase = codeMode !== undefined && (authorized || captured?.has(CODEMODE_TOOL_NAME));
-    let offered = codeModeOfferedBase ? [CODEMODE_TOOL_NAME, TOOL_SEARCH_TOOL_NAME] : [];
+    let offered = codeModeOfferedBase ? [CODEMODE_TOOL_NAME] : [];
     // Classifier calls are native nested ToolTasks of Code Mode. They stay out of `modelTools`, so
     // the model cannot call them directly, and no other scope receives them without the Code Mode
     // grant and an explicit configured model.
@@ -619,7 +619,7 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
         && capture.classifierModel === options.classifierGrantKey
         ? options.classifierGrantKey
         : null;
-      offered = capturedCodeMode ? [CODEMODE_TOOL_NAME, TOOL_SEARCH_TOOL_NAME] : [];
+      offered = capturedCodeMode ? [CODEMODE_TOOL_NAME] : [];
       classifierTools = capturedCodeMode && capture.classifierModel !== null ? [CLASSIFIER_MODEL_TOOL_NAME] : [];
       return withContext(capture.tools.filter((name) => options.workerCodingTools.includes(name)));
     }
@@ -663,7 +663,7 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
           && capture.classifierModel === options.classifierGrantKey
           ? options.classifierGrantKey
           : null;
-        offered = capturedCodeMode ? [CODEMODE_TOOL_NAME, TOOL_SEARCH_TOOL_NAME].filter((name) => capabilities.includes(name)) : [];
+        offered = capturedCodeMode ? [CODEMODE_TOOL_NAME] : [];
         classifierTools = capturedCodeMode && capture.classifierModel !== null ? [CLASSIFIER_MODEL_TOOL_NAME] : [];
         deferredTools = capturedCodeMode ? deferredTools.filter((name) => capabilities.includes(name)) : [];
       }

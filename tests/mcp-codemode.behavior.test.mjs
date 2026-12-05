@@ -331,7 +331,7 @@ test('gateway Code Mode discovers and calls stdio MCP tools with namespaces and 
     const chat = await gateway.conversationFor('telegram:7:chat:901', context);
     const agent = await chat.agent(context);
     assert.ok(toolNames(agent).includes('codemode'));
-    assert.ok(toolNames(agent).includes('tool_search'));
+    assert.ok(!toolNames(agent).includes('tool_search'));
     // MCP tools stay out of the main prompt but are reachable and discoverable.
     assert.ok(!toolNames(agent).includes(echo), `declared tools: ${toolNames(agent)}`);
     assert.ok(callableNames(agent).includes(echo));
@@ -364,32 +364,44 @@ test('gateway Code Mode discovers and calls stdio MCP tools with namespaces and 
   }
 });
 
-test('MCP tools stay deferred until tool_search loads them, and an unoffered direct call is denied', { timeout: 60_000 }, async () => {
+test('MCP tools are reachable only through Code Mode, never as model tools', { timeout: 60_000 }, async () => {
   const env = await store('deferred');
-  const { faux, models } = env.models();
   const echo = mcpToolNames('synthetic', ['echo']).get('echo');
-  faux.setResponses([
-    call(echo, { label: 'unoffered' }, 'unoffered-direct'),
-    call('tool_search', { query: 'echo synthetic' }, 'search'),
-    call(echo, { label: 'loaded' }, 'loaded-direct'),
-    final('deferred answer'),
-  ]);
+  const key = 'telegram:7:chat:902';
+  const config = env.config({ mcp: { enabled: true, servers: { synthetic: stdioServer(env.workspace) } } });
   let gateway;
   try {
-    gateway = await openGateway(env.config({
-      mcp: { enabled: true, servers: { synthetic: stdioServer(env.workspace) } },
-    }), context, { models });
-    const chat = await gateway.conversationFor('telegram:7:chat:902', context);
+    const first = env.models();
+    first.faux.setResponses([
+      call(echo, { label: 'unoffered' }, 'unoffered-direct'),
+      call('tool_search', { query: 'echo synthetic' }, 'search'),
+      call('codemode', {
+        code: `const found = await searchTools("echo synthetic"); const result = await tools.${echo}({ label: "scripted" }); return { found, result };`,
+      }, 'scripted'),
+      final('deferred answer'),
+    ]);
+    gateway = await openGateway(config, context, { models: first.models });
+    const chat = await gateway.conversationFor(key, context);
     await say(chat, 'discover the synthetic tool');
     const results = await toolResults(chat);
-    const unoffered = results.find((result) => result.id === 'unoffered-direct');
-    assert.equal(unoffered.isError, true, 'a tool that was never loaded cannot be called');
-    const search = results.find((result) => result.id === 'search');
-    assert.equal(search.isError, false);
-    assert.match(search.text, new RegExp(echo));
-    const loaded = results.find((result) => result.id === 'loaded-direct');
-    assert.equal(loaded.isError, false, loaded.text.slice(0, 300));
-    assert.match(loaded.text, /echo:loaded/);
+    assert.equal(results.find((result) => result.id === 'unoffered-direct').isError, true, 'no direct MCP call');
+    assert.equal(results.find((result) => result.id === 'search').isError, true, 'tool_search is not installed');
+    const scripted = results.find((result) => result.id === 'scripted');
+    assert.equal(scripted.isError, false, scripted.text.slice(0, 300));
+    assert.match(scripted.text, new RegExp(echo));
+    assert.match(scripted.text, /echo:scripted/);
+    const agent = await chat.agent(context);
+    assert.ok(!toolNames(agent).includes(echo) && !toolNames(agent).includes('tool_search'), `offered: ${toolNames(agent)}`);
+
+    // A chat that loaded the tool with the former `tool_search` loses it on the next open.
+    const registration = agent.callable.find((tool) => tool.name === echo);
+    await chat.configure({ modelTools: { add: [registration] } }, context);
+    assert.ok(toolNames(await chat.agent(context)).includes(echo), 'the legacy load is offered before reopen');
+    await gateway.close(context);
+    gateway = undefined;
+    gateway = await openGateway(config, context, { models: env.models().models });
+    const reopened = await gateway.conversationFor(key, context);
+    assert.ok(!toolNames(await reopened.agent(context)).includes(echo), 'reopen drops a legacy-loaded MCP tool');
   } finally {
     if (gateway) await gateway.close(context);
     await env.cleanup();
@@ -569,10 +581,7 @@ test('reopening with a failed server removes its persisted tools from every call
   let gateway;
   try {
     const first = env.models();
-    first.faux.setResponses([
-      call('tool_search', { query: 'echo' }, 'load'),
-      final('loaded'),
-    ]);
+    first.faux.setResponses([final('loaded')]);
     gateway = await openGateway(env.config({
       mcp: { enabled: true, servers: { synthetic: stdioServer(env.workspace) } },
     }), context, { models: first.models });

@@ -2,7 +2,7 @@
 
 The gateway can connect explicitly configured [Model Context
 Protocol](https://modelcontextprotocol.io) servers over stdio or Streamable HTTP
-and make their tools reachable through Code Mode and tool search. The MCP client,
+and make their tools reachable through Code Mode scripts only. The MCP client,
 transports and teardown come from the pinned `@earendil-works/pi-mcp@1.5.0`
 package; Code Mode and deferred discovery are the native
 `@earendil-works/pi-durable` tools already wrapped by
@@ -150,9 +150,8 @@ An isolated scheduled run captures, from its authenticated origin, the exact
 registration names of the currently connected servers — nothing more; a server
 added or authorized after that run started is never added to its capture, and
 neither MCP management nor login is ever captured. Those tools stay deferred, as
-in a mapped chat: none is offered up front, a Code Mode script can call them, and
-native `tool_search` loads a match into the run's model tools for later requests.
-A scheduled-run call-time hook
+in a mapped chat: they are never model tools, and only the run's captured Code Mode
+can call them. A scheduled-run call-time hook
 rechecks the durable capture against the origin and the current connection on
 every call. Reopening prunes the capture against the
 current config and retires it for a finished run, and completion/cancellation
@@ -165,7 +164,7 @@ gateway-owned, not isolated inside a worker's shell sandbox or worktree.
 The ceiling is enforced twice: the tool filter enables the tools per
 conversation, and a call-time `ToolTask` hook rechecks the conversation and the
 server's live state on every call. When MCP is installed, the hook also covers
-`codemode` and `tool_search`; an independent Code Mode authority hook covers
+`codemode`; an independent Code Mode authority hook covers
 them when only Code Mode is enabled. The coding-tool ceiling delegates each
 fixed name only to the hook that is actually installed. A call from a
 conversation that lost authorization, a nested call naming a tool the current
@@ -433,9 +432,9 @@ MCP tools are registered `deferred`:
   description;
 - a Code Mode script reaches them through `searchTools()`, `describeTool()`,
   `ALL_TOOLS` or `tools.mcp__<server>__<tool>()`;
-- `tool_search` can load a match into the next model call as a direct tool. That
-  loaded declaration is agent state, so a later policy reapply (`listModels`,
-  model selection, reopen) drops it and the model must search again;
+- they are never model tools: native `tool_search` is not installed, so nothing
+  loads them into the model's tool list, and a declaration loaded by an older
+  version is dropped by the next policy pass (at the latest, the next open);
 - the server's own instructions are exposed only through
   `describeNamespace("mcp__<server>")`, bounded and labeled untrusted, never as a
   tool description.
@@ -470,7 +469,7 @@ entry that is not `enabled: false`**. With no block, `enabled: false`, or only
 disabled entries, no MCP client starts and no MCP-fed Code Mode is installed; an
 independent `codemode.enabled` still applies on its own. When at least
 one server is enabled but every enabled server fails, the MCP extension has no
-tools and Code Mode is still installed with `tool_search` but **zero MCP
+tools and Code Mode is still installed but with **zero MCP
 namespaces** for authenticated mapped chats. The status
 carries only a fixed failure code (`start-failed`, `start-timeout`,
 `missing-environment`, `auth-required`, `connection-closed`, `closed`),

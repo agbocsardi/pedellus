@@ -179,8 +179,8 @@ and job, and the origin's own job document records the same ID. They never becom
 never appear in the session map, never receive foreground chat, channel, worker, MCP management,
 scheduling or digest authority, and never appear to the read-only `history` tool as a readable chat
 source. A live run's target holds exactly its own prepared capture (its configured coding tools plus
-that origin's read-only recall, Code Mode with tool search and the configured classifier, and exact
-MCP tools, deferred behind Code Mode), which is retired with the run; the conversation between runs
+that origin's read-only recall, Code Mode and the configured classifier, and exact
+MCP tools, reachable only through Code Mode), which is retired with the run; the conversation between runs
 holds nothing. Its Code Mode store is emptied when each run is prepared and again in its terminal
 commit, so one run's `store()` scratch never reaches the next run. A mapped session key naming anything that
 is not an ordinary chat conversation is refused when the channel resolves it, before it can become a
@@ -856,7 +856,7 @@ Known limits, stated honestly:
   gateway records a `nanobot.config-tool-capture` document on the target with the origin
   conversation ID and the exact names the authenticated origin currently holds: its configured
   coding tools, the read-only memory recall it has (`memory_search`, `memory_browse`, `memory_read`
-  while recall is enabled and it is a mapped chat), `codemode` and `tool_search` while Code Mode is
+  while recall is enabled and it is a mapped chat), `codemode` while Code Mode is
   installed (plus the classifier nested tool, recorded by model identity, while `classifierModel` is
   configured), and the registration names of the currently connected MCP servers. It offers exactly
   those tools, so a **background** run cannot schedule another job or widen authority, and it
@@ -866,8 +866,7 @@ Known limits, stated honestly:
   Mode still installed, the classifier model unchanged, the server still connected and configured)
   on every call, and the recall service rechecks its own scope, so a revoked capability denies
   instead of widening. Code Mode composes only tools the run holds. MCP tools stay deferred, as in
-  a mapped chat: none is offered up front; a Code Mode script can call them, and native
-  `tool_search` loads a match into the run's model tools. A different host must apply the same deny-by-default rule. The capture is a
+  a mapped chat: they are never model tools, and only a Code Mode script can call them. A different host must apply the same deny-by-default rule. The capture is a
   snapshot of names, not
   a grant: every call must also remain inside the current config `toolAllowlist` (or, for the
   non-coding capabilities, inside the current recall/Code Mode/MCP grants) and require the
@@ -1051,12 +1050,12 @@ earlier episode installed.
 
 The same suite covers the per-run recall/Code Mode/MCP capture with a real MCP stdio fixture and a
 workspace note. An isolated scheduled run's durable capture is asserted to be exactly the origin's
-coding ceiling plus `memory_search`/`memory_browse`/`memory_read`, `codemode`/`tool_search` and the
+coding ceiling plus `memory_search`/`memory_browse`/`memory_read`, `codemode` and the
 five connected MCP registration names, with no `worker`, `cron`, MCP management or channel tool and
-no classifier (none is configured there); the run is offered recall, `codemode` and `tool_search`,
+no classifier (none is configured there); the run is offered recall and `codemode`,
 never an MCP tool directly. A gated model request lets the test act between rounds: `memory_search`
 and a Code Mode script calling the captured MCP tool both succeed against the real workspace and
-the real server, a direct call of that MCP tool before any `tool_search` is refused, and the script's `store()` write is
+the real server, a direct call of that MCP tool is refused, and the script's `store()` write is
 gone once the run settles. Owner MCP removal and re-addition during the run permanently prune
 its captured MCP names; re-addition never restores them, while captured recall survives policy
 refresh even with an empty coding ceiling. Both `read` and empty-ceiling variants run. The capture

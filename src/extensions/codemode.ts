@@ -9,7 +9,7 @@ import {
   createCodemodeExtension,
   type CodemodeNamespace,
 } from "@earendil-works/pi-durable/codemode";
-import { createToolSearchExtension, TOOL_SEARCH_TOOL_NAME } from "@earendil-works/pi-durable/tool-search";
+import { TOOL_SEARCH_TOOL_NAME } from "@earendil-works/pi-durable/tool-search";
 import {
   ToolTask,
   defineExtension,
@@ -127,12 +127,14 @@ export interface CodeModeIntegrationOptions {
    */
   readonly classifierModel?: ModelReference;
   /**
-   * Host predicate for the outer `codemode`/`tool_search` authority. When supplied, a
-   * dedicated hook extension is selected with the bundle and blocks both names outside
+   * Host predicate for the outer `codemode` authority (and `tool_search`, which this bundle no
+   * longer installs). When supplied, a dedicated hook extension is selected with the bundle and blocks them outside
    * authenticated mapped chats. Nested tool calls remain gated by each composed tool's
    * own hook and the conversation's actual callable set.
    */
   readonly isAuthorizedChat?: (conversationId: ConversationId) => boolean;
+  /** Default and maximum script deadline; absent keeps `CODEMODE_BUDGETS.timeoutMs` (60 seconds). */
+  readonly timeoutMs?: number;
 }
 
 /**
@@ -160,9 +162,9 @@ export interface CodeModeIntegration {
   close(): Promise<void>;
 }
 
-function boundSource(source: string): string {
+function boundSource(source: string, maxTimeoutMs: number): string {
   const parsed = parseCodemodeSource(source);
-  const timeoutMs = Math.min(parsed.options.timeoutMs ?? CODEMODE_BUDGETS.timeoutMs, CODEMODE_BUDGETS.timeoutMs);
+  const timeoutMs = Math.min(parsed.options.timeoutMs ?? maxTimeoutMs, maxTimeoutMs);
   const maxOutputTokens = Math.min(
     parsed.options.maxOutputTokens ?? CODEMODE_BUDGETS.maxOutputTokens,
     CODEMODE_BUDGETS.maxOutputTokens,
@@ -174,7 +176,7 @@ function boundSource(source: string): string {
 }
 
 /**
- * Create an inert Durable Code Mode + deferred-tool discovery bundle.
+ * Create an inert Durable Code Mode bundle; deferred tools are discovered only from scripts.
  * Native Durable remains responsible for validation, hooks, nested tasks, journaling, stores and forks.
  */
 export function createCodeModeIntegration(options: CodeModeIntegrationOptions = {}): CodeModeIntegration {
@@ -207,6 +209,7 @@ export function createCodeModeIntegration(options: CodeModeIntegrationOptions = 
   });
 
   const classifierKey = options.classifierModel === undefined ? undefined : modelKey(options.classifierModel);
+  const maxTimeoutMs = options.timeoutMs ?? CODEMODE_BUDGETS.timeoutMs;
 
   let currentNamespaces: readonly CodemodeNamespace[] = options.namespaces ?? [];
   const native = createCodemodeExtension({
@@ -243,7 +246,7 @@ export function createCodeModeIntegration(options: CodeModeIntegrationOptions = 
             // Invalid source/options retain the native tool's error path.
             let code = args.code;
             try {
-              code = boundSource(code);
+              code = boundSource(code, maxTimeoutMs);
             } catch {
               // createCodemodeTool parses the same source and returns its normal error result.
             }
@@ -263,7 +266,9 @@ export function createCodeModeIntegration(options: CodeModeIntegrationOptions = 
     ],
   });
 
-  const extensions: Extension[] = [boundedCodeMode, createToolSearchExtension()];
+  // Native `tool_search` is deliberately not installed: it would load deferred (MCP) tools into the
+  // model's own tool list. Deferred tools stay reachable only from scripts (`searchTools()`).
+  const extensions: Extension[] = [boundedCodeMode];
   if (options.isAuthorizedChat !== undefined) {
     const isAuthorizedChat = options.isAuthorizedChat;
     // Outer Code Mode authority is independent of MCP connection state. Each nested tool

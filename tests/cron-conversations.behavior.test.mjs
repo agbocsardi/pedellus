@@ -1574,7 +1574,7 @@ test(`an isolated scheduled run captures and permanently prunes capabilities (co
       // MCP auto-enables Code Mode, so the chat holds the compositor and the cron tool; its MCP
       // tools stay deferred there. The scheduled run below must get neither one.
       assert.deepEqual(offeredToolNames(await chat.agent(context)).sort(),
-        ["ask_user", "codemode", "cron", "memory_browse", "memory_read", "memory_search", "mcp", ...codingTools, "tool_search"].sort(),
+        ["ask_user", "codemode", "cron", "memory_browse", "memory_read", "memory_search", "mcp", ...codingTools].sort(),
         "the origin chat holds recall, its coding tool, cron and the compositor");
       const claimed = changeWatcher(gateway.harness, (changes) => changes.some((change) =>
         change.type === "document" && change.record.kind === CRON_JOBS_KIND
@@ -1603,7 +1603,7 @@ test(`an isolated scheduled run captures and permanently prunes capabilities (co
         const capture = await gateway.harness.snapshot(ConfigToolCaptureDoc, automationId, context);
         assert.equal(capture.originConversationId, chat.id);
         assert.deepEqual([...capture.tools].sort(),
-          [...codingTools, "memory_search", "memory_browse", "memory_read", "codemode", "tool_search", ...capturedMcpNames].sort(),
+          [...codingTools, "memory_search", "memory_browse", "memory_read", "codemode", ...capturedMcpNames].sort(),
           "captured names are the coding ceiling plus recall, Code Mode and the exact connected MCP tools");
         for (const name of ["ask_user", "worker", "cron", "mcp", "telegram", "discord_history"]) {
           assert.ok(!capture.tools.includes(name), `a scheduled run never captures ${name}`);
@@ -1613,10 +1613,10 @@ test(`an isolated scheduled run captures and permanently prunes capabilities (co
         // Code Mode and tool search are offered; the captured MCP tools stay deferred behind them.
         const automation = await gateway.harness.conversation(automationId, context);
         const automationTools = offeredToolNames(await automation.agent(context));
-        for (const name of [...codingTools, "memory_search", "memory_browse", "memory_read", "codemode", "tool_search"]) {
+        for (const name of [...codingTools, "memory_search", "memory_browse", "memory_read", "codemode"]) {
           assert.ok(automationTools.includes(name), `the scheduled run is offered ${name}: ${automationTools.join(", ")}`);
         }
-        for (const name of ["ask_user", "worker", "cron", "mcp", "telegram", "discord_history", echoName]) {
+        for (const name of ["ask_user", "worker", "cron", "mcp", "telegram", "discord_history", "tool_search", echoName]) {
           assert.ok(!automationTools.includes(name), `the scheduled run is not offered ${name}`);
         }
         releaseInspection();
@@ -1636,7 +1636,7 @@ test(`an isolated scheduled run captures and permanently prunes capabilities (co
         assert.deepEqual((await gateway.harness.snapshot(CodemodeStoreDoc, automationId, context))?.values,
           { scratch: "run state" }, "the script's store write is kept for the rest of the run");
         const direct = allowed.find((result) => result.id === "capability-mcp-direct");
-        assert.equal(direct?.isError, true, "a deferred MCP tool is not offered before tool_search loads it");
+        assert.equal(direct?.isError, true, "a deferred MCP tool is never a model tool");
 
         // Actual live management must permanently prune the running capture, including when the
         // coding ceiling is empty. Re-adding identical registration names cannot restore old grants.

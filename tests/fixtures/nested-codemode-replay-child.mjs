@@ -69,7 +69,6 @@ const requireTool = (name) => {
   return tool;
 };
 const codemode = requireTool(CODEMODE_TOOL_NAME);
-const toolSearch = requireTool(TOOL_SEARCH_TOOL_NAME);
 
 const lastUserText = (messages) => {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -137,15 +136,15 @@ const conversations = {
 };
 await conversations.mixed.configure({
   extensions: [...integration.extensions, extension],
-  tools: [codemode, toolSearch, revokedTool, downgradedTool],
-  modelTools: [codemode, toolSearch],
+  tools: [codemode, revokedTool, downgradedTool],
+  modelTools: [codemode],
 }, context);
 // The pending tool is granted at first run but is called only after the first
 // nested effect resolves. It is therefore still pending at SIGKILL.
 await conversations.granted.configure({
   extensions: [...integration.extensions, extension],
-  tools: [codemode, toolSearch, grantedTool, pendingTool],
-  modelTools: [codemode, toolSearch],
+  tools: [codemode, grantedTool, pendingTool],
+  modelTools: [codemode],
 }, context);
 
 const submissions = {

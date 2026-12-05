@@ -30,14 +30,14 @@ never receive it, so a worker cannot start another worker.
   "toolAllowlist": ["read"],
   "workers": {
     "enabled": true,
-    "toolAllowlist": ["read", "write", "edit", "bash", "skill", "history", "web_search", "web_fetch", "codemode", "tool_search", "mcp"]
+    "toolAllowlist": ["read", "write", "edit", "bash", "skill", "history", "web_search", "web_fetch", "codemode", "mcp"]
   }
 }
 ```
 
 This allows workers to write and run shell commands while the foreground remains read-only.
 Native names are exact: `read`, `write`, `edit`, `bash`, `skill`, `history`, `web_search`,
-`web_fetch`, `codemode` and `tool_search`. `mcp` expands to every currently connected MCP
+`web_fetch` and `codemode` (`tool_search` is still accepted but grants nothing). `mcp` expands to every currently connected MCP
 registration; an exact `mcp__<server>__<tool>` registration name grants just that tool.
 Expansion is captured as exact names at launch, not as a wildcard future grant.
 Unknown names, duplicates and the forbidden `telegram`, `cron` and `worker` names are rejected.
@@ -70,12 +70,12 @@ from a spawning chat like any other agent tool, under exactly the same hosting-c
 and ceiling checks. A script's nested `start` is its own Durable tool task, so it carries its own host
 identity and the capture hook sees it exactly as a direct call.
 
-A worker child also receives the native Code Mode/tool_search bundle, but composition grants nothing:
+A worker child also receives the native Code Mode bundle, but composition grants nothing:
 a child script resolves only the tools captured (and still configured) for that child: coding tools,
-configured public web, configured MCP tools, read-only mapped-chat history and Code Mode/tool_search.
-MCP registrations stay deferred until discovery; the other captured tools are declared normally.
+configured public web, configured MCP tools, read-only mapped-chat history and Code Mode.
+MCP registrations stay deferred and reachable only from scripts; the other captured tools are declared normally.
 It never receives `worker`, Telegram or cron, so it cannot delegate, schedule or message the user. Code Mode is not
-recursive: `codemode`/`tool_search` are model-only tools, so a script cannot start another script.
+recursive: `codemode` is a model-only tool, so a script cannot start another script.
 
 Composition authority follows the capture exactly. A terminal or cancelled child loses the capture,
 its tools and the compositor selection in the same commit; a removed-model child is denied before
@@ -172,7 +172,7 @@ that same task outcome as described above. The child inherits:
 - the current workspace snapshot path (bootstrap/AGENTS, memory manifest, skill summary, on-demand
   `skill` tool) only when the host configured a snapshot provider and the spawner is mapped;
 - the configured vision handoff, so a flagged text-only worker model never receives raw images;
-- configured public web search/fetch, configured MCP, Code Mode/tool_search and read-only history
+- configured public web search/fetch, configured MCP, Code Mode and read-only history
   over the same validated mapped chats the parent can retrieve;
 - no `worker`, `cron` or Telegram tool. Digest and scheduled-run automation targets do not inherit these grants.
 

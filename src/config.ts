@@ -196,6 +196,11 @@ export interface CodeModeConfig {
    * the conversation does not already hold.
    */
   readonly enabled: boolean;
+  /**
+   * Default and maximum wall-clock deadline of one Code Mode script, nested tool calls
+   * included. Absent keeps 60 seconds; at most one hour.
+   */
+  readonly timeoutSeconds?: number;
 }
 
 export interface IdleRolloverConfig {
@@ -1101,9 +1106,13 @@ function mediaTranscriptionConfig(value: unknown): MediaTranscriptionConfig {
 
 function codeModeConfig(value: unknown): CodeModeConfig {
   const raw = object(value, "codemode");
-  rejectUnknownKeys(raw, ["enabled"], "codemode");
+  rejectUnknownKeys(raw, ["enabled", "timeoutSeconds"], "codemode");
   if (typeof raw.enabled !== "boolean") throw new Error("codemode.enabled must be a boolean");
-  return Object.freeze({ enabled: raw.enabled });
+  const timeout = raw.timeoutSeconds;
+  if (timeout !== undefined && (!Number.isSafeInteger(timeout) || (timeout as number) < 1 || (timeout as number) > 3600)) {
+    throw new Error("codemode.timeoutSeconds must be an integer from 1 to 3600");
+  }
+  return Object.freeze({ enabled: raw.enabled, ...(timeout === undefined ? {} : { timeoutSeconds: timeout as number }) });
 }
 
 const DIGEST_CONFIG_FIELDS = [

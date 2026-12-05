@@ -121,8 +121,7 @@ test('SIGKILL mid-nested Code Mode: deselected nested tool never reruns, selecte
     registry.install(extension);
     const registered = new Map(registry.snapshot().tools().map(({ tool }) => [tool.name, tool]));
     const codemode = registered.get(CODEMODE_TOOL_NAME);
-    const toolSearch = registered.get(TOOL_SEARCH_TOOL_NAME);
-    assert.ok(codemode && toolSearch, 'native Code Mode and tool search registrations');
+    assert.ok(codemode && !registered.has(TOOL_SEARCH_TOOL_NAME), 'native Code Mode registered, tool search not installed');
 
     const faux = fauxProvider();
     faux.setResponses(Array.from({ length: 4 }, () => () =>
@@ -146,8 +145,8 @@ test('SIGKILL mid-nested Code Mode: deselected nested tool never reruns, selecte
     // stored-safe/current-unsafe nested task must not rerun.
     await mixed.configure({
       extensions,
-      tools: [codemode, toolSearch, downgradedTool],
-      modelTools: [codemode, toolSearch],
+      tools: [codemode, downgradedTool],
+      modelTools: [codemode],
     }, context);
     const mixedAgent = await mixed.agent(context);
     assert.ok(mixedAgent.tools.some((tool) => tool.name === CODEMODE_TOOL_NAME));
@@ -165,8 +164,8 @@ test('SIGKILL mid-nested Code Mode: deselected nested tool never reruns, selecte
     assert.equal(pendingTool.replay, 'safe');
     await granted.configure({
       extensions,
-      tools: [codemode, toolSearch, grantedTool],
-      modelTools: [codemode, toolSearch],
+      tools: [codemode, grantedTool],
+      modelTools: [codemode],
     }, context);
     const reconfiguredGranted = await granted.agent(context);
     assert.ok(reconfiguredGranted.callable.some((tool) => tool.name === 'nested_granted_effect'));

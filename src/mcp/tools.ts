@@ -72,8 +72,8 @@ function boundedInputSchema(tool: McpTool): Record<string, unknown> {
 /**
  * One MCP tool as a native Durable registration.
  *
- * - `deferred`: absent from the main prompt; `searchTools()` in Code Mode and `tool_search` both
- *   reach it, which is the coding agent's `codemode`/`deferred` behavior.
+ * - `deferred`: absent from the main prompt and never a model tool; only a Code Mode script reaches
+ *   it (`searchTools()`, `tools.<name>()`). Native `tool_search` is not installed.
  * - No `replay`: an interrupted call is `unsafe` and is never rerun after a restart, so an
  *   interrupted external effect is not repeated. Annotations are not consulted at all.
  * - `execute` rechecks the connection and the server's current tool list, so a stale registration
