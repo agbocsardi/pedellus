@@ -295,6 +295,87 @@ export class Store {
     this.cursor = Math.max(this.cursor ?? 0, ev.cursor);
     // Read state lives in the view row, not the event log, so it outlasts local retention.
     if (ev.event === "read") return this.applyRead(ev.thread, ev.upTo);
+    const { outgoing, info } = this.absorbDurable(ev);
+    this.changed(ev.event === "thread" ? ev.thread.id : ev.thread);
+    if (!this.db || this.durableWriteFailed) return false;
+    try {
+      const tx = this.db.transaction(["events", "outbox", "threads"], "readwrite");
+      await Promise.all([
+        tx.objectStore("events").put(ev),
+        outgoing && this.persistReceipt(tx.objectStore("outbox"), outgoing, ev.event === "settled"),
+        info && tx.objectStore("threads").put(info),
+        tx.done,
+      ]);
+      // The turn is over: the cached bytes are no longer needed for a retry.
+      // A `failed` entry keeps them so Retry can upload a fresh copy.
+      if (outgoing?.fileIds?.length && (outgoing.state === "answered" || outgoing.state === "aborted")) {
+        void this.deleteFiles(outgoing.fileIds).catch(console.error);
+      }
+      return true;
+    } catch (err) {
+      // Don't persist later cursors over a hole in the cache.
+      this.durableWriteFailed = true;
+      console.error("event not persisted; acks stop", err);
+      return false;
+    }
+  }
+
+  /**
+   * Commit a whole replay batch in a few writes instead of one per event: catching up after a long
+   * absence is thousands of events, and a commit each was the slow part. Per-event rules are
+   * `applyDurable`'s: the same dedupe and derived state, wire order, and nothing is acked until
+   * every write in the batch committed.
+   */
+  async applyDurableBatch(events: readonly DurableEvent[]): Promise<boolean> {
+    const writes: DurableEvent[] = [];
+    const infos: ThreadInfo[] = [];
+    const receipts: { m: Outgoing; settled: boolean }[] = [];
+    const reads: { thread: ThreadId; upTo: number }[] = [];
+    for (const ev of events) {
+      if (this.seenCursors.has(ev.cursor)) continue;
+      this.seenCursors.add(ev.cursor);
+      this.cursor = Math.max(this.cursor ?? 0, ev.cursor);
+      if (ev.event === "read") {
+        reads.push({ thread: ev.thread, upTo: ev.upTo });
+        continue;
+      }
+      const { outgoing, info } = this.absorbDurable(ev);
+      this.changed(ev.event === "thread" ? ev.thread.id : ev.thread);
+      writes.push(ev);
+      if (outgoing) receipts.push({ m: outgoing, settled: ev.event === "settled" });
+      if (info) infos.push(info);
+    }
+    // A `read` is a view row, not an event log record, so it keeps its own write.
+    for (const read of reads) await this.applyRead(read.thread, read.upTo);
+    if (!writes.length) return !!this.db && !this.durableWriteFailed;
+    if (!this.db || this.durableWriteFailed) return false;
+    try {
+      const tx = this.db.transaction(["events", "outbox", "threads"], "readwrite");
+      const outbox = tx.objectStore("outbox");
+      await Promise.all([
+        ...writes.map((ev) => tx.objectStore("events").put(ev)),
+        ...infos.map((info) => tx.objectStore("threads").put(info)),
+        ...receipts.map(({ m, settled }) => this.persistReceipt(outbox, m, settled)),
+        tx.done,
+      ]);
+    } catch (err) {
+      // Don't persist later cursors over a hole in the cache.
+      this.durableWriteFailed = true;
+      console.error("event not persisted; acks stop", err);
+      return false;
+    }
+    // The turn is over: the cached bytes are no longer needed for a retry.
+    // A `failed` entry keeps them so Retry can upload a fresh copy.
+    for (const { m } of receipts) {
+      if (m.fileIds?.length && (m.state === "answered" || m.state === "aborted")) {
+        void this.deleteFiles(m.fileIds).catch(console.error);
+      }
+    }
+    return true;
+  }
+
+  /** The in-memory half of a durable event: derived state, and what the caller persists. */
+  private absorbDurable(ev: DurableEvent): { outgoing?: Outgoing; info?: ThreadInfo } {
     let outgoing: Outgoing | undefined;
     let info: ThreadInfo | undefined;
     if (ev.event === "thread") {
@@ -321,28 +402,7 @@ export class Store {
         this.cacheThread(info);
       }
     }
-    this.changed(ev.event === "thread" ? ev.thread.id : ev.thread);
-    if (!this.db || this.durableWriteFailed) return false;
-    try {
-      const tx = this.db.transaction(["events", "outbox", "threads"], "readwrite");
-      await Promise.all([
-        tx.objectStore("events").put(ev),
-        outgoing && this.persistReceipt(tx.objectStore("outbox"), outgoing, ev.event === "settled"),
-        info && tx.objectStore("threads").put(info),
-        tx.done,
-      ]);
-      // The turn is over: the cached bytes are no longer needed for a retry.
-      // A `failed` entry keeps them so Retry can upload a fresh copy.
-      if (outgoing?.fileIds?.length && (outgoing.state === "answered" || outgoing.state === "aborted")) {
-        void this.deleteFiles(outgoing.fileIds).catch(console.error);
-      }
-      return true;
-    } catch (err) {
-      // Don't persist later cursors over a hole in the cache.
-      this.durableWriteFailed = true;
-      console.error("event not persisted; acks stop", err);
-      return false;
-    }
+    return { outgoing, info };
   }
 
   /** Save the replay-safe cursor before the gateway can retire those events. */

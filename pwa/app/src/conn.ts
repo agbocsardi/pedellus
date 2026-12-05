@@ -11,6 +11,7 @@ import {
   validPresetToken,
   type CommandInfo,
   type ControlCommand,
+  type DurableEvent,
   type Event as ServerEvent,
   type PushSubscriptionInfo,
   type Reaction,
@@ -47,6 +48,11 @@ const MAX_DELAY_MS = 30_000;
  * app sends and what the gateway produces today.
  */
 const SERVER_FRAME_MAX_CHARS = 16 * 1024 * 1024;
+/**
+ * Durable events collected into one store write while a replay batch streams in. A backlog of
+ * thousands is otherwise thousands of IndexedDB commits, one after the other.
+ */
+const REPLAY_WRITE_BATCH = 200;
 
 /**
  * One WebSocket to same-origin /v1/stream. Owns hello/replay/ack, pings,
@@ -73,6 +79,8 @@ export class Connection {
   private pingWatch: ReturnType<typeof setTimeout> | undefined;
   private replaying = false;
   private replayCount = 0;
+  /** Durable events of the running replay, not yet written by the store. */
+  private replayWrites: DurableEvent[] = [];
   private replayCursor: number | null = null;
   /** The cursor the current replay batch was requested from; a re-hello must move past it. */
   private helloCursor: number | null = null;
@@ -129,6 +137,7 @@ export class Connection {
     this.disposed = true;
     if (this.store.onRead) this.store.onRead = undefined;
     this.dead = true;
+    this.replayWrites = [];
     clearInterval(this.pingTimer);
     clearTimeout(this.pingWatch);
     clearTimeout(this.reconnectTimer);
@@ -522,6 +531,8 @@ export class Connection {
     // repaired replay can advance acks instead of staying frozen at the old stream's ceiling.
     this.ackFrozen = false;
     this.ackCeiling = null;
+    // Events collected for a batch write go with the socket: the next replay resends them.
+    this.replayWrites = [];
     this.store.setConn("offline");
     switch (code) {
       case CLOSE.unauthorized:
@@ -613,6 +624,9 @@ export class Connection {
     }
     if (frame.type !== "event") return;
     const f = raw as ServerEvent;
+    // A frame without a cursor is live (status, preview, the end of a batch): it must not overtake
+    // the replay events before it, so their pending batch write commits first.
+    if (this.replaying && durableCursor(raw) === undefined) await this.flushReplayWrites(ws);
     switch (f.event) {
       case "message":
       case "settled":
@@ -636,6 +650,13 @@ export class Connection {
           if (known === undefined) this.ackFrozen = true;
           else this.ackCeiling = Math.min(this.ackCeiling ?? known, known - 1);
           console.error("malformed durable event refused; acks stay below it", f.event);
+          break;
+        }
+        // During a replay the batch is written in a few bounded commits instead of one per event;
+        // live events keep the per-event path.
+        if (this.replaying) {
+          this.replayWrites.push(ev);
+          if (this.replayWrites.length >= REPLAY_WRITE_BATCH) await this.flushReplayWrites(ws);
           break;
         }
         // The store write is store-level and always completes (wire order kept); only the
@@ -707,6 +728,20 @@ export class Connection {
         break;
       }
     }
+  }
+
+  /**
+   * Write the durable events collected so far in one store commit, in wire order. A failed write
+   * stops acks exactly as the per-event path does, and a socket replaced meanwhile decides its own.
+   */
+  private async flushReplayWrites(ws: WebSocket) {
+    if (!this.replayWrites.length) return;
+    const batch = this.replayWrites;
+    this.replayWrites = [];
+    const stored = await this.store.applyDurableBatch(batch);
+    if (this.ws !== ws) return;
+    if (!stored) this.ackFrozen = true;
+    this.ack(ws);
   }
 
   /** hello (also mid-stream re-hello when a 500-event replay batch is full). */
