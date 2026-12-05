@@ -127,6 +127,8 @@ export class Store {
   private broadVersion = 0;
   /** Version of the last change scoped to one thread (or to one of its side threads). */
   private threadVersions = new Map<ThreadId, number>();
+  /** The one notification a replay is coalescing; see `changed` and `setConn`. */
+  private notifyFrame: number | undefined;
 
   subscribe = (fn: () => void) => {
     this.listeners.add(fn);
@@ -142,6 +144,22 @@ export class Store {
 
   /** `undefined`: may affect anything; a thread id: only that thread (and its parent); `null`: no thread view. */
   private changed(scope?: ThreadId | null) {
+    this.touch(scope);
+    // A catch-up is thousands of events arriving back to back, and every listener rebuilds its
+    // view: one render per frame is all that is useful there. The replay's end (`setConn`) and
+    // every live change notify straight away.
+    if (this.connState === "replaying" && this.listeners.size > 0) {
+      this.notifyFrame ??= requestAnimationFrame(() => {
+        this.notifyFrame = undefined;
+        this.notify();
+      });
+      return;
+    }
+    this.flushNotify();
+  }
+
+  /** Bump the versions `scope` touches, without notifying. */
+  private touch(scope?: ThreadId | null) {
     this.version++;
     if (scope === undefined) this.broadVersion = this.version;
     else if (scope !== null) {
@@ -150,6 +168,18 @@ export class Store {
       const parent = this.threads.get(scope)?.origin?.thread;
       if (parent !== undefined) this.threadVersions.set(parent, this.version);
     }
+  }
+
+  /** Notify now, including a coalesced change a replay is still holding. */
+  private flushNotify() {
+    if (this.notifyFrame !== undefined) {
+      cancelAnimationFrame(this.notifyFrame);
+      this.notifyFrame = undefined;
+    }
+    this.notify();
+  }
+
+  private notify() {
     for (const fn of this.listeners) fn();
   }
 
@@ -179,6 +209,10 @@ export class Store {
   /** Release storage, the cross-window channel and every timer. `init()` may follow. */
   dispose() {
     this.disposed = true;
+    if (this.notifyFrame !== undefined) {
+      cancelAnimationFrame(this.notifyFrame);
+      this.notifyFrame = undefined;
+    }
     for (const timer of this.loginTimers.values()) clearTimeout(timer);
     this.loginTimers.clear();
     this.logins.clear();
