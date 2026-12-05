@@ -33,6 +33,7 @@ import {
   type CronDeliveryRecord,
 } from "../automation/cron-delivery.js";
 import { createCronOperator } from "../automation/operator.js";
+import { clearCodeModeStore } from "../extensions/codemode.js";
 import { APP_CHAT_SESSION_KEY } from "../channels/app.js";
 import { isAppSideThreadSessionKey } from "../channels/app-runtime.js";
 import { hasMemoryDigestTools, type MemoryDigest } from "../history/memory-digest.js";
@@ -154,9 +155,12 @@ export function createCronHost(options: CronHostOptions) {
       if (automation !== undefined) {
         await effects.defer(tx, () => registry.classifyAutomation(target, automation));
       }
+      // Each run starts with an empty Code Mode store (finalize empties it again), so one run's
+      // scratch state never reaches the job's next run or accumulates across them.
+      await clearCodeModeStore(tx, target);
       // Fail closed on a run whose origin cannot be attributed to a known owner: it gets no captured
       // authority, so every effectful call stays denied. Otherwise the capture is the origin's
-      // current coding ceiling plus the read-only recall and exact MCP tools it holds right now.
+      // current coding ceiling plus the read-only recall, Code Mode and exact MCP tools it holds now.
       let captured: string[] | undefined;
       if (owner !== undefined) {
         captured = await authority.writeCapture(tx, target, originConversationId, authority.captureFor("scheduledRun", originConversationId));
@@ -188,6 +192,7 @@ export function createCronHost(options: CronHostOptions) {
     finalize: async ({ tx, job, occurrence, originConversationId, targetConversationId, background, delivery, origin }) => {
       if (background) {
         await authority.retireCaptured(tx, targetConversationId);
+        await clearCodeModeStore(tx, targetConversationId);
         await effects.defer(tx, () => registry.endScheduledRun(targetConversationId));
       }
       // Queue one record for the occurrence in the same commit as the terminal run outcome. A

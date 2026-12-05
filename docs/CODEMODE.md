@@ -9,7 +9,7 @@ stay deferred and unreachable). With neither condition it installs no
 extensions and persists `tools: []`, exactly as before. The gateway already
 establishes Durable's native default-deny settings before resolving or resuming
 conversations, and it selects the bundle for authenticated mapped chats and ordinary
-workers with a captured compositor grant. See [MCP.md](./MCP.md) for the connection config, tool naming and
+workers and background scheduled runs with a captured compositor grant. See [MCP.md](./MCP.md) for the connection config, tool naming and
 call-time authority. This is only genuinely **per-conversation opt-in** when the
 host establishes those default-deny settings before resolving or resuming
 conversations. Durable defaults to selecting every installed extension when
@@ -186,7 +186,10 @@ pruned durable capture must still contain `codemode`, the current worker grants
 must still include it, and the capture records the classifier model identity:
 removing or changing `classifierModel` prunes that identity in the same commit, so
 restoring the same configuration later cannot resurrect it for an existing worker.
-Root, channel-state, fork, raw/other task-owned, scheduled-run automation, memory-digest and
+A live background scheduled run follows the same capture rule: it captures Code Mode, tool search
+and the classifier identity from its authenticated origin, and its own call-time hook rechecks
+them (see [CRON.md](./CRON.md)).
+Root, channel-state, fork, raw/other task-owned, idle automation, memory-digest and
 retired-worker scopes never receive Code Mode, so they cannot reach `models.*`.
 The local CLI attachment is an authenticated mapped `cli:<name>` chat and follows
 the same mapped-chat rule.
@@ -255,8 +258,8 @@ it without any MCP server; with no `codemode` block the previous rule applies
 connected, while `modelTools` offers only `codemode` and `tool_search` until
 `tool_search` loads a match. A dedicated authority hook extension is selected with the bundle
 and blocks `codemode`/`tool_search` and the classifier nested tool outside authenticated
-mapped chats and live captured workers; it also refuses the reserved generation
-name unconditionally. It does not depend on MCP being connected. The worker's additional hook checks
+mapped chats, live captured workers and live background scheduled runs; it also refuses the reserved generation
+name unconditionally. It does not depend on MCP being connected. The worker's (and scheduled run's) additional hook checks
 its durable per-tool capture, the captured classifier model identity and its authorized origin on
 every call. The coding ceiling delegates those
 three fixed names to that hook and delegates `mcp__*` to the MCP extension's own call-time
@@ -296,7 +299,17 @@ owns a sandbox if Code Mode is explicitly enabled.
 Durable journals Code Mode call results before delivering them to the deterministic
 QuickJS replay, reattaches nested calls by their native keys, and owns `store()` /
 `load()` in the native per-conversation rewindable document. A fork sees the
-store as of its fork entry. A completed nested call is not rerun just because the
+store as of its fork entry.
+
+The host makes that store last one episode. `/new`, an idle rollover and an archived
+app thread's closing reset empty it in the same commit that places the reset; a
+background scheduled run's store is emptied when the run is prepared and again in its
+terminal commit. The native limit (1,048,576 JSON characters in total, 256 KiB per
+value) therefore bounds one episode's scratch, not everything a chat ever stored. An
+origin-mode cron run places no reset, so it shares its chat's episode store. Without a
+context snapshot provider, `/new` admits a queued native reset and empties the store in
+the following commit, so a script still running then can write its own keys back.
+Durable state that must outlive an episode belongs in workspace files. A completed nested call is not rerun just because the
 script resumes. An interrupted nested call follows *its own* replay setting:
 unsafe calls return an interrupted error rather than being blindly replayed;
 replay-safe calls can rerun and must be genuinely idempotent. This is storage and

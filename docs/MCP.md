@@ -149,16 +149,16 @@ completion/cancellation retires it. See [worker authority](WORKERS.md).
 An isolated scheduled run captures, from its authenticated origin, the exact
 registration names of the currently connected servers — nothing more; a server
 added or authorized after that run started is never added to its capture, and
-neither MCP management nor login is ever captured. The run offers those tools
-directly (it has no Code Mode or tool search to load a deferred tool), and a
-scheduled-run call-time hook rechecks the durable capture against the origin and
-the current connection on every call. Reopening prunes the capture against the
+neither MCP management nor login is ever captured. Those tools stay deferred, as
+in a mapped chat: the run reaches them only through its captured Code Mode and
+`tool_search`, never as direct model tools, and a scheduled-run call-time hook
+rechecks the durable capture against the origin and the current connection on
+every call. Reopening prunes the capture against the
 current config and retires it for a finished run, and completion/cancellation
 retires it with the rest of the run's authority. See [cron authority](CRON.md).
 Code Mode can also be enabled independently (`codemode.enabled`). Root, state,
-forked, raw and other task-owned conversations, digest runs and every other
-scheduled-run scope remain denied, and a scheduled run's capture is never
-composable through Code Mode. MCP connections and their configured cwd remain
+forked, raw and other task-owned conversations, digest runs and idle automation
+conversations remain denied. MCP connections and their configured cwd remain
 gateway-owned, not isolated inside a worker's shell sandbox or worktree.
 
 The ceiling is enforced twice: the tool filter enables the tools per

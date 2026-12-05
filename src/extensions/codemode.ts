@@ -5,6 +5,7 @@ import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { parseCodemodeSource, CODEMODE_OPTIONS_PREFIX } from "@earendil-works/pi-codemode/source";
 import {
   CODEMODE_TOOL_NAME,
+  CodemodeStoreDoc,
   createCodemodeExtension,
   type CodemodeNamespace,
 } from "@earendil-works/pi-durable/codemode";
@@ -18,6 +19,7 @@ import {
   type ToolExecutionApi,
   type ToolHookCall,
   type ToolRegistration,
+  type Tx,
   wrapTool,
 } from "@earendil-works/pi-durable";
 import { modelKey, type ModelReference } from "../config.js";
@@ -39,7 +41,7 @@ export const IMAGE_GENERATION_MODEL_TOOL_NAME = "pi.codemode.models.generateImag
 const IMAGE_GENERATION_UNAVAILABLE = "Image generation is not available from this deployment.";
 const CLASSIFIER_AUTHORITY_NOTE =
   "Only the one classifier model configured by classifierModel is callable, and only from an authorized " +
-  "mapped chat or a worker whose durable capture still holds that model.";
+  "mapped chat or a worker or background scheduled run whose durable capture still holds that model.";
 
 /** The native `models.*` description with its image-generation helper removed. */
 function classifierOnlyDescription(description: string): string {
@@ -131,6 +133,17 @@ export interface CodeModeIntegrationOptions {
    * own hook and the conversation's actual callable set.
    */
   readonly isAuthorizedChat?: (conversationId: ConversationId) => boolean;
+}
+
+/**
+ * Empty one conversation's native Code Mode store (`store()`/`load()`) in the caller's commit. Hosts
+ * call it with each episode boundary they place, so a script's scratch state lasts one episode and
+ * cannot fill the store across episodes. The store document is rewindable, so a fork from before the
+ * boundary still sees the values as they were.
+ */
+export async function clearCodeModeStore(tx: Tx, conversationId: ConversationId): Promise<void> {
+  const store = await tx.doc(CodemodeStoreDoc, conversationId);
+  if (Object.keys(store.values).length > 0) store.values = {};
 }
 
 /** The native tool names a host may need when it gates or delegates Code Mode authority. */

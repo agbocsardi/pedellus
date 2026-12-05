@@ -23,6 +23,9 @@ const { getCurrentSystemPrompt } = await import(
   pathToFileURL(`${ai}/utils/transcript.js`).href
 );
 const { BACKGROUND_CONTEXT } = await import(pathToFileURL(`${chord}/context/index.js`).href);
+const { CodemodeStoreDoc } = await import(
+  pathToFileURL(`${pkg}/node_modules/@earendil-works/pi-durable/dist/codemode/index.js`).href
+);
 const context = BACKGROUND_CONTEXT;
 
 async function tempRoot(t, label) {
@@ -228,7 +231,11 @@ test("empty memoryFiles loads system bodies and the topic tree through refresh a
     await rm(join(workspace, "memory/system/bad.md"));
     await rm(join(workspace, "memory/system/later.md"));
     await writeFiles(workspace, { "memory/system/now.md": "RESET_BODY" });
+    // `/new` also ends the episode's Code Mode scratch state, in the same commit as the reset.
+    const chat = await gateway.conversationFor("cli:default", context);
+    await chat.commit(async (tx) => { (await tx.doc(CodemodeStoreDoc, chat.id)).values.scratch = "episode"; }, context);
     assert.equal((await gateway.resetSession("cli:default", context)).promptRebuilt, true);
+    assert.deepEqual((await gateway.harness.snapshot(CodemodeStoreDoc, chat.id, context)).values, {});
     await send(gateway, "cli:default", "auto-5", "reset");
     assert.match(captured.at(-1), /RESET_BODY/);
     assert.doesNotMatch(captured.at(-1), /SYSTEM_BODY|LATER_BODY/);

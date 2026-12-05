@@ -321,6 +321,18 @@ export interface AuthorityOptions {
 
 export type AuthorityPolicy = ReturnType<typeof createAuthorityPolicy>;
 
+/** The outer Code Mode names a background capture holds as one grant. */
+const CODE_MODE_TOOL_NAMES: readonly string[] = [CODEMODE_TOOL_NAME, TOOL_SEARCH_TOOL_NAME, CLASSIFIER_MODEL_TOOL_NAME];
+
+/** Whether a classifier call names exactly the model identity a durable capture recorded. */
+function classifierCallMatches(args: Record<string, unknown>, captured: string | null | undefined): boolean {
+  const model = args.model;
+  const provider = typeof model === "object" && model !== null ? (model as Record<string, unknown>).provider : undefined;
+  const id = typeof model === "object" && model !== null ? (model as Record<string, unknown>).id : undefined;
+  return typeof provider === "string" && typeof id === "string" && typeof captured === "string"
+    && captured === modelKey({ provider, modelId: id });
+}
+
 /** The single source of extension selection, tool filters and capture ceilings. */
 export function createAuthorityPolicy(options: AuthorityOptions) {
   const { registry, toolAllowlist, toolRegistrations, capabilities: caps } = options;
@@ -359,15 +371,22 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
 
   /**
    * The non-coding capabilities a scheduled run may capture from its authenticated origin right now:
-   * the read-only memory recall that origin holds and the exact tools of its connected MCP servers.
-   * Scheduling, worker delegation, MCP management/login, channel actions, classifiers and Code Mode
-   * are deliberately absent, as is anything the origin does not currently hold. Every call is
-   * rechecked against the durable capture and this function, so a narrowed config denies.
+   * the read-only memory recall that origin holds, Code Mode with tool search (and the configured
+   * classifier) when installed, and the exact tools of its connected MCP servers, which stay deferred
+   * behind Code Mode. Scheduling, worker delegation, MCP management/login and channel actions are
+   * deliberately absent, as is anything the origin does not currently hold. Every call is rechecked
+   * against the durable capture and this function, so a narrowed config denies.
    */
-  const scheduledRunCapabilityNames = (origin: ConversationId): string[] => [
-    ...(options.historyEnabled && registry.isChat(origin) ? [...MEMORY_TOOL_NAMES] : []),
-    ...(live.mcp()?.toolNames ?? []),
-  ];
+  const scheduledRunCapabilityNames = (origin: ConversationId): string[] => {
+    if (!registry.isChat(origin)) return [];
+    const codeMode = live.codeMode() !== undefined;
+    return [
+      ...(options.historyEnabled ? [...MEMORY_TOOL_NAMES] : []),
+      ...(codeMode ? [CODEMODE_TOOL_NAME, TOOL_SEARCH_TOOL_NAME] : []),
+      ...(codeMode && options.classifierGrantKey !== undefined ? [CLASSIFIER_MODEL_TOOL_NAME] : []),
+      ...(live.mcp()?.toolNames ?? []),
+    ];
+  };
 
   /** The ceiling one verified background role captures from, and is re-bounded against, for `origin`. */
   const ceilingFor = (kind: BackgroundRoleKind, origin: ConversationId): string[] =>
@@ -394,16 +413,10 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
           () => api.snapshot(ConfigToolCaptureDoc, api.conversationId, ctx), call.name, (id) => registry.isChat(id),
         );
         if (!verdict.ok) return { block: `Tool ${call.name} is outside this worker's captured authority` };
-        if (call.name === CLASSIFIER_MODEL_TOOL_NAME) {
-          // The durable capture, not the current config, decides which classifier model this
-          // worker may still call. A pruned or retired identity never returns.
-          const model = call.arguments.model;
-          const provider = typeof model === "object" && model !== null ? (model as Record<string, unknown>).provider : undefined;
-          const id = typeof model === "object" && model !== null ? (model as Record<string, unknown>).id : undefined;
-          if (typeof provider !== "string" || typeof id !== "string"
-            || verdict.capture.classifierModel !== modelKey({ provider, modelId: id })) {
-            return { block: "Classifier model is outside this worker's captured authority" };
-          }
+        // The durable capture, not the current config, decides which classifier model this
+        // worker may still call. A pruned or retired identity never returns.
+        if (call.name === CLASSIFIER_MODEL_TOOL_NAME && !classifierCallMatches(call.arguments, verdict.capture.classifierModel)) {
+          return { block: "Classifier model is outside this worker's captured authority" };
         }
         return undefined;
       },
@@ -412,18 +425,20 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
 
   /**
    * Call-time authority for a live scheduled run's non-coding capture. The coding-tool hook exempts
-   * memory recall (a context tool) and MCP names (delegated to their own hook), so their exact grants
-   * are rechecked here: the durable capture must name the tool, its recorded origin must still be an
+   * memory recall (a context tool) and delegates Code Mode and MCP names, so their exact grants are
+   * rechecked here: the durable capture must name the tool, its recorded origin must still be an
    * authenticated mapped chat holding that capability now, and the conversation must still be a live
-   * run target. A revoked name, a narrowed config, a closed server or a retired capture fails closed.
+   * run target. A classifier call must also name the model identity the capture recorded. A revoked
+   * name, a narrowed config, a closed server or a retired capture fails closed.
    */
   const scheduledRunCapabilityExtension = defineExtension({
     name: "nanobot-scheduled-run-capabilities",
     hooks: [hook(ToolTask, {
       async beforeTool(call, api, ctx) {
         const recall = (MEMORY_TOOL_NAMES as readonly string[]).includes(call.name);
+        const codeMode = CODE_MODE_TOOL_NAMES.includes(call.name);
         const mcp = live.mcp()?.ownsTool(call.name) === true;
-        if (!recall && !mcp) return undefined;
+        if (!recall && !codeMode && !mcp) return undefined;
         if (!registry.isScheduledRun(api.conversationId)) {
           return { block: "Scheduled run capability is no longer active" };
         }
@@ -433,6 +448,9 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
         if (!verdict.ok) return { block: `Tool ${call.name} is outside this scheduled run's captured authority` };
         if (!scheduledRunCapabilityNames(verdict.origin).includes(call.name)) {
           return { block: `Tool ${call.name} is outside the current scheduled-run grants` };
+        }
+        if (call.name === CLASSIFIER_MODEL_TOOL_NAME && !classifierCallMatches(call.arguments, verdict.capture.classifierModel)) {
+          return { block: "Classifier model is outside this scheduled run's captured authority" };
         }
         return undefined;
       },
@@ -479,9 +497,10 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
     } else if (role?.kind === "scheduledRun") {
       // These extensions are the capture's call-time checks, not authority: the hook rechecks the
       // durable capture and the current grants, and the MCP hook rechecks the server's live state on
-      // every call. Code Mode, tool search and MCP management are deliberately absent.
+      // every call. Code Mode composes only what the run holds; MCP management is deliberately absent.
       selected.push(scheduledRunCapabilityExtension);
       if (mcp !== undefined) selected.push(mcp.extension);
+      if (codeMode !== undefined) selected.push(...codeMode.extensions);
       if (caps.memory !== undefined) selected.push(caps.memory.extension);
     } else if (role?.kind === "digest") {
       // The curation hook grants nothing; it only refuses paths outside the curation scope and
@@ -564,7 +583,7 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
         // run, not a captured tool, so its restored snapshot decides and it is never filtered here.
         || (scheduledRun && tool.name === SKILL_TOOL_NAME));
     const codeMode = live.codeMode();
-    // MCP stays deferred in mapped chats and captured workers.
+    // MCP stays deferred in mapped chats, captured workers and scheduled runs.
     const codeModeOfferedBase = codeMode !== undefined && (authorized || captured?.has(CODEMODE_TOOL_NAME));
     let offered = codeModeOfferedBase ? [CODEMODE_TOOL_NAME, TOOL_SEARCH_TOOL_NAME] : [];
     // Classifier calls are native nested ToolTasks of Code Mode. They stay out of `modelTools`, so
@@ -572,19 +591,13 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
     // grant and an explicit configured model.
     let classifierTools = codeModeOfferedBase && options.classifierGrantKey !== undefined
       ? [CLASSIFIER_MODEL_TOOL_NAME] : [];
-    const deferred = [...(live.mcp()?.toolNames ?? [])].filter((name) => authorized || captured?.has(name));
+    let deferredTools = [...(live.mcp()?.toolNames ?? [])].filter((name) => authorized || captured?.has(name));
     const withContext = (names: readonly string[]): Pick<AgentChange, "tools" | "modelTools"> => ({
       tools: [
         ...registrations(names), ...registrations(offered), ...registrations(classifierTools),
-        ...registrations(deferred), ...contextTools,
+        ...registrations(deferredTools), ...contextTools,
       ],
-      modelTools: [
-        ...registrations(names), ...registrations(offered),
-        // A scheduled run has no Code Mode or tool search to load a deferred tool, so the MCP tools
-        // its capture names are offered directly: the capture is the explicit grant.
-        ...(scheduledRun ? registrations(deferred) : []),
-        ...contextTools,
-      ],
+      modelTools: [...registrations(names), ...registrations(offered), ...contextTools],
     });
     if (worker) {
       const capture = await tx.doc(ConfigToolCaptureDoc, id);
@@ -640,6 +653,20 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
         : [];
       // Persist the prune so a later call-time check cannot revive a name the origin lost.
       capture.tools = [...names, ...capabilities];
+      if (scheduledRun) {
+        // As for a worker: Code Mode, its classifier identity and deferred MCP come from the pruned
+        // capture, so a removed classifier model or Code Mode cannot return for this run.
+        const capturedCodeMode = codeMode !== undefined && capabilities.includes(CODEMODE_TOOL_NAME);
+        capture.classifierModel = capturedCodeMode
+          && capabilities.includes(CLASSIFIER_MODEL_TOOL_NAME)
+          && options.classifierGrantKey !== undefined
+          && capture.classifierModel === options.classifierGrantKey
+          ? options.classifierGrantKey
+          : null;
+        offered = capturedCodeMode ? [CODEMODE_TOOL_NAME, TOOL_SEARCH_TOOL_NAME] : [];
+        classifierTools = capturedCodeMode && capture.classifierModel !== null ? [CLASSIFIER_MODEL_TOOL_NAME] : [];
+        deferredTools = capturedCodeMode ? deferredTools.filter((name) => capabilities.includes(name)) : [];
+      }
       return withContext(names);
     }
     await tx.retireDoc(ConfigToolCaptureDoc, id);

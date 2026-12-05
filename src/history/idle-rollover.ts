@@ -23,6 +23,7 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import type { ModelReference } from "../config.js";
+import { clearCodeModeStore } from "../extensions/codemode.js";
 import { journalEvent } from "../observability.js";
 import { AskQuestionsDoc, pendingQuestionViews } from "../questions/index.js";
 
@@ -214,7 +215,7 @@ export interface IdleRolloverReset {
 export class IdleRolloverStale extends Error {}
 
 /**
- * Append the rollover's native reset, only while nothing was appended since the chat went idle, no
+ * Append the rollover's native reset (and empty the episode's Code Mode store), only while nothing was appended since the chat went idle, no
  * run is live and no question still waits for an answer; otherwise the chat is not idle.
  */
 export async function appendIdleRolloverReset(
@@ -226,6 +227,7 @@ export async function appendIdleRolloverReset(
     throw new IdleRolloverStale();
   }
   await tx.appendEntry(conversationId, { kind: ResetEntry.kind, head: "self" });
+  await clearCodeModeStore(tx, conversationId);
 }
 
 export interface GatewayIdleRolloverOptions {

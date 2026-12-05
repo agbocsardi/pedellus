@@ -11,6 +11,7 @@
 import { randomBytes } from "node:crypto";
 import type { Draft } from "@earendil-works/chord";
 import { LiveDoc, ResetEntry, type Conversation, type ConversationId, type Tx } from "@earendil-works/pi-durable";
+import { clearCodeModeStore } from "../extensions/codemode.js";
 import { journalEvent } from "../observability.js";
 import { AskQuestionsDoc, cancelPendingQuestions } from "../questions/index.js";
 import { isThreadBadge } from "./app-badge.js";
@@ -38,7 +39,8 @@ export function threadInfo(doc: AppChannelState, thread: string): AppThreadInfo 
 }
 
 /**
- * Close an archived thread's open episode with a plain native reset, as `/new` does, so digest and
+ * Close an archived thread's open episode with a plain native reset, as `/new` does (also emptying
+ * its Code Mode store), so digest and
  * episode summaries see it as closed. Nothing to close (no entries, or a reset already newest) and a
  * live run (only a non-app submission racing the archive) leave the transcript unchanged.
  */
@@ -47,6 +49,7 @@ async function closeEpisode(tx: Tx, id: ConversationId): Promise<void> {
   const latest = await tx.latestEntryId(id);
   if (latest === undefined || (await tx.entry(latest))?.kind === ResetEntry.kind) return;
   await tx.appendEntry(id, { kind: ResetEntry.kind, head: "self" });
+  await clearCodeModeStore(tx, id);
 }
 
 export function openThread(doc: AppChannelState, thread: string): boolean {

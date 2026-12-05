@@ -673,9 +673,10 @@ export async function openGateway(config: PortConfig, context: Context, options:
       // Native `models.*`: only the one configured classifier model plus read-only catalog helpers.
       models: true,
       ...(classifierGrant === undefined ? {} : { classifierModel: classifierGrant }),
-      // A live worker child may compose its captured tools; every nested call still passes that
-      // tool's own call-time hook, so retirement or a narrowed ceiling denies stale composition.
-      isAuthorizedChat: (id: ConversationId) => registry.isChat(id) || registry.isWorker(id),
+      // A live worker child or background scheduled run may compose its captured tools; its own
+      // capability hook rechecks the capture, and every nested call still passes that tool's own
+      // call-time hook, so retirement or a narrowed ceiling denies stale composition.
+      isAuthorizedChat: (id: ConversationId) => registry.isChat(id) || registry.isWorker(id) || registry.isScheduledRun(id),
     });
     let registeredMcpToolNames = new Set<string>();
     const replaceMcpRegistrations = (integration: McpIntegration): void => {

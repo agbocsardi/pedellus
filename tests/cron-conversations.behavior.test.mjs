@@ -37,6 +37,7 @@ const { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, getCurre
   `${ai}/index.js`,
 );
 const { ToolResultEntry } = await load(`${durable}/index.js`);
+const { CodemodeStoreDoc } = await load(`${durable}/codemode/index.js`);
 const { mcpToolNames } = await load(`${pkg}/dist/mcp/index.js`);
 const MCP_FIXTURE = resolve(import.meta.dirname, "fixtures/mcp-stdio-server.mjs");
 const { getCurrentSystemPrompt } = await load(`${ai}/utils/transcript.js`);
@@ -1470,9 +1471,9 @@ test("a recurring run rebuilds the origin's workspace context for each episode",
 
 for (const codingTools of [["read"], []]) {
 test(`an isolated scheduled run captures and permanently prunes capabilities (coding: ${codingTools.length})`, { timeout: 40_000 }, async () => {
-  // Scouts and reflections had to run in `origin` mode because an isolated run had no read-only
-  // recall and no MCP tool. The capture now carries both from the authenticated origin, and exactly
-  // them: no scheduling, worker delegation, MCP management, channel action, classifier or Code Mode.
+  // An isolated run captures read-only recall, Code Mode with tool search, and the exact MCP tools
+  // from the authenticated origin, and exactly them: no scheduling, worker delegation, MCP
+  // management or channel action. MCP stays deferred behind Code Mode, never offered directly.
   // Every call is checked at call time against the durable capture and the current grants, so a
   // narrowed capture denies while the run's captured coding tool keeps working.
   const directory = await temp("nanobot-cron-capabilities-");
@@ -1525,7 +1526,10 @@ test(`an isolated scheduled run captures and permanently prunes capabilities (co
           await inspectionGate;
           return fauxAssistantMessage([
             fauxToolCall("memory_search", { target: "notes", query: "CAPABILITY-RECALL-MARKER" }, { id: "capability-recall" }),
-            fauxToolCall(echoName, { label: "captured" }, { id: "capability-mcp" }),
+            fauxToolCall("codemode", {
+              code: `store("scratch", "run state"); return await tools.${echoName}({ label: "captured" });`,
+            }, { id: "capability-mcp" }),
+            fauxToolCall(echoName, { label: "direct" }, { id: "capability-mcp-direct" }),
           ], { stopReason: "toolUse" });
         }
         // Reached only after the allowed round's tool results committed, so the capture can be
@@ -1535,7 +1539,7 @@ test(`an isolated scheduled run captures and permanently prunes capabilities (co
           await narrowingGate;
           return fauxAssistantMessage([
             fauxToolCall("memory_search", { target: "notes", query: "CAPABILITY-RECALL-MARKER" }, { id: "capability-recall-revoked" }),
-            fauxToolCall(echoName, { label: "captured" }, { id: "capability-mcp-revoked" }),
+            fauxToolCall("codemode", { code: `return await tools.${echoName}({ label: "captured" });` }, { id: "capability-mcp-revoked" }),
             ...(codingTools.length === 0 ? [] : [fauxToolCall("read", { path: "note.txt" }, { id: "capability-read" })]),
           ], { stopReason: "toolUse" });
         }
@@ -1599,21 +1603,20 @@ test(`an isolated scheduled run captures and permanently prunes capabilities (co
         const capture = await gateway.harness.snapshot(ConfigToolCaptureDoc, automationId, context);
         assert.equal(capture.originConversationId, chat.id);
         assert.deepEqual([...capture.tools].sort(),
-          [...codingTools, "memory_search", "memory_browse", "memory_read", ...capturedMcpNames].sort(),
-          "captured names are the coding ceiling plus recall and the exact connected MCP tools");
-        for (const name of ["ask_user", "codemode", "tool_search", "worker", "cron", "mcp", "telegram", "discord_history"]) {
+          [...codingTools, "memory_search", "memory_browse", "memory_read", "codemode", "tool_search", ...capturedMcpNames].sort(),
+          "captured names are the coding ceiling plus recall, Code Mode and the exact connected MCP tools");
+        for (const name of ["ask_user", "worker", "cron", "mcp", "telegram", "discord_history"]) {
           assert.ok(!capture.tools.includes(name), `a scheduled run never captures ${name}`);
         }
-        assert.equal(capture.classifierModel, null, "a scheduled run never captures a classifier");
+        assert.equal(capture.classifierModel, null, "no classifier is configured, so none is captured");
 
-        // The run is offered those tools directly: it has no Code Mode or tool search to load a
-        // deferred MCP tool, so its captured MCP names are in the offered set.
+        // Code Mode and tool search are offered; the captured MCP tools stay deferred behind them.
         const automation = await gateway.harness.conversation(automationId, context);
         const automationTools = offeredToolNames(await automation.agent(context));
-        for (const name of [...codingTools, "memory_search", "memory_browse", "memory_read", echoName]) {
+        for (const name of [...codingTools, "memory_search", "memory_browse", "memory_read", "codemode", "tool_search"]) {
           assert.ok(automationTools.includes(name), `the scheduled run is offered ${name}: ${automationTools.join(", ")}`);
         }
-        for (const name of ["ask_user", "codemode", "tool_search", "worker", "cron", "mcp", "telegram", "discord_history"]) {
+        for (const name of ["ask_user", "worker", "cron", "mcp", "telegram", "discord_history", echoName]) {
           assert.ok(!automationTools.includes(name), `the scheduled run is not offered ${name}`);
         }
         releaseInspection();
@@ -1629,7 +1632,11 @@ test(`an isolated scheduled run captures and permanently prunes capabilities (co
         const mcp = allowed.find((result) => result.id === "capability-mcp");
         assert.ok(mcp, "the MCP call reached the transcript");
         assert.equal(mcp.isError, false, `mcp result: ${mcp.text.slice(0, 300)}`);
-        assert.match(mcp.text, /echo:captured/, "the captured MCP tool reached the server");
+        assert.match(mcp.text, /echo:captured/, "the captured MCP tool reached the server through Code Mode");
+        assert.deepEqual((await gateway.harness.snapshot(CodemodeStoreDoc, automationId, context))?.values,
+          { scratch: "run state" }, "the script's store write is kept for the rest of the run");
+        const direct = allowed.find((result) => result.id === "capability-mcp-direct");
+        assert.equal(direct?.isError, true, "a deferred MCP tool is not callable directly");
 
         // Actual live management must permanently prune the running capture, including when the
         // coding ceiling is empty. Re-adding identical registration names cannot restore old grants.
@@ -1659,7 +1666,7 @@ test(`an isolated scheduled run captures and permanently prunes capabilities (co
         assert.equal(revokedRecall.isError, true, "revoked recall is denied");
         assert.match(revokedRecall.text, /captured authority/);
         const revokedMcp = afterRevocation.find((result) => result.id === "capability-mcp-revoked");
-        assert.equal(revokedMcp.isError, true, "a revoked MCP tool is denied");
+        assert.equal(revokedMcp.isError, true, "revoked Code Mode cannot reach the MCP tool");
         assert.match(revokedMcp.text, /captured authority|not available|not enabled|not callable|unknown tool/i);
         if (codingTools.length > 0) {
           const read = afterRevocation.find((result) => result.id === "capability-read");
@@ -1673,6 +1680,8 @@ test(`an isolated scheduled run captures and permanently prunes capabilities (co
           "a finished run keeps no captured authority");
         assert.deepEqual((await automation.agent(context)).tools, [],
           "the automation conversation is denied between runs");
+        assert.deepEqual((await gateway.harness.snapshot(CodemodeStoreDoc, automationId, context))?.values ?? {}, {},
+          "a finished run leaves no Code Mode store for the job's next run");
       } finally {
         releaseInspection();
         releaseNarrowing();

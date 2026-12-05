@@ -27,6 +27,7 @@ import {
   type ConversationContextSnapshot,
 } from "../context/index.js";
 import { createSkillTool } from "../context/skill-tool.js";
+import { clearCodeModeStore } from "../extensions/codemode.js";
 import { appendIdleRolloverReset, type IdleRolloverReset } from "../history/idle-rollover.js";
 import { AskQuestionsDoc, cancelPendingQuestions } from "../questions/index.js";
 import type { CommitEffects, ContextOverlay } from "./authority.js";
@@ -294,8 +295,10 @@ export function createContextHost(options: ContextHostOptions) {
           await applyPolicy(tx, conversationId, overlay);
           // Idle-only reset and prompt replacement share one commit, including across multiple
           // CLI attachments. No submission can begin between the two effects.
-          if (reset === true) await tx.appendEntry(conversationId, { kind: ResetEntry.kind, head: "self" });
-          else if (reset !== false) await appendIdleRolloverReset(tx, conversationId, reset, options.now());
+          if (reset === true) {
+            await tx.appendEntry(conversationId, { kind: ResetEntry.kind, head: "self" });
+            await clearCodeModeStore(tx, conversationId);
+          } else if (reset !== false) await appendIdleRolloverReset(tx, conversationId, reset, options.now());
           const victim = evictCandidate;
           await effects.defer(tx, () => {
             if (victim !== undefined) pendingEvictions.delete(victim);
@@ -329,10 +332,15 @@ export function createContextHost(options: ContextHostOptions) {
     const cancelQuestions = () => conversation.commit(async (tx) => {
       cancelPendingQuestions(await tx.doc(AskQuestionsDoc, conversation.id));
     }, ctx);
-    // Without a host prompt snapshot there is nothing to rebuild: the native reset is the whole effect.
+    // Without a host prompt snapshot there is nothing to rebuild: the native reset is the whole
+    // effect. It is admitted (and placed at the next boundary while busy), then the Code Mode store
+    // is emptied with the retired questions. A script still running then can write its own keys back.
     if (!provider) {
       await conversation.reset(undefined, ctx);
-      await cancelQuestions();
+      await conversation.commit(async (tx) => {
+        await clearCodeModeStore(tx, conversation.id);
+        cancelPendingQuestions(await tx.doc(AskQuestionsDoc, conversation.id));
+      }, ctx);
       return { status: "reset", skills: 0, promptRebuilt: false };
     }
     let skills: number;
