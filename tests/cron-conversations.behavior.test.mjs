@@ -1636,7 +1636,7 @@ test(`an isolated scheduled run captures and permanently prunes capabilities (co
         assert.deepEqual((await gateway.harness.snapshot(CodemodeStoreDoc, automationId, context))?.values,
           { scratch: "run state" }, "the script's store write is kept for the rest of the run");
         const direct = allowed.find((result) => result.id === "capability-mcp-direct");
-        assert.equal(direct?.isError, true, "a deferred MCP tool is not callable directly");
+        assert.equal(direct?.isError, true, "a deferred MCP tool is not offered before tool_search loads it");
 
         // Actual live management must permanently prune the running capture, including when the
         // coding ceiling is empty. Re-adding identical registration names cannot restore old grants.

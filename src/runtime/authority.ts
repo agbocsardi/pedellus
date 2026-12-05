@@ -663,7 +663,7 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
           && capture.classifierModel === options.classifierGrantKey
           ? options.classifierGrantKey
           : null;
-        offered = capturedCodeMode ? [CODEMODE_TOOL_NAME, TOOL_SEARCH_TOOL_NAME] : [];
+        offered = capturedCodeMode ? [CODEMODE_TOOL_NAME, TOOL_SEARCH_TOOL_NAME].filter((name) => capabilities.includes(name)) : [];
         classifierTools = capturedCodeMode && capture.classifierModel !== null ? [CLASSIFIER_MODEL_TOOL_NAME] : [];
         deferredTools = capturedCodeMode ? deferredTools.filter((name) => capabilities.includes(name)) : [];
       }

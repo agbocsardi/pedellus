@@ -150,8 +150,9 @@ An isolated scheduled run captures, from its authenticated origin, the exact
 registration names of the currently connected servers — nothing more; a server
 added or authorized after that run started is never added to its capture, and
 neither MCP management nor login is ever captured. Those tools stay deferred, as
-in a mapped chat: the run reaches them only through its captured Code Mode and
-`tool_search`, never as direct model tools, and a scheduled-run call-time hook
+in a mapped chat: none is offered up front, a Code Mode script can call them, and
+native `tool_search` loads a match into the run's model tools for later requests.
+A scheduled-run call-time hook
 rechecks the durable capture against the origin and the current connection on
 every call. Reopening prunes the capture against the
 current config and retires it for a finished run, and completion/cancellation

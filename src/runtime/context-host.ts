@@ -333,14 +333,21 @@ export function createContextHost(options: ContextHostOptions) {
       cancelPendingQuestions(await tx.doc(AskQuestionsDoc, conversation.id));
     }, ctx);
     // Without a host prompt snapshot there is nothing to rebuild: the native reset is the whole
-    // effect. It is admitted (and placed at the next boundary while busy), then the Code Mode store
-    // is emptied with the retired questions. A script still running then can write its own keys back.
+    // effect. An idle chat gets the reset, the emptied Code Mode store and the retired questions in
+    // one commit. A busy chat keeps the native queued reset (placed at the next boundary) and keeps
+    // its store: emptying it before the reset lands would let a running script write keys back.
     if (!provider) {
-      await conversation.reset(undefined, ctx);
-      await conversation.commit(async (tx) => {
+      const idle = await conversation.commit(async (tx) => {
+        if ((await tx.doc(LiveDoc, conversation.id)).run !== undefined) return false;
+        await tx.appendEntry(conversation.id, { kind: ResetEntry.kind, head: "self" });
         await clearCodeModeStore(tx, conversation.id);
         cancelPendingQuestions(await tx.doc(AskQuestionsDoc, conversation.id));
+        return true;
       }, ctx);
+      if (!idle) {
+        await conversation.reset(undefined, ctx);
+        await cancelQuestions();
+      }
       return { status: "reset", skills: 0, promptRebuilt: false };
     }
     let skills: number;

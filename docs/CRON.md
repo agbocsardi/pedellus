@@ -866,8 +866,8 @@ Known limits, stated honestly:
   Mode still installed, the classifier model unchanged, the server still connected and configured)
   on every call, and the recall service rechecks its own scope, so a revoked capability denies
   instead of widening. Code Mode composes only tools the run holds. MCP tools stay deferred, as in
-  a mapped chat: the run reaches them only through `tool_search` or a Code Mode script, never as
-  direct model tools. A different host must apply the same deny-by-default rule. The capture is a
+  a mapped chat: none is offered up front; a Code Mode script can call them, and native
+  `tool_search` loads a match into the run's model tools. A different host must apply the same deny-by-default rule. The capture is a
   snapshot of names, not
   a grant: every call must also remain inside the current config `toolAllowlist` (or, for the
   non-coding capabilities, inside the current recall/Code Mode/MCP grants) and require the
@@ -1056,7 +1056,7 @@ five connected MCP registration names, with no `worker`, `cron`, MCP management 
 no classifier (none is configured there); the run is offered recall, `codemode` and `tool_search`,
 never an MCP tool directly. A gated model request lets the test act between rounds: `memory_search`
 and a Code Mode script calling the captured MCP tool both succeed against the real workspace and
-the real server, a direct call of that MCP tool is refused, and the script's `store()` write is
+the real server, a direct call of that MCP tool before any `tool_search` is refused, and the script's `store()` write is
 gone once the run settles. Owner MCP removal and re-addition during the run permanently prune
 its captured MCP names; re-addition never restores them, while captured recall survives policy
 refresh even with an empty coding ceiling. Both `read` and empty-ceiling variants run. The capture

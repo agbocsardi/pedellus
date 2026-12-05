@@ -307,8 +307,9 @@ background scheduled run's store is emptied when the run is prepared and again i
 terminal commit. The native limit (1,048,576 JSON characters in total, 256 KiB per
 value) therefore bounds one episode's scratch, not everything a chat ever stored. An
 origin-mode cron run places no reset, so it shares its chat's episode store. Without a
-context snapshot provider, `/new` admits a queued native reset and empties the store in
-the following commit, so a script still running then can write its own keys back.
+context snapshot provider, `/new` on a busy chat admits Durable's queued reset and keeps
+the store (emptying it before the reset lands would let a running script write keys
+back); the next host-placed reset empties it.
 Durable state that must outlive an episode belongs in workspace files. A completed nested call is not rerun just because the
 script resumes. An interrupted nested call follows *its own* replay setting:
 unsafe calls return an interrupted error rather than being blindly replayed;
