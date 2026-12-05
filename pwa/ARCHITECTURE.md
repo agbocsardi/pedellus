@@ -223,6 +223,19 @@ send goes store → upload → `send` with its original `key`; the `settled` eve
 (or the assistant message) closes it. A failed durable write freezes acks until
 the hole is gone, so a replay can never skip a message.
 
+Catching up is the same flow at a coarser grain. While a replay streams in, the
+connection holds its durable events and the store commits them in bounded
+chunks (`applyDurableBatch`: wire order, the same derived state, outbox
+receipts and thread snapshots in one transaction), one event-log commit per
+200 events at most (a `read` event still writes its own view row), flushed before any frame that is not a durable event; notifications
+are coalesced to one render per animation frame. Thousands of backlog events
+are therefore a handful of commits and renders, not thousands. Nothing changes
+for durability: an event is acknowledged or checkpointed only after the chunk
+carrying it committed, and a failed write still stops acks. Live, non-replay
+events keep the per-event path and notify immediately. The message list holds
+its scroll position for as long as the replay lasts and lands at the bottom
+once when it finishes, if the reader was pinned.
+
 - Replay: `hello` with the resume cursor; a 500-event batch ends with another
   `hello` from the new cursor; only acknowledged, persisted cursors are
   resumed.

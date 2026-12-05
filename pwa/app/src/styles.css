@@ -854,6 +854,23 @@ input#pair-code {
   padding: 0;
 }
 
+/* A replay is catching up (protocol v2, `hello`): a quiet pill at the top of the list, which
+   holds its place instead of following every append. */
+.catch-up {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  width: max-content;
+  margin: 0 auto 8px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--muted-ink);
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 /* Agent is working, nothing streamed yet */
 .typing {
   display: flex;

@@ -45,6 +45,8 @@ export const MessageList = memo(function MessageList({
   const jumpCursor = useRef<number | undefined>(undefined);
 
   const main = thread === MAIN_THREAD;
+  // A catch-up is streaming in: the list holds its place instead of chasing every append.
+  const replaying = store.connState === "replaying";
   const info = store.threads.get(thread);
   const title = main ? store.agentName : info?.title ?? "New thread";
   const archived = !!info?.archived;
@@ -100,7 +102,7 @@ export const MessageList = memo(function MessageList({
   const empty = !rows.some((r) => r.kind === "pending" || r.ev.event === "message");
 
   const onScroll = useAnchoredScroll({
-    scroller, thread, covered, wide, pinned, jumpCursor,
+    scroller, thread, covered, wide, pinned, jumpCursor, replaying,
     atBottom: () => store.markViewed(thread, latest),
   });
 
@@ -114,6 +116,7 @@ export const MessageList = memo(function MessageList({
       ref={scroller}
       onScroll={(e) => onScroll(e.currentTarget)}
     >
+      {replaying && <div className="catch-up" role="status">Catching up…</div>}
       {origin && <OriginCard store={store} origin={origin} onJump={(cursor) => {
         jumpCursor.current = cursor;
         store.selectThread(origin.thread);

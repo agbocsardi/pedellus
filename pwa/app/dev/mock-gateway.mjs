@@ -1344,6 +1344,22 @@ if (process.env.DEMO_THREADS === "1") {
   });
 }
 
+// REPLAY_BACKLOG=N seeds N durable messages in Main before anyone connects: a catch-up after a
+// long absence, so `dev/replay-catchup.mjs` can watch how the app takes it. Oldest first, all in
+// the past, alternating owner and agent like a real exchange.
+const BACKLOG = Number(process.env.REPLAY_BACKLOG ?? 0);
+if (BACKLOG > 0) {
+  const line = (i) => `Backlog message ${i}: the quick brown fox jumps over the lazy dog while ` +
+    "the gateway replays a long history in order.";
+  for (let i = 1; i <= BACKLOG; i++) {
+    broadcast({
+      type: "event", event: "message", thread: "main", id: `h${i}`, role: i % 2 ? "user" : "assistant",
+      text: line(i), at: new Date(Date.now() - (BACKLOG - i) * 60_000).toISOString(),
+    });
+  }
+  console.log(`seeded ${BACKLOG} backlog messages`);
+}
+
 server.listen(PORT, "127.0.0.1", () => {
   console.log(`mock gateway on http://127.0.0.1:${PORT} (pair code ${pairCode})`);
   if (!PUSH) console.log("push: disabled (NO_PUSH=1)");

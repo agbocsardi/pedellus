@@ -59,6 +59,9 @@ What the mock answers, all offline and with no real agent:
   *Files*); attach from Photos, Files or the camera. `NO_UPLOADS=1` makes it
   advertise `uploads: false` and answer `POST /v1/upload` with `400
   {"error":"unsupported"}`, which is what a gateway without media storage does.
+- `REPLAY_BACKLOG=N` seeds N durable messages in Main before anyone
+  connects, so a cold catch-up after a long absence can be tried locally (and
+  with `dev/replay-catchup.mjs`).
 - A voice note (an `audio/*` attachment with no text) is answered with
   "(heard a voice note)"; the mock does not transcribe.
 - Reactions: the reaction button on any user or assistant message sends `react`
@@ -95,7 +98,12 @@ The phone's thread bubbles have one too: `node dev/thread-bubbles.mjs [dir]`
 runs the mock with `DEMO_THREADS=1` and checks the row's order, its cap of
 five, that the open thread is left out, that a focused composer hides it and
 that there is none from 900px; with a directory it also saves light and dark
-screenshots. Images too: `node dev/image-viewer.mjs [dir]` checks that an
+screenshots. A cold catch-up has `node dev/replay-catchup.mjs [events]`: with
+`REPLAY_BACKLOG` durable messages seeded in Main (default 600), a freshly
+opened app must show the "Catching up…" pill, render the backlog in far fewer
+frames than it has events, hold its scroll position instead of chasing every
+append, and land at the bottom once when the replay finishes. Images too:
+`node dev/image-viewer.mjs [dir]` checks that an
 inline image fills the column and keeps the list pinned once it loads, that the
 viewer fits it and a tap shows its actual size, and that Download as an iOS
 home-screen app opens the share sheet instead of stranding the app on the file.
