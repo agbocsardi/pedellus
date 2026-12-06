@@ -573,12 +573,12 @@ test("the cron command refuses ambiguous and incomplete forms before anything is
     assert.throws(() => parseCronInvocation(args), CronUsageError, `usage: ${JSON.stringify(args)}`);
   }
   assert.throws(() => parseCronInvocation(["create", "--key", "k", "--message", "m", "--after", "600"]),
-    /requires --origin, --key and --message/);
+    /requires --origin, --key and either --message or --command/);
   for (const [args, message] of [
     [["create", "--key", "k", "--message", "m"], /exactly one of --at, --after, --every or --cron/],
     [["create", "--key", "k", "--message", "m", "--after", "600", "--every", "60"], /exactly one/],
-    [["create", "--message", "m", "--after", "600"], /requires --origin, --key and --message/],
-    [["create", "--key", "k", "--after", "600"], /requires --origin, --key and --message/],
+    [["create", "--message", "m", "--after", "600"], /requires --origin, --key and either --message or --command/],
+    [["create", "--key", "k", "--after", "600"], /requires --origin, --key and either --message or --command/],
     [["create", "--key", "k", "--message", "m", "--after", "600", "--tz", "UTC"], /only applies to --cron/],
     [["create", "--key", "k", "--message", "m", "--after", "0"], /positive whole number of seconds/],
     [["create", "--key", "k", "--message", "m", "--mode", "sometimes", "--after", "600"], /mode must be/],

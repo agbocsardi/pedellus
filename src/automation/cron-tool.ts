@@ -122,8 +122,12 @@ const SCHEDULE_FIELDS = ["at", "after_seconds", "every_seconds", "cron_expr"] as
 
 interface CronToolArguments {
   readonly action: (typeof ACTIONS)[number];
-  readonly intent?: "message" | "digest";
+  readonly intent?: "message" | "digest" | "command";
   readonly message?: string;
+  readonly command?: string;
+  readonly check?: string;
+  readonly timeout_seconds?: number;
+  readonly preset?: string;
   readonly name?: string;
   readonly at?: string;
   readonly after_seconds?: number;
@@ -208,6 +212,10 @@ function describe(view: CronJobView): string {
     `  schedule: ${scheduleText(view)}`,
     `  mode: ${view.job.mode}`,
     ...(view.job.intent === "digest" ? ["  intent: digest (one bounded memory-digestion run per occurrence)"] : []),
+    ...(view.job.intent === "command" ? ["  intent: command (runs a guarded shell command without a model turn)"] : []),
+    ...(view.job.preset === undefined ? [] : [`  preset: ${view.job.preset}`]),
+    ...(view.job.check === undefined ? [] : ["  check: configured (pre-check shell gate before model turn)"]),
+    ...(view.job.timeoutSeconds === undefined ? [] : [`  timeout: ${view.job.timeoutSeconds}s`]),
     ...(view.job.silent === true
       ? ["  delivery: silent (a successful run is not sent to this chat; a failure is still reported)"]
       : []),
@@ -253,16 +261,24 @@ export function createCronTool(options: CronToolOptions): CronTool {
     description:
       "Schedule recurring or one-shot work for this conversation. Use it when the user asks you to " +
       "do something later, repeatedly, or on a calendar schedule (reminders, daily checks, periodic " +
-      "reports). Actions: `add` creates a job whose message you will receive as a new turn when due; " +
+      "reports, or guarded shell watchdogs). Actions: `add` creates a job; " +
       "`list` shows the jobs of every chat on every channel (grouped by chat), their status and next run; " +
       "`remove` cancels one job by ID, whichever chat owns it. A new job always belongs to this chat. " +
-      "A job runs in its own background conversation by default: each recurring job keeps one " +
+      "A `message` job runs in its own background conversation by default: each recurring job keeps one " +
       "conversation across its runs, one-off jobs share a per-conversation background conversation " +
       "and queue there, and every run starts a fresh episode that does not carry the previous run's " +
       "context. `isolated: false` instead runs the job in this conversation once it is idle. " +
+      "Use `preset` on a background `message` job to pin a configured model preset instead of inheriting " +
+      "this chat's model. Use `check` on a `message` job to run a guarded shell command first: exit 0 " +
+      "with empty stdout skips the model turn silently; exit 0 with non-empty stdout forwards the " +
+      "bounded output to the model turn; non-zero exit fails without calling a model. " +
+      "`intent: \"command\"` runs `command` through the guarded shell with no model turn at all: exit 0 " +
+      "with empty stdout is silent, exit 0 with stdout delivers the output (unless `silent: true`), and " +
+      "non-zero exit reports a sanitized failure notice. Both `command` and `check` require `bash` in " +
+      "`toolAllowlist`. " +
       "Set `silent: true` when a successful run should not be sent to this chat: successes, " +
       "including an empty answer, stay in the run's conversation only, while a failed run still " +
-      "posts a short sanitized notice. A job that is not silent always sends its committed final " +
+      "posts a short sanitized notice. A `message` job that is not silent always sends its committed final " +
       "answer, so write the message with the reminder or report you expect back, and answer with " +
       "that text when it fires. " +
       "In an app side thread, the job is added to that app's Main chat: it runs and delivers there, " +
@@ -280,13 +296,35 @@ export function createCronTool(options: CronToolOptions): CronTool {
       intent: Type.Optional(Type.Union([
         Type.Literal("message"),
         Type.Literal("digest"),
+        Type.Literal("command"),
       ], {
         description:
-          "add: `message` (default) sends `message` as a turn when due. `digest` instead runs one " +
-          "bounded memory-digestion batch for this chat; message, isolated and silent are then ignored.",
+          "add: `message` (default) sends `message` as a turn when due (optionally gated by `check`). " +
+          "`command` runs `command` through the guarded shell with no model turn (requires `bash` in toolAllowlist). " +
+          "`digest` runs one bounded memory-digestion batch for this chat; message, isolated and silent are ignored.",
       })),
       message: Type.Optional(Type.String({
-        description: "add: the instruction the agent receives when the job fires. Required unless intent is digest.",
+        description: "add: the instruction the agent receives when the job fires. Required for intent `message`.",
+      })),
+      command: Type.Optional(Type.String({
+        description:
+          "add, with intent `command`: shell command to run via the host's guarded shell without a model turn. " +
+          "Exit 0 with empty stdout is silent; exit 0 with stdout delivers it (unless silent: true); non-zero fails.",
+      })),
+      check: Type.Optional(Type.String({
+        description:
+          "add, with intent `message`: optional pre-check shell command run before the model turn. " +
+          "Exit 0 with empty stdout skips the model turn silently; exit 0 with stdout passes the bounded " +
+          "output to the model turn; non-zero fails without calling a model.",
+      })),
+      timeout_seconds: Type.Optional(Type.Integer({
+        description: "add, with `command` or `check`: shell timeout in whole seconds (1..600).",
+        minimum: 1,
+        maximum: 600,
+      })),
+      preset: Type.Optional(Type.String({
+        description:
+          "add, with background intent `message`: configured model preset name to use instead of this chat's model.",
       })),
       name: Type.Optional(Type.String({
         description: "add: short human-readable label; defaults to the first characters of the message.",
@@ -519,8 +557,8 @@ export function createCronTool(options: CronToolOptions): CronTool {
       if (request.action !== "add") {
         return text(`Unknown action; use one of ${ACTIONS.join(", ")}.`, true);
       }
-      if (request.intent !== undefined && request.intent !== "message" && request.intent !== "digest") {
-        return text("intent must be \"message\" or \"digest\".", true);
+      if (request.intent !== undefined && request.intent !== "message" && request.intent !== "digest" && request.intent !== "command") {
+        return text("intent must be \"message\", \"digest\", or \"command\".", true);
       }
       const intent = request.intent ?? "message";
       if (intent === "digest" && !(options.digestAvailable?.(originId) ?? false)) {
@@ -531,9 +569,20 @@ export function createCronTool(options: CronToolOptions): CronTool {
           true,
         );
       }
+      const command = typeof request.command === "string" ? request.command.trim() : "";
+      const check = typeof request.check === "string" ? request.check.trim() : "";
       const message = typeof request.message === "string" ? request.message.trim() : "";
       if (intent === "message" && message === "") {
         return text("add requires a non-empty message to run when the job fires.", true);
+      }
+      if (intent === "command" && command === "") {
+        return text("add with intent \"command\" requires a non-empty command.", true);
+      }
+      if (request.check !== undefined && check === "") {
+        return text("check must be a non-empty shell command when provided.", true);
+      }
+      if (request.preset !== undefined && (typeof request.preset !== "string" || request.preset.trim() === "")) {
+        return text("preset must be a non-empty model preset name when provided.", true);
       }
       if (request.name !== undefined && typeof request.name !== "string") {
         return text("name must be a string when provided.", true);
@@ -552,11 +601,15 @@ export function createCronTool(options: CronToolOptions): CronTool {
       let add: CronScheduleInput;
       try {
         add = {
-          message: intent === "digest" ? "Memory digestion run" : message,
+          message: intent === "digest" ? "Memory digestion run" : intent === "command" ? "" : message,
           ...(request.name === undefined ? {} : { name: request.name }),
           schedule: scheduleOf(request, zone),
-          mode: intent === "digest" || request.isolated === false ? "origin" : "background",
+          mode: intent === "digest" ? "origin" : intent === "command" ? "background" : request.isolated === false ? "origin" : "background",
           intent,
+          ...(request.preset === undefined ? {} : { preset: request.preset.trim() }),
+          ...(intent === "command" ? { command } : request.command === undefined ? {} : { command }),
+          ...(request.check === undefined ? {} : { check }),
+          ...(request.timeout_seconds === undefined ? {} : { timeoutSeconds: request.timeout_seconds }),
           silent: request.silent === true,
           ...(request.route === undefined ? {} : {
             route: { name: request.route.trim(), mode: request.route_mode ?? "probe" },

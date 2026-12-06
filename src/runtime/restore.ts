@@ -46,6 +46,9 @@ export interface RestoreOptions {
   readonly models: ModelHost;
   readonly contextHost: ContextHost;
   readonly cronEnabled: boolean;
+  /** Whether `bash` is configured in `toolAllowlist`; when false, existing shell cron jobs are permanently revoked. */
+  readonly shellEnabled: boolean;
+  readonly now: () => number;
   readonly mappedChatSessions: (context: Context) => Promise<readonly HistoryChatSession[]>;
   readonly workspace: string;
   readonly chatScopeForSession: (tx: Tx, sessionKey: string, id: ConversationId) => Promise<ChatScopeExclusion | undefined>;
@@ -146,6 +149,43 @@ export async function restoreAuthority(options: RestoreOptions): Promise<Restore
         conversationClass: classified.conversationClass,
         jobId: classified.jobId,
       });
+    }
+  }
+
+  // Narrowing-only captured grants: when `bash` is absent from this open's configuration, permanently
+  // revoke shell authority on every existing active command/check cron job so later re-enabling `bash`
+  // never revives old scheduled scripts without explicit rescheduling.
+  if (!options.shellEnabled && storedMappedSessions.length > 0) {
+    // Read the committed documents first, outside any commit, then write only what must change.
+    const revokeTargets: ConversationId[] = [];
+    for (const { conversationId } of storedMappedSessions) {
+      let snapshot: { readonly jobs?: unknown } | undefined;
+      try {
+        snapshot = await harness.snapshot(CronJobsDoc, conversationId, context);
+      } catch {
+        continue;
+      }
+      if (snapshot === undefined || !Array.isArray(snapshot.jobs)) continue;
+      const needsRevoke = snapshot.jobs.some((job) =>
+        job.cancelledAtMs === null
+        && (job.intent === "command" || job.check !== undefined)
+        && (job.shellRevokedAtMs === undefined || job.shellRevokedAtMs === null));
+      if (needsRevoke) revokeTargets.push(conversationId);
+    }
+    if (revokeTargets.length > 0) {
+      const revokedAt = options.now();
+      await root.commit(async (tx) => {
+        for (const conversationId of revokeTargets) {
+          const doc = await tx.doc(CronJobsDoc, conversationId);
+          for (const job of doc.jobs) {
+            if (job.cancelledAtMs === null
+              && (job.intent === "command" || job.check !== undefined)
+              && (job.shellRevokedAtMs === undefined || job.shellRevokedAtMs === null)) {
+              job.shellRevokedAtMs = revokedAt;
+            }
+          }
+        }
+      }, context);
     }
   }
 
@@ -385,9 +425,11 @@ export async function restoreAuthority(options: RestoreOptions): Promise<Restore
             const toolFilter = await authority.toolFilterFor(tx, conversation.id, backgroundToolBounds.get(conversation.id));
             const workerPolicy = workerChildPolicies.get(conversation.id);
             const digestPolicy = digestTargetPolicies.get(conversation.id);
-            // A live worker or digest target keeps the model, thinking level and workspace chosen at
-            // launch, even when that model has since left the catalog: the pin stays honest instead
-            // of silently becoming the configured default, and the task fails closed on resume.
+            const scheduledTarget = backgroundTargetRuns.get(conversation.id)?.surface === "scheduled";
+            // A live worker, digest or scheduled-run target keeps the model, thinking level and
+            // workspace chosen at launch, even in named-preset mode or when that model has since
+            // left the catalog: the pin stays honest instead of silently becoming the configured
+            // default, and the task fails closed on resume.
             await configure(tx, conversation.id, {
               ...(workerPolicy !== undefined
                 ? {
@@ -402,8 +444,16 @@ export async function restoreAuthority(options: RestoreOptions): Promise<Restore
                       // The foreground thinking level is never inherited by a background digest run.
                       thinkingLevel: models.pinnedThinkingLevel(digestPolicy.model, digestPolicy.thinkingLevel, "lowest"),
                     }
-                  // Named-preset mode owns the startup default; direct mode preserves its persisted choice.
-                  : models.policyForState(agent, namedPresets)),
+                  : scheduledTarget && agent.model !== undefined
+                    ? {
+                        cwd: options.workspace,
+                        model: { ...agent.model },
+                        ...(agent.thinkingLevel === undefined ? {} : {
+                          thinkingLevel: models.pinnedThinkingLevel(agent.model, agent.thinkingLevel, "default"),
+                        }),
+                      }
+                    // Named-preset mode owns the startup default; direct mode preserves its persisted choice.
+                    : models.policyForState(agent, namedPresets)),
               ...authority.extensionsPolicy(conversation.id),
               ...toolFilter,
             });

@@ -102,6 +102,9 @@ import {
   type ToolEnvironments,
 } from "./tools/index.js";
 import { BraveSearchClient, PublicWebFetcher, WEB_TOOL_NAMES, createWebToolExtension } from "./web/index.js";
+import { TelegramState } from "./channels/telegram.js";
+import { DiscordState, decodeDiscordSessionKey, discordOriginAllowed } from "./channels/discord.js";
+import { AppState } from "./channels/app.js";
 import { ConversationRegistry, createAuthorityPolicy, createCommitEffects } from "./runtime/authority.js";
 import { createContextHost } from "./runtime/context-host.js";
 import { createCronHost, createCronOutbox } from "./runtime/cron-host.js";
@@ -461,6 +464,54 @@ export async function openGateway(config: PortConfig, context: Context, options:
   const appMainRef: { current?: (context: Context) => Promise<Conversation | undefined> } = {};
   // Every mapped chat's jobs are visible to `cron list`/`remove`; the session scope opens later.
   const mappedChatsRef: { current?: (context: Context) => Promise<readonly HistoryChatSession[]> } = {};
+  const mappedIdRef: { current?: (sessionKey: string, context: Context) => Promise<ConversationId | undefined> } = {};
+  const authorizeShellOrigin = async (sessionKey: string, ctx: Context): Promise<boolean> => {
+    if (sessionKey.startsWith("cli:")) return true;
+    const resolveMappedId = mappedIdRef.current;
+    if (resolveMappedId === undefined) return false;
+    let harness: HarnessType;
+    try { harness = openHarness(); } catch { return false; }
+    if (sessionKey.startsWith("telegram:")) {
+      if (config.telegram === undefined) return false;
+      const match = /^telegram:([^:]+):chat:(\d+)$/.exec(sessionKey);
+      if (match === null) return false;
+      const identity = match[1]!;
+      const chatId = match[2]!;
+      const stateId = await resolveMappedId(`telegram:${identity}:channel-state`, ctx);
+      if (stateId === undefined) return false;
+      const state = await harness.snapshot(TelegramState, stateId, ctx);
+      const binding = state?.origins?.[chatId];
+      if (binding === undefined || binding.botId !== identity || binding.chatType !== "private") return false;
+      return config.telegram.allowFrom.includes(binding.senderId);
+    }
+    if (sessionKey.startsWith("discord:")) {
+      if (config.discord === undefined) return false;
+      const identityMatch = /^discord:([^:]+):/.exec(sessionKey);
+      if (identityMatch === null) return false;
+      const identity = identityMatch[1]!;
+      const decoded = decodeDiscordSessionKey(sessionKey, identity);
+      if (decoded === undefined) return false;
+      const stateId = await resolveMappedId(`discord:${identity}:channel-state`, ctx);
+      if (stateId === undefined) return false;
+      const state = await harness.snapshot(DiscordState, stateId, ctx);
+      const binding = state?.origins?.[decoded.channelId];
+      if (binding === undefined || binding.botId !== identity || binding.kind !== decoded.kind) return false;
+      // The channel's own ingress rules, through the same helper `authorizedOrigin` uses: a DM
+      // sender removed from `allowFrom` stays out even when still listed in `dmAllowFrom`, and an
+      // empty `allowChannels` allows every channel rather than none.
+      return discordOriginAllowed(
+        binding.senderId, binding.kind, decoded.channelId, binding.parentChannelId, config.discord,
+      );
+    }
+    if (sessionKey === "app:chat" || sessionKey.startsWith("app:chat:")) {
+      if (config.app === undefined) return false;
+      const stateId = await resolveMappedId("app:channel-state", ctx);
+      if (stateId === undefined) return false;
+      const state = await harness.snapshot(AppState, stateId, ctx);
+      return state?.devices?.some((device) => device.revokedAtMs === undefined) === true;
+    }
+    return false;
+  };
   const cronHost = cronEnabled ? createCronHost({
     now,
     ownerSteering: config.followUpMode === "steer",
@@ -470,6 +521,17 @@ export async function openGateway(config: PortConfig, context: Context, options:
     digestConfigured: digestChoice !== undefined,
     deliveryPrefixes: cronDeliveryPrefixes,
     ...(cronRoutes === undefined ? {} : { routes: cronRoutes }),
+    presetNames: () => [...modelHost.state().resolved.presetCatalog.keys()],
+    resolvePreset: (name) => {
+      const entry = modelHost.state().resolved.presetCatalog.get(name);
+      if (entry === undefined) return undefined;
+      return {
+        model: entry.choice.native,
+        thinkingLevel: modelHost.pinnedThinkingLevel(entry.choice.native, entry.thinkingLevel ?? "off", "default"),
+      };
+    },
+    ...(toolEnvironments === undefined ? {} : { toolEnvironments }),
+    authorizeShellOrigin,
     authority,
     effects,
     contextHost,
@@ -813,6 +875,7 @@ export async function openGateway(config: PortConfig, context: Context, options:
     sessionScopeRef.current = sessions;
     const { mappedChatSessions, existingConversationFor, mappedConversationId, chatConversationIdFor } = sessions;
     mappedChatsRef.current = mappedChatSessions;
+    mappedIdRef.current = mappedConversationId;
     contextHost.bind({
       harness: openedHarness,
       root,
@@ -862,6 +925,8 @@ export async function openGateway(config: PortConfig, context: Context, options:
       models: modelHost,
       contextHost,
       cronEnabled,
+      shellEnabled: toolAllowlist.includes("bash"),
+      now,
       workspace,
       mappedChatSessions,
       chatScopeForSession: sessions.chatScopeForSession,

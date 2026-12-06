@@ -319,8 +319,8 @@ function cronJobView(value: unknown, what: string): CronOperatorJob {
   const job = resultObject(value, what);
   const lastOutcome = job.lastOutcome === null ? null : (() => {
     const record = resultObject(job.lastOutcome, what);
-    if (record.status !== "ok" && record.status !== "error") unexpected(what);
-    const outcomeStatus: "ok" | "error" = record.status;
+    if (record.status !== "ok" && record.status !== "error" && record.status !== "unknown") unexpected(what);
+    const outcomeStatus: "ok" | "error" | "unknown" = record.status;
     return {
       status: outcomeStatus,
       finishedAtMs: cronTimestamp(record.finishedAtMs, what) ?? unexpected(what),
@@ -362,13 +362,28 @@ function cronJobView(value: unknown, what: string): CronOperatorJob {
   const mode = job.mode;
   if (mode !== "background" && mode !== "origin") unexpected(what);
   const intent = job.intent;
-  if (intent !== "message" && intent !== "digest") unexpected(what);
+  if (intent !== "message" && intent !== "digest" && intent !== "command") unexpected(what);
+  const preset = job.preset === undefined ? undefined : projectedText(job.preset, CRON_OPERATOR_LIMITS.maxNameChars, what);
+  const command = job.command === undefined ? undefined : projectedText(job.command, CRON_OPERATOR_LIMITS.maxMessageLineChars, what);
+  const check = job.check === undefined ? undefined : projectedText(job.check, CRON_OPERATOR_LIMITS.maxMessageLineChars, what);
+  let timeoutSeconds: number | undefined;
+  if (job.timeoutSeconds !== undefined) {
+    if (typeof job.timeoutSeconds !== "number" || !Number.isSafeInteger(job.timeoutSeconds)
+      || job.timeoutSeconds < 1 || job.timeoutSeconds > 600) {
+      unexpected(what);
+    }
+    timeoutSeconds = job.timeoutSeconds;
+  }
   return {
     id: boundedId(job.id, CRON_OPERATOR_LIMITS.maxJobIdChars, what),
     origin: boundedId(job.origin, CRON_OPERATOR_LIMITS.maxSessionKeyChars, what),
     name: projectedText(job.name, CRON_OPERATOR_LIMITS.maxNameChars, what),
     mode,
     intent,
+    ...(preset === undefined ? {} : { preset }),
+    ...(command === undefined ? {} : { command }),
+    ...(check === undefined ? {} : { check }),
+    ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
     schedule: projectedText(job.schedule, CRON_OPERATOR_LIMITS.maxMessageLineChars, what),
     status: cronStatus(job.status, what),
     nextAtMs: cronTimestamp(job.nextAtMs, what),

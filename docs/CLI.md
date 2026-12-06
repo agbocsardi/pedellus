@@ -356,7 +356,12 @@ Exactly one of `--at`, `--after`, `--every` or `--cron` (with optional `--tz`) i
 accepted, and `--mode background|origin` matches the job's run mode: a background job
 records its outcome on the job (`cron show`) and its answer is delivered only through a
 channel outbox (currently Telegram), while `--mode origin` answers in the origin
-conversation itself. `--origin` must name an already mapped chat.
+conversation itself. `--origin` must name an already mapped chat. `create` also
+accepts `--command <shell>` (a guarded shell job with no model turn, in place of
+`--message`), `--check <shell>` (a pre-check gate before a `--message` turn),
+`--timeout <s>` (1-600, for either shell form), `--preset <name>` (a configured
+model preset for a background message job) and `--silent`; the shell forms need
+`bash` in `toolAllowlist` — see [cron](./CRON.md#command-intent-and-pre-check-gates).
 `cancel` is exact-ID, refuses an ID recorded under more than one chat, and reports a
 recorded cancellation separately from a post-commit cleanup failure. If the gateway
 stops answering, the command reports an unknown outcome and points at the retry-safe

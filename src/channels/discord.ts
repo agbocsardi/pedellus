@@ -1926,13 +1926,9 @@ export async function runDiscord(
   const authorizedOrigin = (channelId: string): { readonly channelId: string; readonly senderId: string } | undefined => {
     const binding = originBindingOf(state.origins, channelId, identity);
     if (binding === undefined) return undefined;
-    if (!options.allowFrom.includes(binding.senderId)) return undefined;
-    if (binding.kind === "dm") {
-      const dm = options.dmAllowFrom;
-      if (dm !== undefined && dm.length > 0 && !dm.includes(binding.senderId)) return undefined;
-    } else if (!channelAllowed(channelId, binding.parentChannelId)) {
-      return undefined;
-    }
+    if (!discordOriginAllowed(
+      binding.senderId, binding.kind, channelId, binding.parentChannelId, options,
+    )) return undefined;
     return { channelId, senderId: binding.senderId };
   };
 
@@ -2230,6 +2226,38 @@ export function decodeDiscordSessionKey(
     return { channelId: guild[3]!, kind: guild[2] as "channel" | "thread", guildId: guild[1]! };
   }
   return undefined;
+}
+
+/**
+ * One durable origin binding's live channel authorization, using exactly the ingress rules: a
+ * sender must be in `allowFrom`; a DM is additionally gated by a non-empty `dmAllowFrom`; a
+ * channel or thread must pass `allowChannels`, where an absent or empty list allows every channel
+ * and a thread is allowed when either its own or its parent channel is listed. This is the same rule
+ * ingress (`admitted`, which keeps its own inline copy of these checks) applies to messages, and it
+ * is the one decision point for reply and scheduled delivery (`authorizedOrigin`) and cron shell
+ * authority, so a sender removed from `allowFrom`, a DM sender removed from `dmAllowFrom` or a
+ * channel removed from `allowChannels` loses all of those together. If the ingress copy changes,
+ * this helper must change with it.
+ */
+export function discordOriginAllowed(
+  senderId: string,
+  kind: "channel" | "thread" | "dm",
+  channelId: string,
+  parentChannelId: string | undefined,
+  config: {
+    readonly allowFrom: readonly string[];
+    readonly dmAllowFrom?: readonly string[];
+    readonly allowChannels?: readonly string[];
+  },
+): boolean {
+  if (!config.allowFrom.includes(senderId)) return false;
+  if (kind === "dm") {
+    const dm = config.dmAllowFrom;
+    return dm === undefined || dm.length === 0 || dm.includes(senderId);
+  }
+  const allow = config.allowChannels ?? [];
+  if (allow.length === 0) return true;
+  return allow.includes(channelId) || (parentChannelId !== undefined && allow.includes(parentChannelId));
 }
 
 /**

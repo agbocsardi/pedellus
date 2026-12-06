@@ -69,6 +69,10 @@ export interface CronOperatorJob {
   readonly name: string;
   readonly mode: CronMode;
   readonly intent: CronIntent;
+  readonly preset?: string;
+  readonly command?: string;
+  readonly check?: string;
+  readonly timeoutSeconds?: number;
   readonly schedule: string;
   readonly status: CronJobStatus;
   readonly nextAtMs: number | null;
@@ -203,12 +207,66 @@ function parseSchedule(value: unknown): CronScheduleRequest {
  */
 export function parseCronOperatorRequest(value: unknown): CronScheduleInput {
   const record = asRecord(value, "request");
-  onlyFields(record, ["message", "name", "mode", "schedule", "idempotencyKey"]);
-  const message = record.message;
-  if (typeof message !== "string" || message.trim() === "" || message.length > CRON_OPERATOR_LIMITS.maxMessageChars) {
-    throw new CronOperatorInputError(
-      `message must be a non-empty string of at most ${CRON_OPERATOR_LIMITS.maxMessageChars} characters`,
-    );
+  onlyFields(record, ["message", "name", "mode", "intent", "preset", "command", "check", "timeoutSeconds", "silent", "schedule", "idempotencyKey"]);
+  let intent: CronIntent | undefined;
+  if (record.intent !== undefined) {
+    if (record.intent !== "message" && record.intent !== "command") {
+      throw new CronOperatorInputError("intent must be 'message' or 'command'");
+    }
+    intent = record.intent;
+  }
+  let command: string | undefined;
+  if (record.command !== undefined) {
+    if (typeof record.command !== "string" || record.command.trim() === "" || record.command.length > CRON_OPERATOR_LIMITS.maxMessageChars) {
+      throw new CronOperatorInputError(`command must be a non-empty string of at most ${CRON_OPERATOR_LIMITS.maxMessageChars} characters`);
+    }
+    command = record.command.trim();
+  }
+  let check: string | undefined;
+  if (record.check !== undefined) {
+    if (typeof record.check !== "string" || record.check.trim() === "" || record.check.length > CRON_OPERATOR_LIMITS.maxMessageChars) {
+      throw new CronOperatorInputError(`check must be a non-empty string of at most ${CRON_OPERATOR_LIMITS.maxMessageChars} characters`);
+    }
+    check = record.check.trim();
+  }
+  let preset: string | undefined;
+  if (record.preset !== undefined) {
+    if (typeof record.preset !== "string" || record.preset.trim() === "" || record.preset.length > CRON_OPERATOR_LIMITS.maxNameChars) {
+      throw new CronOperatorInputError(`preset must be a non-empty string of at most ${CRON_OPERATOR_LIMITS.maxNameChars} characters`);
+    }
+    preset = record.preset.trim();
+  }
+  let timeoutSeconds: number | undefined;
+  if (record.timeoutSeconds !== undefined) {
+    if (typeof record.timeoutSeconds !== "number" || !Number.isSafeInteger(record.timeoutSeconds) || record.timeoutSeconds < 1 || record.timeoutSeconds > 600) {
+      throw new CronOperatorInputError("timeoutSeconds must be an integer between 1 and 600");
+    }
+    timeoutSeconds = record.timeoutSeconds;
+  }
+  let silent: boolean | undefined;
+  if (record.silent !== undefined) {
+    if (typeof record.silent !== "boolean") {
+      throw new CronOperatorInputError("silent must be a boolean");
+    }
+    silent = record.silent;
+  }
+  const effectiveIntent: CronIntent = intent ?? (command !== undefined ? "command" : "message");
+  const rawMessage = record.message;
+  let message = "";
+  if (effectiveIntent === "message") {
+    if (typeof rawMessage !== "string" || rawMessage.trim() === "" || rawMessage.length > CRON_OPERATOR_LIMITS.maxMessageChars) {
+      throw new CronOperatorInputError(
+        `message must be a non-empty string of at most ${CRON_OPERATOR_LIMITS.maxMessageChars} characters`,
+      );
+    }
+    message = rawMessage;
+  } else {
+    if (command === undefined) {
+      throw new CronOperatorInputError("command intent requires a non-empty command");
+    }
+    if (rawMessage !== undefined && (typeof rawMessage !== "string" || rawMessage.length > CRON_OPERATOR_LIMITS.maxMessageChars)) {
+      throw new CronOperatorInputError(`message must be a string of at most ${CRON_OPERATOR_LIMITS.maxMessageChars} characters`);
+    }
   }
   const idempotencyKey = record.idempotencyKey;
   if (typeof idempotencyKey !== "string" || !/^[\x21-\x7e]{1,200}$/.test(idempotencyKey)) {
@@ -230,6 +288,12 @@ export function parseCronOperatorRequest(value: unknown): CronScheduleInput {
   }
   return {
     message,
+    ...(intent === undefined && command === undefined ? {} : { intent: effectiveIntent }),
+    ...(preset === undefined ? {} : { preset }),
+    ...(command === undefined ? {} : { command }),
+    ...(check === undefined ? {} : { check }),
+    ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
+    ...(silent === undefined ? {} : { silent }),
     ...(name === undefined ? {} : { name }),
     ...(mode === undefined ? {} : { mode }),
     schedule: parseSchedule(record.schedule),
@@ -246,7 +310,11 @@ function projectJob(origin: string, view: CronJobView): CronOperatorJob {
     // Names and expressions come from model or operator text, so they carry the same line bound.
     name: projectedLine(job.name, CRON_OPERATOR_LIMITS.maxNameChars),
     mode: job.mode,
-    intent: job.intent === "digest" ? "digest" : "message",
+    intent: job.intent === "digest" ? "digest" : job.intent === "command" ? "command" : "message",
+    ...(job.preset === undefined ? {} : { preset: projectedLine(job.preset, CRON_OPERATOR_LIMITS.maxNameChars) }),
+    ...(job.command === undefined ? {} : { command: projectedLine(job.command, CRON_OPERATOR_LIMITS.maxMessageLineChars) }),
+    ...(job.check === undefined ? {} : { check: projectedLine(job.check, CRON_OPERATOR_LIMITS.maxMessageLineChars) }),
+    ...(job.timeoutSeconds === undefined ? {} : { timeoutSeconds: job.timeoutSeconds }),
     schedule: projectedLine(cronScheduleText(job.schedule), CRON_OPERATOR_LIMITS.maxMessageLineChars),
     status: view.status,
     nextAtMs: view.nextAtMs,

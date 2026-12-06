@@ -106,14 +106,24 @@ export function parseCronInvocation(args: readonly string[]): CronInvocation {
   const [action, ...rest] = args;
   if (action === undefined || !ACTIONS.has(action)) throw usage();
   const allowed = action === "create"
-    ? new Set(["--config", "--origin", "--key", "--message", "--name", "--mode", "--at", "--after", "--every", "--cron", "--tz"])
+    ? new Set([
+      "--config", "--origin", "--key", "--message", "--command", "--check", "--timeout",
+      "--preset", "--name", "--mode", "--at", "--after", "--every", "--cron", "--tz",
+    ])
     : new Set(action === "list" ? ["--config", "--offset"] : ["--config"]);
+  const booleanFlags = action === "create" ? new Set(["--silent"]) : new Set<string>();
   const flags = new Map<string, string>();
   const positional: string[] = [];
   for (let index = 0; index < rest.length;) {
     const flag = rest[index]!;
     if (!flag.startsWith("--")) {
       positional.push(flag);
+      index += 1;
+      continue;
+    }
+    if (booleanFlags.has(flag)) {
+      if (flags.has(flag)) throw usage();
+      flags.set(flag, "true");
       index += 1;
       continue;
     }
@@ -151,14 +161,29 @@ export function parseCronInvocation(args: readonly string[]): CronInvocation {
   }
   const key = flags.get("--key");
   const message = flags.get("--message");
-  if (origin === undefined || key === undefined || message === undefined) {
-    throw refused("create requires --origin, --key and --message.");
+  const command = flags.get("--command");
+  if (origin === undefined || key === undefined || (message === undefined && command === undefined)) {
+    throw refused("create requires --origin, --key and either --message or --command.");
+  }
+  if (message !== undefined && command !== undefined) {
+    throw refused("create accepts either --message or --command, not both.");
   }
   const mode = flags.get("--mode");
+  const rawTimeout = flags.get("--timeout");
+  let timeoutSeconds: number | undefined;
+  if (rawTimeout !== undefined) {
+    if (!SECONDS.test(rawTimeout)) throw refused("--timeout takes a positive whole number of seconds (1-600).");
+    timeoutSeconds = Number(rawTimeout);
+  }
   let request: CronScheduleInput;
   try {
     request = parseCronOperatorRequest({
-      message,
+      ...(message === undefined ? {} : { message }),
+      ...(command === undefined ? {} : { intent: "command", command }),
+      ...(flags.has("--check") ? { check: flags.get("--check") } : {}),
+      ...(flags.has("--preset") ? { preset: flags.get("--preset") } : {}),
+      ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
+      ...(flags.has("--silent") ? { silent: true } : {}),
       idempotencyKey: key,
       ...(flags.has("--name") ? { name: flags.get("--name") } : {}),
       ...(mode === undefined ? {} : { mode }),
@@ -202,10 +227,14 @@ export function renderCronJob(job: CronOperatorJob): string {
     `${job.id}  ${job.name}`,
     `  origin: ${job.origin}`,
     `  schedule: ${job.schedule}`,
-    `  mode: ${job.mode}${job.intent === "digest" ? "  intent: digest" : ""}`,
+    `  mode: ${job.mode}${job.intent !== "message" ? `  intent: ${job.intent}` : ""}`,
+    ...(job.preset === undefined ? [] : [`  preset: ${job.preset}`]),
+    ...(job.command === undefined ? [] : [`  command: ${job.command}`]),
+    ...(job.check === undefined ? [] : [`  check: ${job.check}`]),
+    ...(job.timeoutSeconds === undefined ? [] : [`  timeout: ${job.timeoutSeconds}s`]),
     `  status: ${job.status}`,
     `  next: ${iso(job.nextAtMs)}`,
-    `  message: ${job.message}`,
+    ...(job.intent === "command" ? [] : [`  message: ${job.message}`]),
   ];
   if (job.lastOutcome !== null) {
     lines.push(`  last run: ${job.lastOutcome.status} at ${iso(job.lastOutcome.finishedAtMs)}` +
