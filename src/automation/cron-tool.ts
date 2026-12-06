@@ -128,6 +128,7 @@ interface CronToolArguments {
   readonly check?: string;
   readonly timeout_seconds?: number;
   readonly preset?: string;
+  readonly classify?: unknown;
   readonly name?: string;
   readonly at?: string;
   readonly after_seconds?: number;
@@ -216,6 +217,10 @@ function describe(view: CronJobView): string {
     ...(view.job.preset === undefined ? [] : [`  preset: ${view.job.preset}`]),
     ...(view.job.check === undefined ? [] : ["  check: configured (pre-check shell gate before model turn)"]),
     ...(view.job.timeoutSeconds === undefined ? [] : [`  timeout: ${view.job.timeoutSeconds}s`]),
+    ...(view.job.classify === undefined ? [] : [
+      `  classify: ${Object.keys(view.job.classify.nodes).length} node(s), starting at ${view.job.classify.start}`
+        + (view.job.classifierRevokedAtMs === undefined || view.job.classifierRevokedAtMs === null ? "" : " (revoked)"),
+    ]),
     ...(view.job.silent === true
       ? ["  delivery: silent (a successful run is not sent to this chat; a failure is still reported)"]
       : []),
@@ -276,6 +281,12 @@ export function createCronTool(options: CronToolOptions): CronTool {
       "with empty stdout is silent, exit 0 with stdout delivers the output (unless `silent: true`), and " +
       "non-zero exit reports a sanitized failure notice. Both `command` and `check` require `bash` in " +
       "`toolAllowlist`. " +
+      "Add `classify` to a `check` job to route its non-empty output through the configured classifier " +
+      "before any model turn: a decision tree `{ start, nodes: { <name>: { question, choices: { <label>: " +
+      "{ criterion, action, message?, preset?, node? } }, minConfidence?, fallback? } } }` where action is " +
+      "`skip` (silent), `notify` (deliver the check output, no model turn), `run` (start the turn, with " +
+      "this outcome's own message/preset if given) or `next` (ask `node`). Answers below minConfidence " +
+      "take fallback (default skip). No cycles; needs classifierModel. " +
       "Set `silent: true` when a successful run should not be sent to this chat: successes, " +
       "including an empty answer, stay in the run's conversation only, while a failed run still " +
       "posts a short sanitized notice. A `message` job that is not silent always sends its committed final " +
@@ -321,6 +332,13 @@ export function createCronTool(options: CronToolOptions): CronTool {
         description: "add, with `command` or `check`: shell timeout in whole seconds (1..600).",
         minimum: 1,
         maximum: 600,
+      })),
+      classify: Type.Optional(Type.Unsafe<unknown>({
+        type: "object",
+        additionalProperties: true,
+        description:
+          "add, with `check`: classifier decision tree `{ start, nodes }` routing non-empty check output to " +
+          "skip, notify, run or the next node before any model turn (see the tool description).",
       })),
       preset: Type.Optional(Type.String({
         description:
@@ -610,6 +628,7 @@ export function createCronTool(options: CronToolOptions): CronTool {
           ...(intent === "command" ? { command } : request.command === undefined ? {} : { command }),
           ...(request.check === undefined ? {} : { check }),
           ...(request.timeout_seconds === undefined ? {} : { timeoutSeconds: request.timeout_seconds }),
+          ...(request.classify === undefined ? {} : { classify: request.classify }),
           silent: request.silent === true,
           ...(request.route === undefined ? {} : {
             route: { name: request.route.trim(), mode: request.route_mode ?? "probe" },

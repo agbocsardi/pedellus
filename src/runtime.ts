@@ -532,6 +532,9 @@ export async function openGateway(config: PortConfig, context: Context, options:
     },
     ...(toolEnvironments === undefined ? {} : { toolEnvironments }),
     authorizeShellOrigin,
+    ...(classifierGrant === undefined ? {} : {
+      classifier: { models: () => modelHost.state().models, model: classifierGrant },
+    }),
     authority,
     effects,
     contextHost,
@@ -926,6 +929,7 @@ export async function openGateway(config: PortConfig, context: Context, options:
       contextHost,
       cronEnabled,
       shellEnabled: toolAllowlist.includes("bash"),
+      classifierKey: classifierGrantKey,
       now,
       workspace,
       mappedChatSessions,

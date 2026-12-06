@@ -247,7 +247,8 @@ One record per job in the origin conversation's `nanobot.cron.jobs` document, fi
 { id, owner, name, message, mode, schedule, idempotencyKey, createdAtMs,
   generation, timerTaskId, executionTaskId, cancelledAtMs,
   lastOutcome, lastSkip, lastFault, intent?, preset?, command?, check?,
-  timeoutSeconds?, silent?, route?, conversationId? }
+  timeoutSeconds?, classify?, classifierModelKey?, classifierRevokedAtMs?,
+  shellRevokedAtMs?, silent?, route?, conversationId? }
 ```
 
 `route` is the job's optional [delivery route](#delivery-routes), `{ name, mode }`, absent on every
@@ -387,6 +388,71 @@ A job may run a host-guarded shell command either instead of a model turn
   already produced output, `commandState: "completed"` and the bounded output are
   committed before the model turn is submitted, so a crash during the model turn
   reattaches to the idempotent submission without re-running `check`.
+
+## Classifier decision trees
+
+A `message` job with a `check` gate may add `classify`: a decision tree of
+questions to the one configured `classifierModel`, run over the check's
+non-empty output before any model turn. Empty check output still skips silently
+without a classifier call.
+
+```json
+{
+  "start": "triage",
+  "nodes": {
+    "triage": {
+      "question": "Did anything change that matters?",
+      "minConfidence": 0.6,
+      "fallback": { "action": "notify" },
+      "choices": {
+        "nothing": { "criterion": "No meaningful change.", "action": "skip" },
+        "change":  { "criterion": "Something changed.", "action": "next", "node": "kind" }
+      }
+    },
+    "kind": {
+      "question": "What should happen next?",
+      "choices": {
+        "routine": { "criterion": "Routine update.", "action": "run", "message": "Refresh now.md.", "preset": "fast" },
+        "urgent":  { "criterion": "Needs attention now.", "action": "notify" }
+      }
+    }
+  }
+}
+```
+
+- **Nodes:** each node is one choice question (`question`, 2-16 `choices`, each
+  with a one-line `criterion`). Names and labels are 1-40 letters, digits, `_`
+  or `-`; at most 16 nodes. The classifier sees `{ output, previousAnswers? }`:
+  the bounded check output plus the questions and answers already taken on this
+  path.
+- **Actions:** `skip` ends the occurrence silently (`ok`); `notify` delivers the
+  check output with no model turn, like a command job (honours `silent`, copied
+  into the origin transcript under the untrusted-shell-output label); `run`
+  starts the model turn, optionally with this outcome's own `message` (replacing
+  the job message) and `preset` (background jobs only); `next` asks `node`.
+- **Confidence:** an answer below a node's `minConfidence` (0-1) takes its
+  `fallback` action instead (default `skip`). A classifier error, timeout (30 s
+  per question) or an answer outside the listed labels fails the occurrence with
+  a fixed message and the sanitized failure notice; it never falls back.
+- **Validation:** a tree with a cycle, an unknown or unreachable node, or an
+  unconfigured preset is refused at creation, so every run ends after at most
+  one question per node. `classify` without `check`, on a non-`message` job, or
+  without `classifierModel` is refused.
+- **Model turn input:** a `run` outcome's input is its message, the
+  untrusted check-output block, and a `[scheduled classifier routing ...]` line
+  naming each node, answer and confidence on the path.
+- **Durability:** the resolved decision is committed to the run checkpoint
+  before acting, so a crash afterwards reattaches to the same outcome. A crash
+  while asking only repeats the side-effect-free classifier questions.
+  `lastOutcome.error` records the path for `skip` and `notify` outcomes.
+- **Authority:** the job captures the classifier identity when created
+  (`classifierModelKey`). Every run requires the live `classifierModel` to
+  match it, and an open that finds it absent or changed stamps
+  `classifierRevokedAtMs` permanently, so restoring the same classifier never
+  revives the job; reschedule explicitly. The `check` gate's own shell
+  authority rules apply unchanged.
+- **Cost:** classifier calls are host requests, like idle rollover and thread
+  badges. They are not recorded in a conversation's `pi.usage`.
 
 ## Digest intent
 
@@ -588,7 +654,9 @@ pedellus cron create --key daily-1 --cron "0 9 * * 1-5" --tz Europe/Budapest \
   `command` job (no model turn; `--message` is then optional and the two are mutually exclusive),
   `--check <shell>` adds a pre-check gate to a `--message` job, `--timeout <s>` bounds either
   shell command (whole seconds, 1-600), `--preset <name>` pins a configured model preset on a
-  background message job, and `--silent` suppresses automatic delivery of successful runs.
+  background message job, `--classify-file <path>` reads a JSON
+  [classifier decision tree](#classifier-decision-trees) for a `--check` job (the CLI reads the
+  file and sends the tree as data), and `--silent` suppresses automatic delivery of successful runs.
   Both shell forms need `bash` in `toolAllowlist` and a channel origin that is still authorized
   (see [Command intent and pre-check gates](#command-intent-and-pre-check-gates)); a `cli:` origin
   has no channel outbox, so a `--command` job's stdout is never printed there. `cron show` prints a

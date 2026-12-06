@@ -48,6 +48,8 @@ export interface RestoreOptions {
   readonly cronEnabled: boolean;
   /** Whether `bash` is configured in `toolAllowlist`; when false, existing shell cron jobs are permanently revoked. */
   readonly shellEnabled: boolean;
+  /** Identity of the configured classifier (`JSON.stringify([provider, modelId])`); absent when none. */
+  readonly classifierKey: string | undefined;
   readonly now: () => number;
   readonly mappedChatSessions: (context: Context) => Promise<readonly HistoryChatSession[]>;
   readonly workspace: string;
@@ -153,9 +155,29 @@ export async function restoreAuthority(options: RestoreOptions): Promise<Restore
   }
 
   // Narrowing-only captured grants: when `bash` is absent from this open's configuration, permanently
-  // revoke shell authority on every existing active command/check cron job so later re-enabling `bash`
-  // never revives old scheduled scripts without explicit rescheduling.
-  if (!options.shellEnabled && storedMappedSessions.length > 0) {
+  // revoke shell authority on every existing active command/check cron job, and when the configured
+  // classifier is absent or changed, permanently revoke every active `classify` job captured under
+  // another identity, so restoring either later never revives old jobs without explicit rescheduling.
+  type StoredCronJob = {
+    readonly cancelledAtMs?: unknown;
+    readonly intent?: unknown;
+    readonly check?: unknown;
+    readonly classify?: unknown;
+    readonly classifierModelKey?: unknown;
+    readonly shellRevokedAtMs?: unknown;
+    readonly classifierRevokedAtMs?: unknown;
+  };
+  const revokesShell = (job: StoredCronJob): boolean =>
+    !options.shellEnabled
+    && job.cancelledAtMs === null
+    && (job.intent === "command" || job.check !== undefined)
+    && (job.shellRevokedAtMs === undefined || job.shellRevokedAtMs === null);
+  const revokesClassifier = (job: StoredCronJob): boolean =>
+    job.cancelledAtMs === null
+    && job.classify !== undefined
+    && job.classifierModelKey !== options.classifierKey
+    && (job.classifierRevokedAtMs === undefined || job.classifierRevokedAtMs === null);
+  if (storedMappedSessions.length > 0) {
     // Read the committed documents first, outside any commit, then write only what must change.
     const revokeTargets: ConversationId[] = [];
     for (const { conversationId } of storedMappedSessions) {
@@ -166,11 +188,9 @@ export async function restoreAuthority(options: RestoreOptions): Promise<Restore
         continue;
       }
       if (snapshot === undefined || !Array.isArray(snapshot.jobs)) continue;
-      const needsRevoke = snapshot.jobs.some((job) =>
-        job.cancelledAtMs === null
-        && (job.intent === "command" || job.check !== undefined)
-        && (job.shellRevokedAtMs === undefined || job.shellRevokedAtMs === null));
-      if (needsRevoke) revokeTargets.push(conversationId);
+      if (snapshot.jobs.some((job: StoredCronJob) => revokesShell(job) || revokesClassifier(job))) {
+        revokeTargets.push(conversationId);
+      }
     }
     if (revokeTargets.length > 0) {
       const revokedAt = options.now();
@@ -178,11 +198,8 @@ export async function restoreAuthority(options: RestoreOptions): Promise<Restore
         for (const conversationId of revokeTargets) {
           const doc = await tx.doc(CronJobsDoc, conversationId);
           for (const job of doc.jobs) {
-            if (job.cancelledAtMs === null
-              && (job.intent === "command" || job.check !== undefined)
-              && (job.shellRevokedAtMs === undefined || job.shellRevokedAtMs === null)) {
-              job.shellRevokedAtMs = revokedAt;
-            }
+            if (revokesShell(job)) job.shellRevokedAtMs = revokedAt;
+            if (revokesClassifier(job)) job.classifierRevokedAtMs = revokedAt;
           }
         }
       }, context);

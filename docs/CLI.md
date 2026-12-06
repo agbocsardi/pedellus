@@ -360,7 +360,9 @@ conversation itself. `--origin` must name an already mapped chat. `create` also
 accepts `--command <shell>` (a guarded shell job with no model turn, in place of
 `--message`), `--check <shell>` (a pre-check gate before a `--message` turn),
 `--timeout <s>` (1-600, for either shell form), `--preset <name>` (a configured
-model preset for a background message job) and `--silent`; the shell forms need
+model preset for a background message job), `--classify-file <path>` (a JSON
+[classifier decision tree](./CRON.md#classifier-decision-trees) routing `--check`
+output) and `--silent`; the shell forms need
 `bash` in `toolAllowlist` — see [cron](./CRON.md#command-intent-and-pre-check-gates).
 `cancel` is exact-ID, refuses an ID recorded under more than one chat, and reports a
 recorded cancellation separately from a post-commit cleanup failure. If the gateway

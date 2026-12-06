@@ -366,6 +366,7 @@ function cronJobView(value: unknown, what: string): CronOperatorJob {
   const preset = job.preset === undefined ? undefined : projectedText(job.preset, CRON_OPERATOR_LIMITS.maxNameChars, what);
   const command = job.command === undefined ? undefined : projectedText(job.command, CRON_OPERATOR_LIMITS.maxMessageLineChars, what);
   const check = job.check === undefined ? undefined : projectedText(job.check, CRON_OPERATOR_LIMITS.maxMessageLineChars, what);
+  const classify = job.classify === undefined ? undefined : projectedText(job.classify, CRON_OPERATOR_LIMITS.maxMessageLineChars, what);
   let timeoutSeconds: number | undefined;
   if (job.timeoutSeconds !== undefined) {
     if (typeof job.timeoutSeconds !== "number" || !Number.isSafeInteger(job.timeoutSeconds)
@@ -384,6 +385,7 @@ function cronJobView(value: unknown, what: string): CronOperatorJob {
     ...(command === undefined ? {} : { command }),
     ...(check === undefined ? {} : { check }),
     ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
+    ...(classify === undefined ? {} : { classify }),
     schedule: projectedText(job.schedule, CRON_OPERATOR_LIMITS.maxMessageLineChars, what),
     status: cronStatus(job.status, what),
     nextAtMs: cronTimestamp(job.nextAtMs, what),

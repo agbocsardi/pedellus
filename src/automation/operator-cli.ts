@@ -7,6 +7,7 @@
  * a cancellation did — and this module only parses flags, sends one bounded request and renders
  * the answer. A lost response is reported as an unknown outcome instead of a made-up result.
  */
+import { readFileSync } from "node:fs";
 import type { Context } from "@earendil-works/chord";
 import type { CronScheduleInput, CronWithdrawal } from "./cron.js";
 import { parseCronInstant, type CronScheduleRequest } from "./cron-schedule.js";
@@ -108,7 +109,7 @@ export function parseCronInvocation(args: readonly string[]): CronInvocation {
   const allowed = action === "create"
     ? new Set([
       "--config", "--origin", "--key", "--message", "--command", "--check", "--timeout",
-      "--preset", "--name", "--mode", "--at", "--after", "--every", "--cron", "--tz",
+      "--classify-file", "--preset", "--name", "--mode", "--at", "--after", "--every", "--cron", "--tz",
     ])
     : new Set(action === "list" ? ["--config", "--offset"] : ["--config"]);
   const booleanFlags = action === "create" ? new Set(["--silent"]) : new Set<string>();
@@ -175,6 +176,17 @@ export function parseCronInvocation(args: readonly string[]): CronInvocation {
     if (!SECONDS.test(rawTimeout)) throw refused("--timeout takes a positive whole number of seconds (1-600).");
     timeoutSeconds = Number(rawTimeout);
   }
+  // The tree is read here, by the owner's own CLI process, and sent as data; the gateway never
+  // opens an operator-named path.
+  let classify: unknown;
+  const classifyFile = flags.get("--classify-file");
+  if (classifyFile !== undefined) {
+    try {
+      classify = JSON.parse(readFileSync(classifyFile, "utf8"));
+    } catch {
+      throw refused("--classify-file must name a readable JSON file.");
+    }
+  }
   let request: CronScheduleInput;
   try {
     request = parseCronOperatorRequest({
@@ -183,6 +195,7 @@ export function parseCronInvocation(args: readonly string[]): CronInvocation {
       ...(flags.has("--check") ? { check: flags.get("--check") } : {}),
       ...(flags.has("--preset") ? { preset: flags.get("--preset") } : {}),
       ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
+      ...(classify === undefined ? {} : { classify }),
       ...(flags.has("--silent") ? { silent: true } : {}),
       idempotencyKey: key,
       ...(flags.has("--name") ? { name: flags.get("--name") } : {}),
@@ -232,6 +245,7 @@ export function renderCronJob(job: CronOperatorJob): string {
     ...(job.command === undefined ? [] : [`  command: ${job.command}`]),
     ...(job.check === undefined ? [] : [`  check: ${job.check}`]),
     ...(job.timeoutSeconds === undefined ? [] : [`  timeout: ${job.timeoutSeconds}s`]),
+    ...(job.classify === undefined ? [] : [`  classify: ${job.classify}`]),
     `  status: ${job.status}`,
     `  next: ${iso(job.nextAtMs)}`,
     ...(job.intent === "command" ? [] : [`  message: ${job.message}`]),

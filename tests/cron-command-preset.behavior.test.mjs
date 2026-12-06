@@ -22,6 +22,7 @@ const [
   { Harness, createRegistry },
   { createModels, fauxAssistantMessage, fauxProvider },
   { BACKGROUND_CONTEXT },
+  { typesafeProvider },
 ] = await Promise.all([
   import(new URL("../dist/config.js", import.meta.url).href),
   import(new URL("../dist/runtime.js", import.meta.url).href),
@@ -35,12 +36,14 @@ const [
   import(`${modules}/pi-durable/dist/index.js`),
   import(`${modules}/pi-ai/dist/index.js`),
   import(`${modules}/chord/dist/context/index.js`),
+  import(`${modules}/pi-ai/dist/providers/typesafe.js`),
 ]);
 
 const context = BACKGROUND_CONTEXT;
 const PROVIDER = "cron-cmd-fixture";
 const DEEP = { provider: PROVIDER, modelId: "deep-model" };
 const FAST = { provider: PROVIDER, modelId: "fast-model" };
+const CLASSIFIER = { provider: "typesafe", modelId: "jev-latest" };
 const TELEGRAM_CHAT = "telegram:42:chat:99";
 const WAIT_MS = 10_000;
 
@@ -106,6 +109,19 @@ async function openFixture(t, label, opts = {}) {
   faux.setResponses(opts.responses ?? [responder]);
   const models = createModels();
   models.setProvider(faux.provider);
+  // A synthetic classifier the test answers per question; no external service.
+  const classifierCalls = [];
+  if (opts.classify !== undefined) {
+    models.setProvider(typesafeProvider());
+    models.classify = async (_model, input) => {
+      classifierCalls.push(input);
+      const [choice, confidence] = opts.classify(input.questions.answer.instructions, input.state);
+      return {
+        api: "typesafe-system-one", provider: "typesafe", model: "jev-latest", stopReason: "stop", timestamp: 0,
+        answers: { answer: { type: "choice", choice, confidence, probabilities: { [choice]: confidence } } },
+      };
+    };
+  }
 
   const presets = opts.presets ?? {
     deep: { ...DEEP },
@@ -120,6 +136,7 @@ async function openFixture(t, label, opts = {}) {
     toolAllowlist: opts.toolAllowlist ?? ["bash"],
     episodeSummary: { enabled: false },
     cron: { enabled: true },
+    ...(opts.classify === undefined || opts.classifierModel === false ? {} : { classifierModel: CLASSIFIER }),
     ...(opts.disableTelegram ? {} : {
       telegram: {
         tokenEnv: "PEDELLUS_TEST_TG_TOKEN",
@@ -137,7 +154,7 @@ async function openFixture(t, label, opts = {}) {
       await rm(directory, { recursive: true, force: true });
     });
   }
-  return { directory, workspace, dataDir, config, gateway, faux, calls, models };
+  return { directory, workspace, dataDir, config, gateway, faux, calls, models, classifierCalls };
 }
 
 async function seedChat(gateway, sessionKey = TELEGRAM_CHAT) {
@@ -695,4 +712,137 @@ test("the Discord origin rule shared with cron shell authority narrows exactly l
   assert.equal(discordOriginAllowed("1", "thread", "41", "40", { ...base, allowChannels: ["42"] }), false);
   // A non-DM sender outside `allowFrom` is refused regardless of channel lists.
   assert.equal(discordOriginAllowed("3", "channel", "40", undefined, { ...base, allowChannels: ["40"] }), false);
+});
+
+const TREE = {
+  start: "triage",
+  nodes: {
+    triage: {
+      question: "Did anything change?",
+      minConfidence: 0.6,
+      fallback: { action: "notify" },
+      choices: {
+        nothing: { criterion: "No meaningful change.", action: "skip" },
+        change: { criterion: "Something changed.", action: "next", node: "kind" },
+      },
+    },
+    kind: {
+      question: "How urgent is it?",
+      choices: {
+        routine: { criterion: "Routine update.", action: "run", message: "Routine refresh", preset: "fast" },
+        urgent: { criterion: "Needs attention now.", action: "notify" },
+      },
+    },
+  },
+};
+
+test("classify tree routes check output to skip, a per-outcome preset turn, notify or the low-confidence fallback", async (t) => {
+  let answers = {};
+  const { gateway, calls, classifierCalls } = await openFixture(t, "classify", {
+    classify: (question) => answers[question],
+  });
+  await seedChat(gateway);
+  const run = async (key, reply) => {
+    answers = reply;
+    const created = await gateway.cronOperator.create(TELEGRAM_CHAT, {
+      message: "Default message",
+      check: "printf 'calendar: dentist at 15:00\\n'",
+      classify: TREE,
+      schedule: { kind: "after", afterMs: 80 },
+      idempotencyKey: key,
+    }, context);
+    assert.equal(created.status, "scheduled");
+    return waitForOutcome(gateway, created.jobId, key);
+  };
+
+  const skipped = await run("classify-skip", { "Did anything change?": ["nothing", 0.9] });
+  assert.equal(skipped.lastOutcome?.status, "ok");
+  assert.match(skipped.lastOutcome?.error ?? "", /classifier chose skip \(triage: nothing/);
+  assert.equal(calls.length, 0);
+  assert.equal((await gateway.cronOutbox.list(TELEGRAM_CHAT, context)).length, 0);
+  assert.equal(classifierCalls[0].state.output, "calendar: dentist at 15:00");
+
+  const routed = await run("classify-run", { "Did anything change?": ["change", 0.9], "How urgent is it?": ["routine", 0.8] });
+  assert.equal(routed.lastOutcome?.status, "ok");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].model, FAST.modelId, "the outcome's own preset, not the origin model");
+  const prompt = JSON.stringify(calls[0].messages.filter((m) => m.role === "user"));
+  assert.match(prompt, /Routine refresh/);
+  assert.doesNotMatch(prompt, /Default message/);
+  assert.match(prompt, /calendar: dentist at 15:00/);
+  assert.match(prompt, /triage: change \(0\.90\) -> kind: routine \(0\.80\)/);
+  // The second node sees the first node's answer.
+  assert.deepEqual(classifierCalls.at(-1).state.previousAnswers, [{ question: "Did anything change?", answer: "change" }]);
+
+  const notified = await run("classify-notify", { "Did anything change?": ["change", 0.9], "How urgent is it?": ["urgent", 0.9] });
+  assert.equal(notified.lastOutcome?.status, "ok");
+  assert.equal(calls.length, 1);
+  const deliveries = await gateway.cronOutbox.list(TELEGRAM_CHAT, context);
+  // The routed turn delivered its own answer first; notify delivers the raw check output.
+  assert.equal(deliveries.length, 2);
+  assert.equal(deliveries[0].text, "handled by fast-model");
+  assert.equal(deliveries[1].text, "calendar: dentist at 15:00");
+
+  const unsure = await run("classify-fallback", { "Did anything change?": ["nothing", 0.3] });
+  assert.equal(unsure.lastOutcome?.status, "ok");
+  assert.match(unsure.lastOutcome?.error ?? "", /classifier chose notify \(triage: nothing \(0\.30, below minConfidence\)\)/);
+  assert.equal((await gateway.cronOutbox.list(TELEGRAM_CHAT, context)).length, 3);
+  assert.equal(calls.length, 1);
+});
+
+test("classify refuses invalid trees and a missing classifier, and an open without the classifier revokes jobs permanently", async (t) => {
+  const fixture = await openFixture(t, "classify-auth", { classify: () => ["nothing", 1], keepDirectory: true });
+  const { directory, gateway } = fixture;
+  try {
+    await seedChat(gateway);
+    const base = { message: "m", check: "true", schedule: { kind: "after", afterMs: 60_000 } };
+    const refused = async (request, pattern) => {
+      await assert.rejects(gateway.cronOperator.create(TELEGRAM_CHAT, { ...base, ...request }, context), pattern);
+    };
+    await refused({
+      idempotencyKey: "cycle",
+      classify: {
+        start: "a",
+        nodes: {
+          a: { question: "q", choices: { x: { criterion: "c", action: "next", node: "b" }, y: { criterion: "c", action: "skip" } } },
+          b: { question: "q", choices: { x: { criterion: "c", action: "next", node: "a" }, y: { criterion: "c", action: "skip" } } },
+        },
+      },
+    }, /cycle/);
+    await refused({ idempotencyKey: "no-check", check: undefined, classify: TREE }, /requires a message job with a check/);
+    await refused({ idempotencyKey: "bad-preset", classify: {
+      start: "a",
+      nodes: { a: { question: "q", choices: { x: { criterion: "c", action: "run", preset: "nope" }, y: { criterion: "c", action: "skip" } } } },
+    } }, /unknown model preset/);
+
+    const kept = await gateway.cronOperator.create(TELEGRAM_CHAT, { ...base, classify: TREE, idempotencyKey: "kept" }, context);
+    assert.equal(kept.status, "scheduled");
+    await gateway.close(context);
+
+    const without = await openFixture(t, "classify-without", {
+      directory, keepDirectory: true, classify: () => ["nothing", 1], classifierModel: false,
+    });
+    try {
+      await assert.rejects(
+        without.gateway.cronOperator.create(TELEGRAM_CHAT, { ...base, classify: TREE, idempotencyKey: "new" }, context),
+        /classify requires classifierModel/,
+      );
+      const [shown] = await without.gateway.cronOperator.show(kept.jobId, context);
+      assert.match(shown.classify ?? "", /revoked/);
+    } finally {
+      await without.gateway.close(context).catch(() => undefined);
+    }
+
+    // Restoring the same classifier never revives the job.
+    const restored = await openFixture(t, "classify-restored", { directory, keepDirectory: true, classify: () => ["nothing", 1] });
+    try {
+      const [shown] = await restored.gateway.cronOperator.show(kept.jobId, context);
+      assert.match(shown.classify ?? "", /revoked/);
+    } finally {
+      await restored.gateway.close(context).catch(() => undefined);
+    }
+  } finally {
+    await gateway.close(context).catch(() => undefined);
+    await rm(directory, { recursive: true, force: true });
+  }
 });

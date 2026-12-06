@@ -151,6 +151,7 @@ export const COMMANDS: readonly CommandHelp[] = [
       { flags: "--command <shell>", text: "create: run a guarded shell command with no model turn (needs bash in toolAllowlist; stdout delivers only on channel origins, not cli:)." },
       { flags: "--check <shell>", text: "create: pre-check shell command for --message; empty stdout skips the model turn." },
       { flags: "--timeout <s>", text: "create: shell timeout in seconds (1-600) for --command or --check." },
+      { flags: "--classify-file <path>", text: "create: JSON classifier decision tree routing non-empty --check output (skip/notify/run/next; needs classifierModel)." },
       { flags: "--preset <name>", text: "create: configured model preset for a background --message job." },
       { flags: "--silent", text: "create: suppress automatic delivery of successful runs (failures still notify)." },
       { flags: "--at <iso>|--after <s>|--every <s>|--cron <expr> [--tz <zone>]", text: "create: exactly one schedule." },

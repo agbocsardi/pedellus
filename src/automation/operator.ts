@@ -40,6 +40,8 @@ export const CRON_OPERATOR_LIMITS = Object.freeze({
   maxMessageLineChars: 300,
   /** One projected error or reason from a task, skip or delivery fault. */
   maxErrorLineChars: 400,
+  /** Serialized size of one `classify` tree; the foundation checks its structure. */
+  maxClassifyChars: 64_000,
 } as const);
 
 /** A request this surface refuses before it reaches the foundation. */
@@ -73,6 +75,8 @@ export interface CronOperatorJob {
   readonly command?: string;
   readonly check?: string;
   readonly timeoutSeconds?: number;
+  /** One bounded summary line of a `classify` tree. */
+  readonly classify?: string;
   readonly schedule: string;
   readonly status: CronJobStatus;
   readonly nextAtMs: number | null;
@@ -207,7 +211,7 @@ function parseSchedule(value: unknown): CronScheduleRequest {
  */
 export function parseCronOperatorRequest(value: unknown): CronScheduleInput {
   const record = asRecord(value, "request");
-  onlyFields(record, ["message", "name", "mode", "intent", "preset", "command", "check", "timeoutSeconds", "silent", "schedule", "idempotencyKey"]);
+  onlyFields(record, ["message", "name", "mode", "intent", "preset", "command", "check", "timeoutSeconds", "classify", "silent", "schedule", "idempotencyKey"]);
   let intent: CronIntent | undefined;
   if (record.intent !== undefined) {
     if (record.intent !== "message" && record.intent !== "command") {
@@ -242,6 +246,14 @@ export function parseCronOperatorRequest(value: unknown): CronScheduleInput {
       throw new CronOperatorInputError("timeoutSeconds must be an integer between 1 and 600");
     }
     timeoutSeconds = record.timeoutSeconds;
+  }
+  const classify = record.classify;
+  if (classify !== undefined
+    && (classify === null || typeof classify !== "object" || Array.isArray(classify)
+      || JSON.stringify(classify).length > CRON_OPERATOR_LIMITS.maxClassifyChars)) {
+    throw new CronOperatorInputError(
+      `classify must be an object of at most ${CRON_OPERATOR_LIMITS.maxClassifyChars} serialized characters`,
+    );
   }
   let silent: boolean | undefined;
   if (record.silent !== undefined) {
@@ -293,6 +305,7 @@ export function parseCronOperatorRequest(value: unknown): CronScheduleInput {
     ...(command === undefined ? {} : { command }),
     ...(check === undefined ? {} : { check }),
     ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
+    ...(classify === undefined ? {} : { classify }),
     ...(silent === undefined ? {} : { silent }),
     ...(name === undefined ? {} : { name }),
     ...(mode === undefined ? {} : { mode }),
@@ -315,6 +328,13 @@ function projectJob(origin: string, view: CronJobView): CronOperatorJob {
     ...(job.command === undefined ? {} : { command: projectedLine(job.command, CRON_OPERATOR_LIMITS.maxMessageLineChars) }),
     ...(job.check === undefined ? {} : { check: projectedLine(job.check, CRON_OPERATOR_LIMITS.maxMessageLineChars) }),
     ...(job.timeoutSeconds === undefined ? {} : { timeoutSeconds: job.timeoutSeconds }),
+    ...(job.classify === undefined ? {} : {
+      classify: projectedLine(
+        `${Object.keys(job.classify.nodes).length} node(s), start ${job.classify.start}`
+          + (job.classifierRevokedAtMs === undefined || job.classifierRevokedAtMs === null ? "" : ", revoked"),
+        CRON_OPERATOR_LIMITS.maxMessageLineChars,
+      ),
+    }),
     schedule: projectedLine(cronScheduleText(job.schedule), CRON_OPERATOR_LIMITS.maxMessageLineChars),
     status: view.status,
     nextAtMs: view.nextAtMs,
