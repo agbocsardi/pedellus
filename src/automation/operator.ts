@@ -40,8 +40,6 @@ export const CRON_OPERATOR_LIMITS = Object.freeze({
   maxMessageLineChars: 300,
   /** One projected error or reason from a task, skip or delivery fault. */
   maxErrorLineChars: 400,
-  /** Serialized size of one `classify` tree; the foundation checks its structure. */
-  maxClassifyChars: 64_000,
 } as const);
 
 /** A request this surface refuses before it reaches the foundation. */
@@ -247,13 +245,10 @@ export function parseCronOperatorRequest(value: unknown): CronScheduleInput {
     }
     timeoutSeconds = record.timeoutSeconds;
   }
+  // The foundation validates the tree's structure and size.
   const classify = record.classify;
-  if (classify !== undefined
-    && (classify === null || typeof classify !== "object" || Array.isArray(classify)
-      || JSON.stringify(classify).length > CRON_OPERATOR_LIMITS.maxClassifyChars)) {
-    throw new CronOperatorInputError(
-      `classify must be an object of at most ${CRON_OPERATOR_LIMITS.maxClassifyChars} serialized characters`,
-    );
+  if (classify !== undefined && (classify === null || typeof classify !== "object" || Array.isArray(classify))) {
+    throw new CronOperatorInputError("classify must be an object");
   }
   let silent: boolean | undefined;
   if (record.silent !== undefined) {

@@ -434,8 +434,10 @@ without a classifier call.
   `fallback` action instead (default `skip`). A classifier error, timeout (30 s
   per question) or an answer outside the listed labels fails the occurrence with
   a fixed message and the sanitized failure notice; it never falls back.
-- **Validation:** a tree with a cycle, an unknown or unreachable node, or an
-  unconfigured preset is refused at creation, so every run ends after at most
+- **Validation:** a tree with a cycle, an unknown or unreachable node, an
+  unknown field (a misspelled `minConfidence` is refused, not dropped), an
+  unconfigured preset, or more than 64 000 serialized characters is refused at
+  creation, so every run ends after at most
   one question per node. `classify` without `check`, on a non-`message` job, or
   without `classifierModel` is refused.
 - **Model turn input:** a `run` outcome's input is its message, the
@@ -450,7 +452,8 @@ without a classifier call.
   match it, and an open that finds it absent or changed stamps
   `classifierRevokedAtMs` permanently, so restoring the same classifier never
   revives the job; reschedule explicitly. The `check` gate's own shell
-  authority rules apply unchanged.
+  authority rules apply unchanged, and a `notify` or `run` decision reattached
+  after a crash re-checks them before delivering or submitting.
 - **Cost:** classifier calls are host requests, like idle rollover and thread
   badges. They are not recorded in a conversation's `pi.usage`.
 

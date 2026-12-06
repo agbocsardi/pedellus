@@ -113,6 +113,7 @@ export const CRON_CLASSIFY_LIMITS = Object.freeze({
   questionChars: 1_000,
   criterionChars: 500,
   messageChars: 4_000,
+  serializedChars: 64_000,
 });
 /** Deadline for one classifier question in a scheduled decision tree. */
 export const CRON_CLASSIFY_TIMEOUT_MS = 30_000;
@@ -806,6 +807,11 @@ function presetOf(value: unknown): string | undefined {
 }
 
 const CLASSIFY_NAME = /^[A-Za-z0-9_-]+$/;
+/** A misspelled key (say `minconfidence`) must refuse the tree, never silently drop a threshold. */
+function classifyKeysOf(value: Record<string, unknown>, field: string, allowed: readonly string[]): void {
+  const unknown = Object.keys(value).find((key) => !allowed.includes(key));
+  if (unknown !== undefined) throw new CronRequestError(`${field} has unknown field '${unknown}'`);
+}
 function classifyTextOf(value: unknown, field: string, max: number): string {
   if (typeof value !== "string" || value.trim() === "") {
     throw new CronRequestError(`${field} must be a non-empty string`);
@@ -824,6 +830,7 @@ function classifyNameOf(value: string, field: string): string {
 }
 function classifyActionOf(value: unknown, field: string, background: boolean): CronClassifyAction {
   if (!isRecord(value)) throw new CronRequestError(`${field} must be an object`);
+  classifyKeysOf(value, field, ["action", "message", "preset", "node"]);
   const action = value.action;
   if (action !== "skip" && action !== "notify" && action !== "run" && action !== "next") {
     throw new CronRequestError(`${field}.action must be 'skip', 'notify', 'run' or 'next'`);
@@ -861,6 +868,10 @@ function classifyTreeOf(value: unknown, background: boolean): CronClassifyTree |
   if (!isRecord(value) || !isRecord(value.nodes)) {
     throw new CronRequestError("classify must be an object with start and nodes");
   }
+  classifyKeysOf(value, "classify", ["start", "nodes"]);
+  if (JSON.stringify(value).length > CRON_CLASSIFY_LIMITS.serializedChars) {
+    throw new CronRequestError(`classify must be at most ${CRON_CLASSIFY_LIMITS.serializedChars} serialized characters`);
+  }
   const start = classifyNameOf(classifyTextOf(value.start, "classify.start", CRON_CLASSIFY_LIMITS.nameChars), "classify.start");
   const names = Object.keys(value.nodes);
   if (names.length === 0 || names.length > CRON_CLASSIFY_LIMITS.nodes) {
@@ -871,6 +882,7 @@ function classifyTreeOf(value: unknown, background: boolean): CronClassifyTree |
     const field = `classify.nodes.${classifyNameOf(name, "classify node name")}`;
     const raw = value.nodes[name];
     if (!isRecord(raw) || !isRecord(raw.choices)) throw new CronRequestError(`${field} must be an object with question and choices`);
+    classifyKeysOf(raw, field, ["question", "choices", "minConfidence", "fallback"]);
     const question = classifyTextOf(raw.question, `${field}.question`, CRON_CLASSIFY_LIMITS.questionChars);
     const labels = Object.keys(raw.choices);
     if (labels.length < 2 || labels.length > CRON_CLASSIFY_LIMITS.choices) {
@@ -903,14 +915,14 @@ function classifyTreeOf(value: unknown, background: boolean): CronClassifyTree |
       ...(fallback === undefined ? {} : { fallback }),
     };
   }
-  if (nodes[start] === undefined) throw new CronRequestError("classify.start must name a node");
+  if (!Object.hasOwn(nodes, start)) throw new CronRequestError("classify.start must name a node");
   const successors = (node: CronClassifyNode): string[] =>
     [...Object.values(node.choices), ...(node.fallback === undefined ? [] : [node.fallback])]
       .filter((action) => action.action === "next")
       .map((action) => action.node!);
   for (const [name, node] of Object.entries(nodes)) {
     for (const next of successors(node)) {
-      if (nodes[next] === undefined) throw new CronRequestError(`classify.nodes.${name} names unknown node '${next}'`);
+      if (!Object.hasOwn(nodes, next)) throw new CronRequestError(`classify.nodes.${name} names unknown node '${next}'`);
     }
   }
   // Depth-first from start: a node met again on the current path is a cycle.
@@ -2123,6 +2135,23 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
               }),
               context,
             );
+          }
+          if (classifyDecision !== undefined && classifyDecision.action === "notify") {
+            // A decision reattached after a crash delivers shell output only while the check's shell
+            // authority still holds, as a `run` outcome re-checks it before submitting.
+            const refusal = job.shellRevokedAtMs !== undefined && job.shellRevokedAtMs !== null
+              ? "shell authority for this job was permanently revoked; reschedule explicitly to re-enable"
+              : options.validateCommand === undefined
+                ? "shell command execution is not enabled in this host"
+                : await options.validateCommand(running.conversationId, job.owner, context);
+            if (refusal !== undefined) {
+              await finishRun(
+                runtime, running.conversationId, running.id, input,
+                { status: "error", error: refusal, answerEntryId: null },
+                targetConversationId, context,
+              );
+              return;
+            }
           }
           if (classifyDecision !== undefined && classifyDecision.action !== "run") {
             const path = classifyPathText(classifyDecision.path);

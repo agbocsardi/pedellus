@@ -810,6 +810,11 @@ test("classify refuses invalid trees and a missing classifier, and an open witho
       },
     }, /cycle/);
     await refused({ idempotencyKey: "no-check", check: undefined, classify: TREE }, /requires a message job with a check/);
+    await refused({
+      idempotencyKey: "typo",
+      classify: { ...TREE, nodes: { ...TREE.nodes, triage: { ...TREE.nodes.triage, minconfidence: 0.8 } } },
+    }, /unknown field 'minconfidence'/);
+    await refused({ idempotencyKey: "proto", classify: { ...TREE, start: "toString" } }, /start must name a node/);
     await refused({ idempotencyKey: "bad-preset", classify: {
       start: "a",
       nodes: { a: { question: "q", choices: { x: { criterion: "c", action: "run", preset: "nope" }, y: { criterion: "c", action: "skip" } } } },
