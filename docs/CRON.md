@@ -247,8 +247,9 @@ One record per job in the origin conversation's `nanobot.cron.jobs` document, fi
 { id, owner, name, message, mode, schedule, idempotencyKey, createdAtMs,
   generation, timerTaskId, executionTaskId, cancelledAtMs,
   lastOutcome, lastSkip, lastFault, intent?, preset?, command?, check?,
-  timeoutSeconds?, classify?, classifierModelKey?, classifierRevokedAtMs?,
-  shellRevokedAtMs?, silent?, route?, conversationId? }
+  timeoutSeconds?, mcpTools?, mcpServers?, mcpRevokedAtMs?, classify?,
+  classifierModelKey?, classifierRevokedAtMs?, shellRevokedAtMs?, silent?,
+  route?, conversationId? }
 ```
 
 `route` is the job's optional [delivery route](#delivery-routes), `{ name, mode }`, absent on every
@@ -265,7 +266,8 @@ during preparation rather than falling back to the chat's model.
 
 `command` (for `intent: "command"`), `check` (optional pre-check gate for
 `intent: "message"`), and `timeoutSeconds` (`1..600`) are optional and absent on
-ordinary message/digest records. Without a per-job `timeoutSeconds`, a shell
+ordinary message/digest records. `mcpTools`, `mcpServers` and `mcpRevokedAtMs`
+belong to a command job's [MCP grant](#mcp-calls-from-command-jobs). Without a per-job `timeoutSeconds`, a shell
 command runs under the host's configured `toolTimeoutSeconds` (shared policy
 default 60 s, `0` disables it), exactly like the `bash` tool.
 
@@ -388,6 +390,70 @@ A job may run a host-guarded shell command either instead of a model turn
   already produced output, `commandState: "completed"` and the bounded output are
   committed before the model turn is submitted, so a crash during the model turn
   reattaches to the idempotent submission without re-running `check`.
+
+## MCP calls from command jobs
+
+A `command` job may hold an explicit `mcpTools` grant: exact Code Mode registration names
+(`mcp__<server>__<tool>`, 1-16, `mcp_tools` on the `cron` tool, `--mcp-tools a,b` on
+`pedellus cron create`). Its command then calls those tools through the **gateway's own MCP
+connection**, so a deterministic collector reuses the gateway-owned OAuth grant and refresh without
+reading a token file or running a second refresh manager. No model is involved.
+
+- **Capture:** at creation the origin must pass every shell-job check above, and each name must be a
+  live registration the origin holds right now (the same MCP ceiling a scheduled run captures). The
+  job stores the sorted names and, per named server, an opaque identity hash of its configured
+  transport and credential reference (`description`, `timeoutSeconds`, `enabled` and `elicitation`
+  are excluded). No command, URL, header or token is stored. `mcpTools` on any other intent is
+  refused.
+- **Per run:** the command runs exactly as before, plus two environment values,
+  `PEDELLUS_MCP_SOCKET` and `PEDELLUS_MCP_TOKEN`. The socket is an HTTP endpoint on a Unix socket in
+  a fresh `0700` directory under the OS temp directory, created for this occurrence only, with a
+  random 256-bit bearer token. With `toolSandbox: "bwrap"` that directory alone is bound read-only
+  at the same path; the workspace mount and masks are unchanged. A job without a grant gets neither
+  value.
+- **Protocol:** `POST /v1/call` with `Authorization: Bearer $PEDELLUS_MCP_TOKEN` and the JSON body
+  `{ "tool": "<granted name>", "arguments": { ... } }`. A call answers `200` with
+  `{ content, structuredContent?, isError }` (an MCP error result is `200` with `isError: true`).
+  Every refusal is `{ error, message, outcome }` with fixed text:
+
+  | status | `error` | `outcome` |
+  | --- | --- | --- |
+  | 400 | `bad-request` (not `{ tool, arguments? }`) | `not-run` |
+  | 401 | `unauthorized` (wrong or missing token) | `not-run` |
+  | 403 | `not-granted`, `not-authorized` (origin lost shell/channel authority), `revoked` | `not-run` |
+  | 404 | `not-found` (any other method or path) | `not-run` |
+  | 413 | `request-too-large` (body over 256 KiB) | `not-run` |
+  | 429 | `call-limit` (100 calls per run), `busy` (4 in flight) | `not-run` |
+  | 502 | `call-failed` (transport error, timeout or abort) | `unknown` |
+  | 502 | `result-too-large` (result over 2 MiB) | `ran` |
+  | 503 | `unavailable` (server/tool not connected now), `closed` (run ending) | `not-run` |
+
+  For example: `curl -s --unix-socket "$PEDELLUS_MCP_SOCKET" -H "Authorization: Bearer $PEDELLUS_MCP_TOKEN" -d '{"tool":"mcp__docs__search","arguments":{"q":"x"}}' http://localhost/v1/call`.
+- **Per-call checks:** before each call the gateway rechecks the run token, the exact grant, the
+  origin's live shell authority and channel admission, that every captured server is still configured
+  and enabled with the same identity, and that the tool is still offered by one of them. A refused
+  call never reaches the server. Calls use the server's own `timeoutSeconds` and are aborted with the
+  run. A server elicitation prompt has no owner surface here and is answered with `cancel`.
+- **No retries:** the gateway never retries a call. `call-failed` means the server may or may not have
+  acted; the command decides. A gateway crash while the command runs is the existing `dispatched`
+  fence: the occurrence settles `unknown` and the command is not replayed.
+- **Lifecycle:** when the command exits, times out or is cancelled, the bridge aborts in-flight calls
+  (one MCP cancellation each), stops accepting connections and removes the directory, so a
+  descendant that outlives its process group cannot keep using the grant. Concurrent runs each get
+  their own socket and token and can call only their own job's tools.
+- **Revocation:** removing, disabling or re-pointing a captured server — at open, or live through
+  `mcp remove`/`add` — permanently stamps `mcpRevokedAtMs`; later occurrences fail with fixed text
+  before the command starts, and restoring the same entry never revives the job (reschedule
+  explicitly). `cron list` shows `mcp tools: ... (revoked)`. A logout, an `auth-required` grant or a
+  disconnected server is an outage, not a revocation: calls answer `unavailable` or `call-failed`
+  until an owner login or reconnect. Removing `bash` still revokes the whole job as above.
+- **Trust boundary:** the token is a run-scoped capability, not a secret from the owner's own
+  account. A same-user unsandboxed process can already use the gateway's owner socket or read the
+  OAuth file (see [MCP](./MCP.md#what-the-private-file-does-and-does-not-protect)); the bridge adds no
+  authority beyond the job's tools for the run's duration. Other users are refused by the directory
+  mode, and other Bubblewrap sandboxes see neither the directory nor the command's environment. A
+  command that prints its environment puts a dead token into its delivered stdout; avoid it. A
+  stale directory may remain after a gateway crash; it holds no listener.
 
 ## Classifier decision trees
 

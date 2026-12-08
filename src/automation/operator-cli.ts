@@ -108,7 +108,7 @@ export function parseCronInvocation(args: readonly string[]): CronInvocation {
   if (action === undefined || !ACTIONS.has(action)) throw usage();
   const allowed = action === "create"
     ? new Set([
-      "--config", "--origin", "--key", "--message", "--command", "--check", "--timeout",
+      "--config", "--origin", "--key", "--message", "--command", "--check", "--timeout", "--mcp-tools",
       "--classify-file", "--preset", "--name", "--mode", "--at", "--after", "--every", "--cron", "--tz",
     ])
     : new Set(action === "list" ? ["--config", "--offset"] : ["--config"]);
@@ -195,6 +195,7 @@ export function parseCronInvocation(args: readonly string[]): CronInvocation {
       ...(flags.has("--check") ? { check: flags.get("--check") } : {}),
       ...(flags.has("--preset") ? { preset: flags.get("--preset") } : {}),
       ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
+      ...(flags.has("--mcp-tools") ? { mcpTools: flags.get("--mcp-tools")!.split(",").map((name) => name.trim()) } : {}),
       ...(classify === undefined ? {} : { classify }),
       ...(flags.has("--silent") ? { silent: true } : {}),
       idempotencyKey: key,
@@ -245,6 +246,7 @@ export function renderCronJob(job: CronOperatorJob): string {
     ...(job.command === undefined ? [] : [`  command: ${job.command}`]),
     ...(job.check === undefined ? [] : [`  check: ${job.check}`]),
     ...(job.timeoutSeconds === undefined ? [] : [`  timeout: ${job.timeoutSeconds}s`]),
+    ...(job.mcpTools === undefined ? [] : [`  mcp tools: ${job.mcpTools}`]),
     ...(job.classify === undefined ? [] : [`  classify: ${job.classify}`]),
     `  status: ${job.status}`,
     `  next: ${iso(job.nextAtMs)}`,

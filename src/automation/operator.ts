@@ -73,6 +73,8 @@ export interface CronOperatorJob {
   readonly command?: string;
   readonly check?: string;
   readonly timeoutSeconds?: number;
+  /** Exact MCP tools a `command` job may call, with `revoked` once its grant was revoked. */
+  readonly mcpTools?: string;
   /** One bounded summary line of a `classify` tree. */
   readonly classify?: string;
   readonly schedule: string;
@@ -209,7 +211,7 @@ function parseSchedule(value: unknown): CronScheduleRequest {
  */
 export function parseCronOperatorRequest(value: unknown): CronScheduleInput {
   const record = asRecord(value, "request");
-  onlyFields(record, ["message", "name", "mode", "intent", "preset", "command", "check", "timeoutSeconds", "classify", "silent", "schedule", "idempotencyKey"]);
+  onlyFields(record, ["message", "name", "mode", "intent", "preset", "command", "check", "timeoutSeconds", "mcpTools", "classify", "silent", "schedule", "idempotencyKey"]);
   let intent: CronIntent | undefined;
   if (record.intent !== undefined) {
     if (record.intent !== "message" && record.intent !== "command") {
@@ -244,6 +246,11 @@ export function parseCronOperatorRequest(value: unknown): CronScheduleInput {
       throw new CronOperatorInputError("timeoutSeconds must be an integer between 1 and 600");
     }
     timeoutSeconds = record.timeoutSeconds;
+  }
+  // The foundation validates names and count.
+  const mcpTools = record.mcpTools;
+  if (mcpTools !== undefined && (!Array.isArray(mcpTools) || mcpTools.some((name) => typeof name !== "string"))) {
+    throw new CronOperatorInputError("mcpTools must be a list of MCP tool names");
   }
   // The foundation validates the tree's structure and size.
   const classify = record.classify;
@@ -300,6 +307,7 @@ export function parseCronOperatorRequest(value: unknown): CronScheduleInput {
     ...(command === undefined ? {} : { command }),
     ...(check === undefined ? {} : { check }),
     ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
+    ...(mcpTools === undefined ? {} : { mcpTools: mcpTools as string[] }),
     ...(classify === undefined ? {} : { classify }),
     ...(silent === undefined ? {} : { silent }),
     ...(name === undefined ? {} : { name }),
@@ -323,6 +331,12 @@ function projectJob(origin: string, view: CronJobView): CronOperatorJob {
     ...(job.command === undefined ? {} : { command: projectedLine(job.command, CRON_OPERATOR_LIMITS.maxMessageLineChars) }),
     ...(job.check === undefined ? {} : { check: projectedLine(job.check, CRON_OPERATOR_LIMITS.maxMessageLineChars) }),
     ...(job.timeoutSeconds === undefined ? {} : { timeoutSeconds: job.timeoutSeconds }),
+    ...(job.mcpTools === undefined ? {} : {
+      mcpTools: projectedLine(
+        job.mcpTools.join(", ") + (job.mcpRevokedAtMs === undefined || job.mcpRevokedAtMs === null ? "" : " (revoked)"),
+        CRON_OPERATOR_LIMITS.maxMessageLineChars,
+      ),
+    }),
     ...(job.classify === undefined ? {} : {
       classify: projectedLine(
         `${Object.keys(job.classify.nodes).length} node(s), start ${job.classify.start}`

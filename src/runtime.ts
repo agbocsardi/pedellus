@@ -107,7 +107,7 @@ import { DiscordState, decodeDiscordSessionKey, discordOriginAllowed } from "./c
 import { AppState } from "./channels/app.js";
 import { ConversationRegistry, createAuthorityPolicy, createCommitEffects } from "./runtime/authority.js";
 import { createContextHost } from "./runtime/context-host.js";
-import { createCronHost, createCronOutbox } from "./runtime/cron-host.js";
+import { createCronHost, createCronOutbox, revokeCronMcpGrants } from "./runtime/cron-host.js";
 import { startCronRouter, type CronRouter } from "./runtime/cron-router.js";
 import { createModelHost, resolveBackgroundModels, resolveStartupModels } from "./runtime/model-host.js";
 import { restoreAuthority } from "./runtime/restore.js";
@@ -531,6 +531,7 @@ export async function openGateway(config: PortConfig, context: Context, options:
       };
     },
     ...(toolEnvironments === undefined ? {} : { toolEnvironments }),
+    mcp: () => mcpRef.current,
     authorizeShellOrigin,
     ...(classifierGrant === undefined ? {} : {
       classifier: { models: () => modelHost.state().models, model: classifierGrant },
@@ -878,6 +879,22 @@ export async function openGateway(config: PortConfig, context: Context, options:
     sessionScopeRef.current = sessions;
     const { mappedChatSessions, existingConversationFor, mappedConversationId, chatConversationIdFor } = sessions;
     mappedChatsRef.current = mappedChatSessions;
+    if (cronHost !== undefined) {
+      // A live MCP change that removes, disables or re-points a server permanently revokes every
+      // cron `command` job grant captured from it, as an open would.
+      const activate = mcpActivationRef.current;
+      mcpActivationRef.current = async (next) => {
+        try {
+          await activate(next);
+        } finally {
+          // Best effort after the change: if stamping fails, every bridge call still compares the
+          // captured identity with the live configuration, and the next open stamps it.
+          await mappedChatSessions(context)
+            .then((sessions) => revokeCronMcpGrants({ harness: openedHarness, root, sessions, mcp: liveMcpConfig, now }, context))
+            .catch(() => undefined);
+        }
+      };
+    }
     mappedIdRef.current = mappedConversationId;
     contextHost.bind({
       harness: openedHarness,
@@ -930,6 +947,7 @@ export async function openGateway(config: PortConfig, context: Context, options:
       cronEnabled,
       shellEnabled: toolAllowlist.includes("bash"),
       classifierKey: classifierGrantKey,
+      mcpConfig: liveMcpConfig,
       now,
       workspace,
       mappedChatSessions,

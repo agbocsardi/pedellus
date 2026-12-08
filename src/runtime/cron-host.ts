@@ -21,6 +21,7 @@ import {
   type JsonObject,
 } from "@earendil-works/pi-durable";
 import {
+  CronJobsDoc,
   CRON_CLASSIFY_TIMEOUT_MS,
   CRON_RESULT_ENTRY_KIND,
   createCronFoundation,
@@ -54,6 +55,29 @@ import type { ContextHost } from "./context-host.js";
 import { CRON_ROUTE_NOT_CONFIGURED, cronRouteRefusal } from "./cron-router.js";
 import type { CronRouteConfig, ModelReference } from "../config.js";
 import type { ToolEnvironments } from "../tools/environment.js";
+import {
+  mcpServerEnabled,
+  mcpServerGrantKey,
+  openMcpCommandBridge,
+  type McpBridgeRefusal,
+  type McpCommandBridge,
+  type McpIntegration,
+} from "../mcp/index.js";
+
+/**
+ * Whether every server a job's MCP grant captured is still configured, enabled and pointed at the
+ * same identity. A false answer is a revocation, never a transient outage.
+ */
+export function cronMcpGrantIntact(
+  servers: { readonly [server: string]: unknown } | undefined,
+  mcp: McpIntegration["config"] | undefined,
+): boolean {
+  if (servers === undefined || mcp === undefined || !mcp.enabled) return false;
+  return Object.entries(servers).every(([name, key]) => {
+    const entry = Object.hasOwn(mcp.servers, name) ? mcp.servers[name] : undefined;
+    return entry !== undefined && mcpServerEnabled(entry) && mcpServerGrantKey(entry) === key;
+  });
+}
 
 /** Max stdout characters collected from a cron shell command or pre-check before truncating. */
 const CRON_COMMAND_MAX_STDOUT_CHARS = 32_000;
@@ -66,6 +90,66 @@ function cronCommandErrorText(code: string): string {
     case "shell_unavailable": return "shell execution is unavailable";
     default: return "command execution failed";
   }
+}
+
+/** A stored job whose MCP grant an open or a live MCP change must now permanently revoke. */
+export function cronMcpGrantRevoked(
+  job: {
+    readonly cancelledAtMs?: unknown;
+    readonly mcpTools?: unknown;
+    readonly mcpServers?: unknown;
+    readonly mcpRevokedAtMs?: unknown;
+  },
+  mcp: McpIntegration["config"] | undefined,
+): boolean {
+  return job.cancelledAtMs === null
+    && job.mcpTools !== undefined
+    && (job.mcpRevokedAtMs === undefined || job.mcpRevokedAtMs === null)
+    && !cronMcpGrantIntact(
+      typeof job.mcpServers === "object" && job.mcpServers !== null
+        ? job.mcpServers as Record<string, unknown> : undefined,
+      mcp,
+    );
+}
+
+/**
+ * Stamp `mcpRevokedAtMs` on every active job whose captured MCP servers the live configuration no
+ * longer holds unchanged. Run after a live MCP change, so removing and re-adding a server without a
+ * restart cannot revive an old grant either.
+ */
+export async function revokeCronMcpGrants(
+  options: {
+    readonly harness: Pick<HarnessType, "snapshot">;
+    readonly root: Pick<Conversation, "commit">;
+    readonly sessions: readonly { readonly conversationId: ConversationId }[];
+    readonly mcp: McpIntegration["config"] | undefined;
+    readonly now: () => number;
+  },
+  ctx: Context,
+): Promise<void> {
+  const targets: ConversationId[] = [];
+  for (const { conversationId } of options.sessions) {
+    let snapshot: { readonly jobs?: unknown } | undefined;
+    try {
+      snapshot = await options.harness.snapshot(CronJobsDoc, conversationId, ctx);
+    } catch {
+      continue;
+    }
+    if (snapshot !== undefined && Array.isArray(snapshot.jobs)
+      && snapshot.jobs.some((job) => cronMcpGrantRevoked(job, options.mcp))) {
+      targets.push(conversationId);
+    }
+  }
+  if (targets.length === 0) return;
+  const revokedAt = options.now();
+  await options.root.commit(async (tx) => {
+    for (const conversationId of targets) {
+      const doc = await tx.doc(CronJobsDoc, conversationId);
+      for (const job of doc.jobs) {
+        if (cronMcpGrantRevoked(job, options.mcp)) job.mcpRevokedAtMs = revokedAt;
+      }
+    }
+  }, ctx);
 }
 
 export interface CronPresetChoice {
@@ -154,6 +238,8 @@ export interface CronHostOptions {
   readonly resolvePreset?: (name: string) => CronPresetChoice | undefined;
   /** Guarded host execution environments (`HostExecutionEnv` / optional `bwrap`), present when tools are enabled. */
   readonly toolEnvironments?: ToolEnvironments;
+  /** The live MCP integration, for a `command` job's explicit `mcpTools` grant; late-bound. */
+  readonly mcp?: () => McpIntegration | undefined;
   /**
    * Verify that a mapped origin session key is currently authorized by its channel's live policy
    * and durable admission evidence (e.g., Telegram/Discord `allowFrom` + origin binding, App paired
@@ -234,6 +320,27 @@ export function createCronHost(options: CronHostOptions) {
       }
       return undefined;
     },
+    captureMcpGrant: async (originConversationId, owner, tools, ctx) => {
+      const integration = options.mcp?.();
+      if (integration === undefined) return "no MCP servers are connected";
+      // The command that will call these tools needs shell authority too; checked here so a refusal
+      // names the MCP grant precisely.
+      if (!(await hasShellAuthority(originConversationId, owner, ctx))) {
+        return "shell command execution is not authorized for this origin chat";
+      }
+      // The origin's current MCP ceiling: exactly what a scheduled run from this chat could capture.
+      const ceiling = new Set(authority.scheduledRunCapabilityNames(originConversationId));
+      const servers: Record<string, string> = {};
+      for (const tool of tools) {
+        const server = integration.serverOf(tool);
+        const entry = server === undefined ? undefined : integration.config.servers[server];
+        if (server === undefined || entry === undefined || !ceiling.has(tool)) {
+          return `MCP tool ${tool} is not currently available to this chat`;
+        }
+        servers[server] = mcpServerGrantKey(entry);
+      }
+      return { servers };
+    },
     prepareSubmit: async ({ tx, preset, targetConversationId, background }) => {
       if (!background || preset === undefined) return undefined;
       const presetChoice = options.resolvePreset?.(preset);
@@ -260,12 +367,45 @@ export function createCronHost(options: CronHostOptions) {
       if (!(await hasShellAuthority(originConversationId, job.owner, ctx))) {
         return { status: "error", error: "shell command execution is not enabled in this configuration" };
       }
+      let bridge: McpCommandBridge | undefined;
+      if (job.mcpTools !== undefined) {
+        const integration = options.mcp?.();
+        if (integration === undefined || !cronMcpGrantIntact(job.mcpServers, integration.config)) {
+          return { status: "error", error: "MCP authority for this job is no longer configured" };
+        }
+        try {
+          bridge = await openMcpCommandBridge({
+            tools: job.mcpTools,
+            // Every call re-checks the origin's shell authority and live channel admission, that each
+            // captured server is still the configured identity, and that the tool belongs to one of
+            // them. The bridge itself checks the run token, the exact grant and the bounds.
+            authorize: async (tool): Promise<McpBridgeRefusal | undefined> => {
+              if (!(await hasShellAuthority(originConversationId, job.owner, ctx))) return "not-authorized";
+              const live = options.mcp?.();
+              if (live === undefined) return "unavailable";
+              if (!cronMcpGrantIntact(job.mcpServers, live.config)) return "revoked";
+              const server = live.serverOf(tool);
+              if (server === undefined || job.mcpServers === undefined || !Object.hasOwn(job.mcpServers, server)) {
+                return "unavailable";
+              }
+              return undefined;
+            },
+            call: (tool, args, signal) => {
+              const live = options.mcp?.();
+              if (live === undefined) return Promise.reject(new Error("MCP is not connected"));
+              return live.callTool(tool, args, ctx.abortSignal === undefined ? signal : AbortSignal.any([signal, ctx.abortSignal]));
+            },
+          });
+        } catch {
+          return { status: "error", error: "the MCP bridge for this command could not be opened" };
+        }
+      }
       let stdout = "";
       let stdoutTruncated = false;
       let hasNonWhitespace = false;
       try {
         const env = await options.toolEnvironments!.forConversation(targetConversationId, ctx);
-        const result = await env.exec(command, {
+        const execOptions: Parameters<typeof env.exec>[1] = {
           ...(timeoutSeconds === undefined ? {} : { timeout: timeoutSeconds }),
           onOutput: (chunk, _ctx, info) => {
             if (info.stream !== "stdout") return;
@@ -282,7 +422,10 @@ export function createCronHost(options: CronHostOptions) {
               stdoutTruncated = true;
             }
           },
-        }, ctx);
+        };
+        const result = bridge === undefined
+          ? await env.exec(command, execOptions, ctx)
+          : await env.execWithChannel(command, execOptions, bridge, ctx);
         if (!result.ok) {
           return { status: "error", error: cronCommandErrorText(result.error.code) };
         }
@@ -301,6 +444,9 @@ export function createCronHost(options: CronHostOptions) {
         };
       } catch {
         return { status: "error", error: "shell execution failed" };
+      } finally {
+        // The run's capability ends with its command: in-flight calls are aborted and the socket goes.
+        await bridge?.close();
       }
     },
     // A `digest` occurrence is the same bounded native entry a manual command uses. It is invoked

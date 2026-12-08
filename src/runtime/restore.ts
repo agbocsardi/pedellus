@@ -31,6 +31,8 @@ import type { AuthorityPolicy, BackgroundRoleKind } from "./authority.js";
 import type { ContextHost } from "./context-host.js";
 import type { ModelHost } from "./model-host.js";
 import { SessionMap } from "./sessions.js";
+import { cronMcpGrantRevoked } from "./cron-host.js";
+import type { McpConfig } from "../mcp/index.js";
 
 /** The run task that still targets one background conversation, and the class of that run. */
 export interface BackgroundTargetRun {
@@ -50,6 +52,8 @@ export interface RestoreOptions {
   readonly shellEnabled: boolean;
   /** Identity of the configured classifier (`JSON.stringify([provider, modelId])`); absent when none. */
   readonly classifierKey: string | undefined;
+  /** MCP configuration of this open; a job grant whose captured servers it no longer holds is revoked. */
+  readonly mcpConfig: McpConfig | undefined;
   readonly now: () => number;
   readonly mappedChatSessions: (context: Context) => Promise<readonly HistoryChatSession[]>;
   readonly workspace: string;
@@ -157,7 +161,9 @@ export async function restoreAuthority(options: RestoreOptions): Promise<Restore
   // Narrowing-only captured grants: when `bash` is absent from this open's configuration, permanently
   // revoke shell authority on every existing active command/check cron job, and when the configured
   // classifier is absent or changed, permanently revoke every active `classify` job captured under
-  // another identity, so restoring either later never revives old jobs without explicit rescheduling.
+  // another identity, and when a `command` job's captured MCP server is gone, disabled or re-pointed,
+  // permanently revoke its MCP grant, so restoring any of them later never revives old jobs without
+  // explicit rescheduling.
   type StoredCronJob = {
     readonly cancelledAtMs?: unknown;
     readonly intent?: unknown;
@@ -166,6 +172,9 @@ export async function restoreAuthority(options: RestoreOptions): Promise<Restore
     readonly classifierModelKey?: unknown;
     readonly shellRevokedAtMs?: unknown;
     readonly classifierRevokedAtMs?: unknown;
+    readonly mcpTools?: unknown;
+    readonly mcpServers?: unknown;
+    readonly mcpRevokedAtMs?: unknown;
   };
   const revokesShell = (job: StoredCronJob): boolean =>
     !options.shellEnabled
@@ -188,7 +197,8 @@ export async function restoreAuthority(options: RestoreOptions): Promise<Restore
         continue;
       }
       if (snapshot === undefined || !Array.isArray(snapshot.jobs)) continue;
-      if (snapshot.jobs.some((job: StoredCronJob) => revokesShell(job) || revokesClassifier(job))) {
+      if (snapshot.jobs.some((job: StoredCronJob) =>
+        revokesShell(job) || revokesClassifier(job) || cronMcpGrantRevoked(job, options.mcpConfig))) {
         revokeTargets.push(conversationId);
       }
     }
@@ -200,6 +210,7 @@ export async function restoreAuthority(options: RestoreOptions): Promise<Restore
           for (const job of doc.jobs) {
             if (revokesShell(job)) job.shellRevokedAtMs = revokedAt;
             if (revokesClassifier(job)) job.classifierRevokedAtMs = revokedAt;
+            if (cronMcpGrantRevoked(job, options.mcpConfig)) job.mcpRevokedAtMs = revokedAt;
           }
         }
       }, context);

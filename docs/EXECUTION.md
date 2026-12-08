@@ -93,6 +93,12 @@ same policy and the direct-workspace argv builder rather than a second policy.
   through the environment while live, unavailable to nested bash, and lost on
   cleanup. Neither backend may assume the spill survives.
 
+The cron host alone may call `execWithChannel`: the same guarded exec plus two
+fixed environment values and one private directory a Bubblewrap shell binds
+read-only at the same path, used for a command job's run-scoped MCP bridge
+([cron](./CRON.md#mcp-calls-from-command-jobs)). The model's `bash` tool goes
+through `exec`, where caller `env` is still ignored.
+
 ## Full-host opt-in
 
 Gateway config `restrictToWorkspace: false` enables host-wide file paths and

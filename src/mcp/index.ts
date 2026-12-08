@@ -7,6 +7,7 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import type { CodemodeNamespace } from "@earendil-works/pi-durable/codemode";
+import type { CallToolResult } from "@earendil-works/pi-mcp";
 import { MCP_LIMITS, mcpServerEnabled, mcpServerUsesOAuth, type McpConfig, type McpServerConfig } from "./config.js";
 import type { McpElicitationHandler } from "./elicitation.js";
 import { mcpNamespaceName, mcpToolNames, mcpToolPrefix, MCP_TOOL_PREFIX } from "./naming.js";
@@ -143,6 +144,14 @@ export interface McpIntegration {
   readonly config: McpConfig;
   /** Whether a registration belongs to a configured MCP server. */
   ownsTool(name: string): boolean;
+  /** The configured server name that currently owns a registration, if any. */
+  serverOf(name: string): string | undefined;
+  /**
+   * Call one registration directly for a host-owned caller that has already checked its own grant
+   * (the cron command bridge). No elicitation surface and no retry; a withdrawn or disconnected tool
+   * throws before anything is sent.
+   */
+  callTool(name: string, args: Record<string, unknown>, signal: AbortSignal | undefined): Promise<CallToolResult>;
   /**
    * Replace the live configuration: close removed or changed servers, connect new ones, retain
    * unchanged connections, and rebuild registrations and namespaces. A failed connection remains a
@@ -379,6 +388,16 @@ export async function createMcpIntegration(options: McpIntegrationOptions): Prom
     ownsTool(name: string): boolean {
       return owners.has(name);
     },
+    serverOf(name: string): string | undefined {
+      return owners.get(name)?.server.name;
+    },
+    callTool(name: string, args: Record<string, unknown>, signal: AbortSignal | undefined): Promise<CallToolResult> {
+      const owner = owners.get(name);
+      if (owner === undefined || !owner.server.offers(owner.serverTool)) {
+        return Promise.reject(new Error("MCP tool is not available"));
+      }
+      return owner.server.callTool(owner.serverTool, args, signal);
+    },
     applyConfig(next: McpConfig): Promise<void> {
       return run(() => apply(next));
     },
@@ -402,3 +421,13 @@ export function mcpHasEnabledServers(config: McpConfig | undefined): boolean {
   if (config === undefined || !config.enabled) return false;
   return isRecord(config.servers) && Object.values(config.servers).some((entry) => mcpServerEnabled(entry));
 }
+export {
+  MCP_COMMAND_BRIDGE_LIMITS,
+  MCP_COMMAND_CALL_PATH,
+  MCP_COMMAND_SOCKET_ENV,
+  MCP_COMMAND_TOKEN_ENV,
+  mcpServerGrantKey,
+  openMcpCommandBridge,
+  type McpBridgeRefusal,
+  type McpCommandBridge,
+} from "./command-bridge.js";

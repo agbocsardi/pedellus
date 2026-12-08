@@ -20,6 +20,11 @@ export interface DirectBwrapOptions {
 	bwrapPath?: string;
 	/** Optional host directory (Python's media directory) mounted read-only at the same path. Must not overlap the workspace. */
 	mediaDirectory?: string;
+	/**
+	 * Optional private host directory (a cron run's MCP bridge socket) mounted read-only at the same
+	 * path. Must not overlap the workspace.
+	 */
+	channelDirectory?: string;
 	/** Exact argv to execute inside the sandbox, e.g. `["/bin/sh", "-c", command]`. */
 	command: readonly string[];
 }
@@ -255,16 +260,19 @@ export function buildDirectBwrapArgsWithBinary(
 	if (workspace === sep) throw new Error("workspace must not resolve to the host filesystem root");
 	const cwd = resolveWorkspaceCwd(workspace, options.cwd);
 
-	let media: string | undefined;
-	if (options.mediaDirectory !== undefined) {
-		const mediaInput = requireAbsolute(options.mediaDirectory, "mediaDirectory");
-		if (mediaInput === sep) throw new Error("mediaDirectory must not be the host filesystem root");
-		media = canonicalDirectory(mediaInput, "mediaDirectory");
-		if (media === sep) throw new Error("mediaDirectory must not resolve to the host filesystem root");
-		if (isPathWithin(media, workspace) || isPathWithin(workspace, media)) {
-			throw new Error("mediaDirectory must not overlap the workspace");
+	const extraDirectory = (value: string | undefined, label: string): string | undefined => {
+		if (value === undefined) return undefined;
+		const input = requireAbsolute(value, label);
+		if (input === sep) throw new Error(`${label} must not be the host filesystem root`);
+		const directory = canonicalDirectory(input, label);
+		if (directory === sep) throw new Error(`${label} must not resolve to the host filesystem root`);
+		if (isPathWithin(directory, workspace) || isPathWithin(workspace, directory)) {
+			throw new Error(`${label} must not overlap the workspace`);
 		}
-	}
+		return directory;
+	};
+	const media = extraDirectory(options.mediaDirectory, "mediaDirectory");
+	const channel = extraDirectory(options.channelDirectory, "channelDirectory");
 
 	const command = options.command;
 	if (!Array.isArray(command) || command.length === 0) {
@@ -286,6 +294,7 @@ export function buildDirectBwrapArgsWithBinary(
 	if (parent !== sep && parent !== "/tmp") args.push("--tmpfs", parent);
 	args.push("--dir", workspace, "--bind", workspace, workspace);
 	if (media !== undefined) args.push("--ro-bind", media, media);
+	if (channel !== undefined) args.push("--ro-bind", channel, channel);
 	args.push("--chdir", cwd, "--", ...command);
 	return args;
 }

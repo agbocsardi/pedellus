@@ -2,7 +2,6 @@ import { homedir } from "node:os";
 import { sep } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { resolveDirectBwrapPath } from "../execution/direct-bwrap.js";
 import { createHostExecutionEnv, type HostExecutionEnv } from "../execution/host.js";
 
@@ -25,7 +24,7 @@ export interface ToolEnvironmentOptions {
 
 export interface ToolEnvironments {
   /** One stable environment per conversation, so scratch/spill space stays conversation-local. */
-  forConversation(conversationId: ConversationId, context: Context): Promise<ExecutionEnv>;
+  forConversation(conversationId: ConversationId, context: Context): Promise<HostExecutionEnv>;
   close(context: Context): Promise<void>;
 }
 

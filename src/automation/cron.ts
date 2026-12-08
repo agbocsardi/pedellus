@@ -102,6 +102,8 @@ const CRON_ORIGIN_IDLE_WAIT_MS = 5 * 60_000;
 export const CRON_MAX_COMMAND_CHARS = 4_000;
 /** Max caller-supplied timeout for a cron shell command or pre-check, matching HostExecutionEnv. */
 export const CRON_MAX_TIMEOUT_SECONDS = 600;
+/** Exact MCP registrations one `command` job may be granted. */
+export const CRON_MAX_MCP_TOOLS = 16;
 /** Max check stdout characters stored in the checkpoint and forwarded to the model turn. */
 export const CRON_CHECK_MAX_OUTPUT_CHARS = 16_000;
 
@@ -290,6 +292,18 @@ export interface CronJob {
    */
   readonly shellRevokedAtMs?: number | null;
   /**
+   * Exact MCP tool registrations (`mcp__<server>__<tool>`) a `command` job may call through its
+   * run's private bridge. Captured from the authenticated origin when the job was created.
+   */
+  readonly mcpTools?: string[];
+  /** Server name to configured-identity key for every server `mcpTools` named at creation. */
+  readonly mcpServers?: { readonly [server: string]: string };
+  /**
+   * Permanently set when a granted server is removed, disabled or re-pointed in configuration.
+   * Restoring the same entry later never revives the grant; the owner must reschedule explicitly.
+   */
+  readonly mcpRevokedAtMs?: number | null;
+  /**
    * Silences this job's successful automatic channel delivery for every occurrence, including one
    * whose answer is empty. A failure still queues its fixed sanitized notice. Optional so a job
    * document written before silent delivery existed keeps working: an absent value means `false`.
@@ -434,6 +448,8 @@ export interface CronScheduleInput {
   readonly check?: string;
   /** Optional shell timeout in seconds (1..600) for `command` or `check`. */
   readonly timeoutSeconds?: number;
+  /** Exact MCP registrations a `command` job may call through its run's bridge. */
+  readonly mcpTools?: readonly string[];
   /** Optional classifier decision tree over `check` output; requires `check` and a classifier. */
   readonly classify?: unknown;
   /**
@@ -661,6 +677,18 @@ export interface CronFoundationOptions {
    */
   readonly runCommand?: CronCommandRunner;
   /**
+   * Host capture of a new job's `mcpTools` grant from its authenticated origin: each name must be a
+   * live MCP registration the origin holds now. Returns the server identity keys to store, or a
+   * refusal. Without it every MCP grant is refused.
+   */
+  readonly captureMcpGrant?: (
+    originConversationId: ConversationId,
+    owner: CronOwner,
+    tools: readonly string[],
+    context: Context,
+  ) => { readonly servers: { readonly [server: string]: string } } | string
+    | Promise<{ readonly servers: { readonly [server: string]: string } } | string>;
+  /**
    * The host's one configured classifier for `classify` trees. Absent refuses new `classify` jobs
    * and fails existing ones closed.
    */
@@ -752,6 +780,7 @@ interface NormalizedRequest {
   readonly command: string | undefined;
   readonly check: string | undefined;
   readonly timeoutSeconds: number | undefined;
+  readonly mcpTools: readonly string[] | undefined;
   readonly classify: CronClassifyTree | undefined;
   readonly silent: boolean;
   readonly route: CronRoute | undefined;
@@ -788,6 +817,20 @@ function commandTextOf(value: unknown, field: "command" | "check"): string | und
     throw new CronRequestError(`${field} must be at most ${CRON_MAX_COMMAND_CHARS} characters`);
   }
   return trimmed;
+}
+
+function mcpToolsOf(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length === 0 || value.length > CRON_MAX_MCP_TOOLS) {
+    throw new CronRequestError(`mcpTools must list 1-${CRON_MAX_MCP_TOOLS} MCP tool names`);
+  }
+  for (const name of value) {
+    if (typeof name !== "string" || !/^mcp__[A-Za-z0-9_]{1,59}$/.test(name)) {
+      throw new CronRequestError("mcpTools entries must be exact MCP tool names like mcp__<server>__<tool>");
+    }
+  }
+  if (new Set(value).size !== value.length) throw new CronRequestError("mcpTools must not repeat a name");
+  return [...value].sort();
 }
 
 function timeoutSecondsOf(value: unknown): number | undefined {
@@ -959,6 +1002,10 @@ function normalizeRequest(actor: CronActor, request: CronScheduleInput): Normali
   const command = commandTextOf(request.command, "command");
   const check = commandTextOf(request.check, "check");
   const timeoutSeconds = timeoutSecondsOf(request.timeoutSeconds);
+  const mcpTools = mcpToolsOf(request.mcpTools);
+  if (mcpTools !== undefined && intent !== "command") {
+    throw new CronRequestError("mcpTools is only valid with intent 'command'");
+  }
   const preset = presetOf(request.preset);
   if (intent === "command") {
     if (command === undefined) throw new CronRequestError("command intent requires a non-empty command");
@@ -1033,6 +1080,7 @@ function normalizeRequest(actor: CronActor, request: CronScheduleInput): Normali
     command,
     check,
     timeoutSeconds,
+    mcpTools,
     classify,
     silent,
     route,
@@ -1070,6 +1118,7 @@ function sameNormalizedRequest(job: CronJob, request: NormalizedRequest): boolea
     && job.command === request.command
     && job.check === request.check
     && job.timeoutSeconds === request.timeoutSeconds
+    && JSON.stringify(job.mcpTools ?? null) === JSON.stringify(request.mcpTools ?? null)
     && JSON.stringify(job.classify ?? null) === JSON.stringify(request.classify ?? null)
     && silentOf(job) === request.silent
     && sameRoute(job.route, request.route)
@@ -1860,6 +1909,18 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
               );
               return;
             }
+            if (job.mcpTools !== undefined && job.mcpRevokedAtMs !== undefined && job.mcpRevokedAtMs !== null) {
+              await finishRun(
+                runtime, running.conversationId, running.id, input,
+                {
+                  status: "error",
+                  error: "MCP authority for this job was permanently revoked; reschedule explicitly to re-enable",
+                  answerEntryId: null,
+                },
+                targetConversationId, context,
+              );
+              return;
+            }
             // A standalone command occurrence runs through the host's guarded shell without starting
             // any model turn. If the gateway crashed after dispatching the process, refuse to replay
             // it blindly and settle as `unknown`.
@@ -2624,6 +2685,16 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
           : await options.validateCommand(conversation.id, value.owner, context);
         if (refusal !== undefined) throw new CronRequestError(refusal);
       }
+      // The MCP grant is captured before the commit for the same reason, and only from the origin's
+      // authority right now: an identical retry after the grant became unavailable is refused too.
+      let mcpServers: { readonly [server: string]: string } | undefined;
+      if (value.mcpTools !== undefined) {
+        const captured = options.captureMcpGrant === undefined
+          ? "MCP tools are not available to scheduled commands in this host"
+          : await options.captureMcpGrant(conversation.id, value.owner, value.mcpTools, context);
+        if (typeof captured === "string") throw new CronRequestError(captured);
+        mcpServers = captured.servers;
+      }
       const classifier = options.classifier;
       if (value.classify !== undefined && classifier === undefined) {
         throw new CronRequestError("classify requires classifierModel in the configuration");
@@ -2699,6 +2770,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
           ...(value.command === undefined ? {} : { command: value.command }),
           ...(value.check === undefined ? {} : { check: value.check }),
           ...(value.timeoutSeconds === undefined ? {} : { timeoutSeconds: value.timeoutSeconds }),
+          ...(value.mcpTools === undefined ? {} : { mcpTools: [...value.mcpTools], mcpServers: { ...mcpServers } }),
           ...(value.classify === undefined ? {} : { classify: value.classify, classifierModelKey: classifier!.key }),
           silent: value.silent,
           // Stored only when chosen, so a job without a route keeps the historical shape.

@@ -22,6 +22,7 @@ const argv = buildDirectBwrapArgs({
   cwd: "/home/user/project/sub",   // optional; outside cwd falls back to the workspace
   bwrapPath: "/usr/bin/bwrap",     // optional; default prefers /usr/bin/bwrap, then PATH
   mediaDirectory: undefined,       // optional; only mounted when explicitly supplied
+  channelDirectory: undefined,     // optional; a cron run's MCP bridge directory (cron host only)
   command: ["/bin/sh", "-c", commandText],
 });
 // spawn(argv[0], argv.slice(1), { cwd: "/home/user/project", env: filteredEnv })
@@ -68,6 +69,7 @@ who can already replace root-owned binaries.
 | `/etc/passwd`, `/etc/group`, `/etc/hosts`, `/etc/localtime` | same path | read-only `--ro-bind-try` (only if present) |
 | `workspace` parent | same path | private `--tmpfs`, so siblings such as `config.json` are hidden |
 | `mediaDirectory` (only when configured) | same path | read-only `--ro-bind` |
+| `channelDirectory` (only for a cron command run with an MCP grant) | same path | read-only `--ro-bind`, after the masks |
 | `/tmp` | `/tmp` | private `--tmpfs` |
 | `/proc`, `/dev` | `/proc`, `/dev` | fresh proc/dev |
 

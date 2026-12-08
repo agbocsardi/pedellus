@@ -127,6 +127,7 @@ interface CronToolArguments {
   readonly command?: string;
   readonly check?: string;
   readonly timeout_seconds?: number;
+  readonly mcp_tools?: readonly string[];
   readonly preset?: string;
   readonly classify?: unknown;
   readonly name?: string;
@@ -217,6 +218,10 @@ function describe(view: CronJobView): string {
     ...(view.job.preset === undefined ? [] : [`  preset: ${view.job.preset}`]),
     ...(view.job.check === undefined ? [] : ["  check: configured (pre-check shell gate before model turn)"]),
     ...(view.job.timeoutSeconds === undefined ? [] : [`  timeout: ${view.job.timeoutSeconds}s`]),
+    ...(view.job.mcpTools === undefined ? [] : [
+      `  mcp tools: ${view.job.mcpTools.join(", ")}`
+        + (view.job.mcpRevokedAtMs === undefined || view.job.mcpRevokedAtMs === null ? "" : " (revoked)"),
+    ]),
     ...(view.job.classify === undefined ? [] : [
       `  classify: ${Object.keys(view.job.classify.nodes).length} node(s), starting at ${view.job.classify.start}`
         + (view.job.classifierRevokedAtMs === undefined || view.job.classifierRevokedAtMs === null ? "" : " (revoked)"),
@@ -280,7 +285,11 @@ export function createCronTool(options: CronToolOptions): CronTool {
       "`intent: \"command\"` runs `command` through the guarded shell with no model turn at all: exit 0 " +
       "with empty stdout is silent, exit 0 with stdout delivers the output (unless `silent: true`), and " +
       "non-zero exit reports a sanitized failure notice. Both `command` and `check` require `bash` in " +
-      "`toolAllowlist`. " +
+      "`toolAllowlist`. Add `mcp_tools` (exact `mcp__<server>__<tool>` names this chat can use now) to a " +
+      "`command` job to let that command call those MCP tools through the gateway's own connection: each run " +
+      "gets PEDELLUS_MCP_SOCKET and PEDELLUS_MCP_TOKEN and POSTs `{ tool, arguments }` to /v1/call over that " +
+      "Unix socket with `Authorization: Bearer $PEDELLUS_MCP_TOKEN`; only the granted tools answer, only " +
+      "during that run. Only grant tools the user asked the job to use. " +
       "Add `classify` to a `check` job to route its non-empty output through the configured classifier " +
       "before any model turn: a decision tree `{ start, nodes: { <name>: { question, choices: { <label>: " +
       "{ criterion, action, message?, preset?, node? } }, minConfidence?, fallback? } } }` where action is " +
@@ -327,6 +336,13 @@ export function createCronTool(options: CronToolOptions): CronTool {
           "add, with intent `message`: optional pre-check shell command run before the model turn. " +
           "Exit 0 with empty stdout skips the model turn silently; exit 0 with stdout passes the bounded " +
           "output to the model turn; non-zero fails without calling a model.",
+      })),
+      mcp_tools: Type.Optional(Type.Array(Type.String(), {
+        description:
+          "add, with intent `command`: exact MCP tool names (mcp__<server>__<tool>) the command may call " +
+          "through its run's private gateway bridge. Each must be available to this chat now.",
+        minItems: 1,
+        maxItems: 16,
       })),
       timeout_seconds: Type.Optional(Type.Integer({
         description: "add, with `command` or `check`: shell timeout in whole seconds (1..600).",
@@ -628,6 +644,7 @@ export function createCronTool(options: CronToolOptions): CronTool {
           ...(intent === "command" ? { command } : request.command === undefined ? {} : { command }),
           ...(request.check === undefined ? {} : { check }),
           ...(request.timeout_seconds === undefined ? {} : { timeoutSeconds: request.timeout_seconds }),
+          ...(request.mcp_tools === undefined ? {} : { mcpTools: request.mcp_tools }),
           ...(request.classify === undefined ? {} : { classify: request.classify }),
           silent: request.silent === true,
           ...(request.route === undefined ? {} : {

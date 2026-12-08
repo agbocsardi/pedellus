@@ -577,9 +577,32 @@ export class HostExecutionEnv implements ExecutionEnv {
 		}
 	}
 
-	async exec(
+	exec(
 		command: string | readonly string[],
 		options: ShellExecOptions | undefined,
+		context: Context,
+	): Promise<Result<ShellExecResult, ExecutionError>> {
+		return this.#exec(command, options, undefined, context);
+	}
+
+	/**
+	 * Host-internal: the same guarded `exec`, plus fixed environment values and one private directory
+	 * a sandboxed shell sees read-only at the same path. Only the cron host calls it, for a run's MCP
+	 * bridge; the model's `bash` tool goes through `exec`, whose caller env is always ignored.
+	 */
+	execWithChannel(
+		command: string,
+		options: ShellExecOptions | undefined,
+		channel: { readonly env: Readonly<Record<string, string>>; readonly directory: string },
+		context: Context,
+	): Promise<Result<ShellExecResult, ExecutionError>> {
+		return this.#exec(command, options, channel, context);
+	}
+
+	async #exec(
+		command: string | readonly string[],
+		options: ShellExecOptions | undefined,
+		channel: { readonly env: Readonly<Record<string, string>>; readonly directory: string } | undefined,
 		context: Context,
 	): Promise<Result<ShellExecResult, ExecutionError>> {
 		if (context.abortSignal?.aborted) return err(new ExecutionError("aborted", "aborted"));
@@ -597,7 +620,7 @@ export class HostExecutionEnv implements ExecutionEnv {
 			...(options ?? {}),
 			cwd: cwd.value,
 			// Caller env and inheritEnv are ignored: only the shared allowlist reaches the shell.
-			env: this.#policy.shellEnvironment(),
+			env: { ...this.#policy.shellEnvironment(), ...(channel?.env ?? {}) },
 			inheritEnv: false,
 		};
 		if (timeout.value === undefined) delete safe.timeout;
@@ -624,6 +647,7 @@ export class HostExecutionEnv implements ExecutionEnv {
 			argv = buildDirectBwrapArgsWithBinary(this.#bwrap.binary, {
 				workspace: this.#workspaceRoot,
 				cwd: cwd.value,
+				...(channel === undefined ? {} : { channelDirectory: channel.directory }),
 				command:
 					typeof command === "string"
 						? [...this.#bwrap.interpreter, command]
