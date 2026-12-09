@@ -77,6 +77,8 @@ export interface CronOperatorJob {
   readonly mcpTools?: string;
   /** One bounded summary line of a `classify` tree. */
   readonly classify?: string;
+  /** Present when a run may answer `[QUIET]` to skip its own delivery. */
+  readonly allowQuiet?: true;
   readonly schedule: string;
   readonly status: CronJobStatus;
   readonly nextAtMs: number | null;
@@ -211,7 +213,7 @@ function parseSchedule(value: unknown): CronScheduleRequest {
  */
 export function parseCronOperatorRequest(value: unknown): CronScheduleInput {
   const record = asRecord(value, "request");
-  onlyFields(record, ["message", "name", "mode", "intent", "preset", "command", "check", "timeoutSeconds", "mcpTools", "classify", "silent", "schedule", "idempotencyKey"]);
+  onlyFields(record, ["message", "name", "mode", "intent", "preset", "command", "check", "timeoutSeconds", "mcpTools", "classify", "silent", "allowQuiet", "schedule", "idempotencyKey"]);
   let intent: CronIntent | undefined;
   if (record.intent !== undefined) {
     if (record.intent !== "message" && record.intent !== "command") {
@@ -264,6 +266,10 @@ export function parseCronOperatorRequest(value: unknown): CronScheduleInput {
     }
     silent = record.silent;
   }
+  if (record.allowQuiet !== undefined && typeof record.allowQuiet !== "boolean") {
+    throw new CronOperatorInputError("allowQuiet must be a boolean");
+  }
+  const allowQuiet = record.allowQuiet === true;
   const effectiveIntent: CronIntent = intent ?? (command !== undefined ? "command" : "message");
   const rawMessage = record.message;
   let message = "";
@@ -310,6 +316,7 @@ export function parseCronOperatorRequest(value: unknown): CronScheduleInput {
     ...(mcpTools === undefined ? {} : { mcpTools: mcpTools as string[] }),
     ...(classify === undefined ? {} : { classify }),
     ...(silent === undefined ? {} : { silent }),
+    ...(allowQuiet ? { allowQuiet } : {}),
     ...(name === undefined ? {} : { name }),
     ...(mode === undefined ? {} : { mode }),
     schedule: parseSchedule(record.schedule),
@@ -344,6 +351,7 @@ function projectJob(origin: string, view: CronJobView): CronOperatorJob {
         CRON_OPERATOR_LIMITS.maxMessageLineChars,
       ),
     }),
+    ...(job.allowQuiet === true ? { allowQuiet: true as const } : {}),
     schedule: projectedLine(cronScheduleText(job.schedule), CRON_OPERATOR_LIMITS.maxMessageLineChars),
     status: view.status,
     nextAtMs: view.nextAtMs,

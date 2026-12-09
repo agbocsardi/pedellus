@@ -138,6 +138,7 @@ interface CronToolArguments {
   readonly tz?: string;
   readonly isolated?: boolean;
   readonly silent?: boolean;
+  readonly allow_quiet?: boolean;
   readonly route?: string;
   readonly route_mode?: "probe" | "direct";
   readonly job_id?: string;
@@ -229,6 +230,9 @@ function describe(view: CronJobView): string {
     ...(view.job.silent === true
       ? ["  delivery: silent (a successful run is not sent to this chat; a failure is still reported)"]
       : []),
+    ...(view.job.allowQuiet === true
+      ? ["  delivery: a run may answer [QUIET] to skip its own message (a failure is still reported)"]
+      : []),
     ...(view.job.route === undefined ? [] : [
       view.job.route.mode === "direct"
         ? `  route: ${view.job.route.name} (direct: always sent to the route's target chat)`
@@ -279,7 +283,8 @@ export function createCronTool(options: CronToolOptions): CronTool {
       "and queue there, and every run starts a fresh episode that does not carry the previous run's " +
       "context. `isolated: false` instead runs the job in this conversation once it is idle. " +
       "Use `preset` on a background `message` job to pin a configured model preset instead of inheriting " +
-      "this chat's model. Use `check` on a `message` job to run a guarded shell command first: exit 0 " +
+      "this chat's model; on an `isolated: false` job it only names this chat's model, and a run fails " +
+      "instead of starting when the chat uses a different one. Use `check` on a `message` job to run a guarded shell command first: exit 0 " +
       "with empty stdout skips the model turn silently; exit 0 with non-empty stdout forwards the " +
       "bounded output to the model turn; non-zero exit fails without calling a model. " +
       "`intent: \"command\"` runs `command` through the guarded shell with no model turn at all: exit 0 " +
@@ -300,7 +305,9 @@ export function createCronTool(options: CronToolOptions): CronTool {
       "including an empty answer, stay in the run's conversation only, while a failed run still " +
       "posts a short sanitized notice. A `message` job that is not silent always sends its committed final " +
       "answer, so write the message with the reminder or report you expect back, and answer with " +
-      "that text when it fires. " +
+      "that text when it fires. Only when the user asks for a check-gated job that may stay quiet, set " +
+      "`allow_quiet: true`: a run whose answer starts with the line [QUIET] then sends nothing (the " +
+      "message must say when to answer [QUIET]); a failure is still reported. " +
       "In an app side thread, the job is added to that app's Main chat: it runs and delivers there, " +
       "and it is listed under Main. " +
       "Scheduled runs inherit this conversation's enabled tools; they never " +
@@ -358,7 +365,8 @@ export function createCronTool(options: CronToolOptions): CronTool {
       })),
       preset: Type.Optional(Type.String({
         description:
-          "add, with background intent `message`: configured model preset name to use instead of this chat's model.",
+          "add, with intent `message`: configured model preset name. Background: used instead of this chat's " +
+          "model. isolated false: must be this chat's current model, or the run fails.",
       })),
       name: Type.Optional(Type.String({
         description: "add: short human-readable label; defaults to the first characters of the message.",
@@ -398,6 +406,11 @@ export function createCronTool(options: CronToolOptions): CronTool {
           "add: true suppresses this job's successful automatic delivery to the chat, including an " +
           "empty answer; a failed run still posts a sanitized notice. Default false, which always " +
           "delivers the run's committed answer (or a fixed notice when it produced none).",
+      })),
+      allow_quiet: Type.Optional(Type.Boolean({
+        description:
+          "add, with intent `message` and `check`: true lets a run whose answer starts with the line " +
+          "[QUIET] skip its own delivery. Only when the user asks for it.",
       })),
       ...(routeNames.length === 0 ? {} : {
         route: Type.Optional(Type.String({
@@ -624,6 +637,9 @@ export function createCronTool(options: CronToolOptions): CronTool {
       if (request.silent !== undefined && typeof request.silent !== "boolean") {
         return text("silent must be true or false.", true);
       }
+      if (request.allow_quiet !== undefined && typeof request.allow_quiet !== "boolean") {
+        return text("allow_quiet must be true or false.", true);
+      }
       if (request.route !== undefined && (typeof request.route !== "string" || request.route.trim() === "")) {
         return text("route must name a configured delivery route.", true);
       }
@@ -647,6 +663,7 @@ export function createCronTool(options: CronToolOptions): CronTool {
           ...(request.mcp_tools === undefined ? {} : { mcpTools: request.mcp_tools }),
           ...(request.classify === undefined ? {} : { classify: request.classify }),
           silent: request.silent === true,
+          ...(request.allow_quiet === true ? { allowQuiet: true } : {}),
           ...(request.route === undefined ? {} : {
             route: { name: request.route.trim(), mode: request.route_mode ?? "probe" },
           }),

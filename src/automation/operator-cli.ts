@@ -112,7 +112,7 @@ export function parseCronInvocation(args: readonly string[]): CronInvocation {
       "--classify-file", "--preset", "--name", "--mode", "--at", "--after", "--every", "--cron", "--tz",
     ])
     : new Set(action === "list" ? ["--config", "--offset"] : ["--config"]);
-  const booleanFlags = action === "create" ? new Set(["--silent"]) : new Set<string>();
+  const booleanFlags = action === "create" ? new Set(["--silent", "--allow-quiet"]) : new Set<string>();
   const flags = new Map<string, string>();
   const positional: string[] = [];
   for (let index = 0; index < rest.length;) {
@@ -198,6 +198,7 @@ export function parseCronInvocation(args: readonly string[]): CronInvocation {
       ...(flags.has("--mcp-tools") ? { mcpTools: flags.get("--mcp-tools")!.split(",").map((name) => name.trim()) } : {}),
       ...(classify === undefined ? {} : { classify }),
       ...(flags.has("--silent") ? { silent: true } : {}),
+      ...(flags.has("--allow-quiet") ? { allowQuiet: true } : {}),
       idempotencyKey: key,
       ...(flags.has("--name") ? { name: flags.get("--name") } : {}),
       ...(mode === undefined ? {} : { mode }),
@@ -248,6 +249,7 @@ export function renderCronJob(job: CronOperatorJob): string {
     ...(job.timeoutSeconds === undefined ? [] : [`  timeout: ${job.timeoutSeconds}s`]),
     ...(job.mcpTools === undefined ? [] : [`  mcp tools: ${job.mcpTools}`]),
     ...(job.classify === undefined ? [] : [`  classify: ${job.classify}`]),
+    ...(job.allowQuiet === true ? ["  quiet: a run may answer [QUIET] to skip its own delivery"] : []),
     `  status: ${job.status}`,
     `  next: ${iso(job.nextAtMs)}`,
     ...(job.intent === "command" ? [] : [`  message: ${job.message}`]),

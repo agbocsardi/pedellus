@@ -263,8 +263,10 @@ export interface CronJob {
    */
   readonly intent?: CronIntent;
   /**
-   * Named model preset for a background `message` job; absent inherits the origin chat's model.
-   * Re-resolved against the live configuration on every run (fails closed if removed).
+   * Named model preset for a `message` job; absent inherits the origin chat's model. Re-resolved
+   * against the live configuration on every run (fails closed if removed). A background run is
+   * switched to it; an origin-mode run never changes the chat's model and instead fails closed unless
+   * the chat's current model and thinking level are exactly the preset's.
    */
   readonly preset?: string;
   /** Shell command for `intent: "command"` jobs; executed through the host's guarded shell env. */
@@ -309,6 +311,12 @@ export interface CronJob {
    * document written before silent delivery existed keeps working: an absent value means `false`.
    */
   readonly silent?: boolean;
+  /**
+   * Opt-in for a check-gated `message` job: an answer whose first line is exactly `[QUIET]` queues
+   * no channel delivery for that occurrence. Absent means `false`. A failed run still notifies, and
+   * its notice carries the committed check output.
+   */
+  readonly allowQuiet?: boolean;
   /** Opt-in delivery route; absent delivers every queued result to the origin chat. */
   readonly route?: CronRoute;
   readonly schedule: CronSchedule;
@@ -440,7 +448,7 @@ export interface CronScheduleInput {
   readonly mode?: CronMode;
   /** Default `message`; `digest` invokes memory digestion; `command` runs a guarded shell command. */
   readonly intent?: CronIntent;
-  /** Named model preset for a background `message` job; absent inherits the origin chat's model. */
+  /** Named model preset for a `message` job (origin mode: must match the chat's model). */
   readonly preset?: string;
   /** Shell command for `intent: "command"` jobs. */
   readonly command?: string;
@@ -458,6 +466,8 @@ export interface CronScheduleInput {
    * effect on a `digest` occurrence, which never queues a delivery either way.
    */
   readonly silent?: boolean;
+  /** Default `false`. Lets a check-gated `message` run answer `[QUIET]` to skip its own delivery. */
+  readonly allowQuiet?: boolean;
   /**
    * Opt-in delivery route for every result this job queues; validated by the host's
    * `validateRoute`. Refused for a `digest` job, which queues no delivery.
@@ -783,6 +793,7 @@ interface NormalizedRequest {
   readonly mcpTools: readonly string[] | undefined;
   readonly classify: CronClassifyTree | undefined;
   readonly silent: boolean;
+  readonly allowQuiet: boolean;
   readonly route: CronRoute | undefined;
   readonly schedule: CronScheduleRequest;
   readonly idempotencyKey: string;
@@ -1033,6 +1044,15 @@ function normalizeRequest(actor: CronActor, request: CronScheduleInput): Normali
   if (request.silent !== undefined && typeof request.silent !== "boolean") {
     throw new CronRequestError("silent must be a boolean when provided");
   }
+  if (request.allowQuiet !== undefined && typeof request.allowQuiet !== "boolean") {
+    throw new CronRequestError("allowQuiet must be a boolean when provided");
+  }
+  const allowQuiet = request.allowQuiet === true;
+  // Only a run started by a deterministic check may withhold its own message: a plain scheduled
+  // message (a reminder) is never offered a way to lose itself.
+  if (allowQuiet && (intent !== "message" || check === undefined)) {
+    throw new CronRequestError("allowQuiet requires a message job with a check command");
+  }
   const requestedMode = request.mode === undefined ? "background" : request.mode;
   if (requestedMode !== "background" && requestedMode !== "origin") {
     throw new CronRequestError("mode must be 'background' or 'origin'");
@@ -1040,9 +1060,6 @@ function normalizeRequest(actor: CronActor, request: CronScheduleInput): Normali
   // A digest occurrence runs from the authenticated origin itself; a command occurrence never
   // submits a turn into the origin chat so it normalizes to background.
   const mode: CronMode = intent === "digest" ? "origin" : intent === "command" ? "background" : requestedMode;
-  if (preset !== undefined && mode !== "background") {
-    throw new CronRequestError("preset is only supported for background jobs; origin-mode runs use the chat's own model");
-  }
   const classify = classifyTreeOf(request.classify, mode === "background");
   if (classify !== undefined && (intent !== "message" || check === undefined)) {
     throw new CronRequestError("classify requires a message job with a check command");
@@ -1083,6 +1100,7 @@ function normalizeRequest(actor: CronActor, request: CronScheduleInput): Normali
     mcpTools,
     classify,
     silent,
+    allowQuiet,
     route,
     schedule,
     idempotencyKey: request.idempotencyKey,
@@ -1121,6 +1139,7 @@ function sameNormalizedRequest(job: CronJob, request: NormalizedRequest): boolea
     && JSON.stringify(job.mcpTools ?? null) === JSON.stringify(request.mcpTools ?? null)
     && JSON.stringify(job.classify ?? null) === JSON.stringify(request.classify ?? null)
     && silentOf(job) === request.silent
+    && (job.allowQuiet === true) === request.allowQuiet
     && sameRoute(job.route, request.route)
     && sameScheduleRequest(job, request.schedule);
 }
@@ -1238,9 +1257,13 @@ interface WaitSettlement {
 }
 /** An answer whose first line is exactly this marker reports that the occurrence failed. */
 const CRON_FAILURE_MARKER = "[FAILED]";
-function reportsFailure(entry: { readonly model?: readonly unknown[] } | undefined): boolean {
-  return extractAssistantText(entry).trimStart().split(/\r?\n/, 1)[0]!.trim() === CRON_FAILURE_MARKER;
+/** For an `allowQuiet` job only: an answer whose first line is exactly this marker is not delivered. */
+export const CRON_QUIET_MARKER = "[QUIET]";
+function firstLineIs(entry: { readonly model?: readonly unknown[] } | undefined, marker: string): boolean {
+  return extractAssistantText(entry).trimStart().split(/\r?\n/, 1)[0]!.trim() === marker;
 }
+const reportsFailure = (entry: { readonly model?: readonly unknown[] } | undefined): boolean =>
+  firstLineIs(entry, CRON_FAILURE_MARKER);
 function outcomeOf(record: SubmissionRecord): WaitSettlement {
   if (record.status === "done" && record.type === "input") {
     return { status: "ok", error: null, answerEntryId: record.answer };
@@ -2307,7 +2330,8 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
               type: "input" as const,
               // The job's own message is the whole input (plus bounded check output when gated by a
               // pre-check): the host appends no delivery instruction, because delivery is the job's
-              // `silent` setting, never the run's own choice.
+              // `silent` setting, never the run's own choice. Only an `allowQuiet` job's own message
+              // can tell the run about the `[QUIET]` marker.
               content: checkOutput === undefined
                 ? job.message
                 : classifyDecision === undefined
@@ -2615,6 +2639,22 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
       if (settlement.status === "ok" && settlement.answerEntryId !== null
         && reportsFailure(await tx.entry(AssistantEntry, settlement.answerEntryId))) {
         settlement = { status: "error", error: "run reported failure", answerEntryId: null };
+      } else if (job.allowQuiet === true && settlement.status === "ok" && settlement.answerEntryId !== null
+        && firstLineIs(await tx.entry(AssistantEntry, settlement.answerEntryId), CRON_QUIET_MARKER)) {
+        // The job opted in at creation; the answer itself stays in its conversation.
+        settlement = { ...settlement, error: "run chose to stay quiet", suppressDelivery: true };
+      }
+      // An `allowQuiet` run investigates an event its check already detected. When that run fails
+      // (a busy chat, a refused preset, a provider error, `[FAILED]`), the committed check output is
+      // delivered with the failure notice, so the detection is never reduced to a contentless notice.
+      if (job.allowQuiet === true && settlement.status === "error" && settlement.deliveryText === undefined) {
+        const record = await tx.task(taskId);
+        const checkpoint = record === undefined || record.state.status === "terminal"
+          || record.state.status === "completing"
+          ? undefined
+          : record.state.checkpoint as CronRunCheckpoint | null;
+        const evidence = checkpoint?.phase === "execute" ? checkpoint.checkOutput : undefined;
+        if (evidence !== undefined) settlement = { ...settlement, deliveryText: evidence };
       }
       job.lastOutcome = {
         scheduledAtMs: input.scheduledAtMs,
@@ -2773,6 +2813,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
           ...(value.mcpTools === undefined ? {} : { mcpTools: [...value.mcpTools], mcpServers: { ...mcpServers } }),
           ...(value.classify === undefined ? {} : { classify: value.classify, classifierModelKey: classifier!.key }),
           silent: value.silent,
+          ...(value.allowQuiet ? { allowQuiet: true } : {}),
           // Stored only when chosen, so a job without a route keeps the historical shape.
           ...(value.route === undefined ? {} : { route: value.route }),
           schedule,

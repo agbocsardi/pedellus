@@ -7,9 +7,11 @@ datetimes stays outside. A normal settlement, isolated or origin, is also queued
 durable, channel-neutral outbox for an enabled channel: the committed answer text for a success, or
 fixed sanitized notice text for a failure or empty answer; the run itself sends no external message.
 A background run's queued text is also copied into its origin chat's transcript (see
-[Origin transcript copy](#origin-transcript-copy)). For a model turn, only a job's persistent
-`silent` setting suppresses that occurrence's automatic delivery: a scheduled run is never offered a
-way to withhold its own message, so a reminder cannot be lost by the model's choice. (A `command`
+[Origin transcript copy](#origin-transcript-copy)). For a model turn, a job's persistent
+`silent` setting suppresses that occurrence's automatic delivery. A run can withhold its own message
+only when its job opted in with `allowQuiet`, which requires a `check` gate (see
+[Quiet check-gated runs](#quiet-check-gated-runs)), so a plain reminder cannot be lost by the model's
+choice. (A `command`
 job with empty stdout or a `check` gate whose command produces empty stdout is a deterministic no-op
 and queues no delivery; a `digest` job never queues a channel delivery.) A failure is still queued
 as its fixed notice, and a successful model run that produced no usable text (an empty answer, or
@@ -249,7 +251,7 @@ One record per job in the origin conversation's `nanobot.cron.jobs` document, fi
   lastOutcome, lastSkip, lastFault, intent?, preset?, command?, check?,
   timeoutSeconds?, mcpTools?, mcpServers?, mcpRevokedAtMs?, classify?,
   classifierModelKey?, classifierRevokedAtMs?, shellRevokedAtMs?, silent?,
-  route?, conversationId? }
+  allowQuiet?, route?, conversationId? }
 ```
 
 `route` is the job's optional [delivery route](#delivery-routes), `{ name, mode }`, absent on every
@@ -258,11 +260,15 @@ historical record and on every job that never chose one.
 `intent` is `"message"` (also the meaning of an absent field on a historical
 record), `"digest"`, or `"command"`.
 
-`preset` is an optional configured model preset name for a background `message`
-job (refused for `origin`, `digest`, and `command`). When set, each run resolves
-that preset against the live catalog instead of inheriting the origin chat's
-model; if the preset is later removed from configuration, the run fails closed
-during preparation rather than falling back to the chat's model.
+`preset` is an optional configured model preset name for a `message` job
+(refused for `digest` and `command`). Each run resolves it against the live
+catalog; if the preset is later removed from configuration, the run fails closed
+rather than falling back to the chat's model. A background run uses the preset
+instead of inheriting the origin chat's model. An `origin` run never switches the
+chat's model: the preset only names the model explicitly, and the run is refused
+with fixed text, before any submission, unless the chat's current model and
+thinking level are exactly the preset's. A classifier outcome's own `preset`
+stays background-only.
 
 `command` (for `intent: "command"`), `check` (optional pre-check gate for
 `intent: "message"`), and `timeoutSeconds` (`1..600`) are optional and absent on
@@ -390,6 +396,27 @@ A job may run a host-guarded shell command either instead of a model turn
   already produced output, `commandState: "completed"` and the bounded output are
   committed before the model turn is submitted, so a crash during the model turn
   reattaches to the idempotent submission without re-running `check`.
+
+## Quiet check-gated runs
+
+`allowQuiet: true` (`allow_quiet` on the `cron` tool, `--allow-quiet` on `pedellus cron create`) is
+refused unless the job is a `message` job with a `check` gate: the run was started by a
+deterministic detection, not by the clock alone. For such a job, a successful answer whose first line
+is exactly `[QUIET]` queues no channel delivery for that occurrence; `lastOutcome` records `ok` with
+`run chose to stay quiet`. The host adds no instruction to the input: the job's own message must say
+when to answer `[QUIET]`.
+
+- An empty answer still queues the empty-result notice. A failed run (a `[FAILED]` answer, a provider
+  error, a refused preset, an origin chat that stayed busy for five minutes) queues the failure notice
+  followed by the committed check output, so the detected event still reaches the owner when its
+  investigation does not happen. That text is shell output: it is copied into the origin transcript
+  under the untrusted-output label, like a command job's stdout.
+- The check runs before the preset and idle checks, so a run that is then refused has already run its
+  check; the check output is what its failure notice carries.
+- The answer itself is kept. In `origin` mode it stays in the chat's transcript, so a later turn can
+  see what was investigated and why it stayed quiet. A quiet background answer is not copied into the
+  origin, because no delivery was queued.
+- `allowQuiet` is part of the job's dedupe identity and is shown by `cron list` and `cron show`.
 
 ## MCP calls from command jobs
 
@@ -723,7 +750,8 @@ pedellus cron create --key daily-1 --cron "0 9 * * 1-5" --tz Europe/Budapest \
   `command` job (no model turn; `--message` is then optional and the two are mutually exclusive),
   `--check <shell>` adds a pre-check gate to a `--message` job, `--timeout <s>` bounds either
   shell command (whole seconds, 1-600), `--preset <name>` pins a configured model preset on a
-  background message job, `--classify-file <path>` reads a JSON
+  message job (in origin mode it must be the chat's current model), `--allow-quiet` lets a
+  `--check` job's run answer `[QUIET]` (see [Quiet check-gated runs](#quiet-check-gated-runs)), `--classify-file <path>` reads a JSON
   [classifier decision tree](#classifier-decision-trees) for a `--check` job (the CLI reads the
   file and sends the tree as data), and `--silent` suppresses automatic delivery of successful runs.
   Both shell forms need `bash` in `toolAllowlist` and a channel origin that is still authorized
@@ -1063,9 +1091,14 @@ Known limits, stated honestly:
   adapter's documented channel-state/outbox record.
 - Silent delivery suppresses only the automatic channel message. The run still happens, its answer
   stays in its conversation, and a failure notice is never suppressed; removing or cancelling the
-  job is the way to stop its notices. No scheduled run can suppress its own delivery, so the marker
-  is never a host command, an ordinary chat convention or a per-occurrence opt-out: an answer that is
-  only the retired `[SILENT]` text becomes the empty-result notice.
+  job is the way to stop its notices. Outside an `allowQuiet` job no scheduled run can suppress its
+  own delivery, so a marker is never a host command, an ordinary chat convention or a per-occurrence
+  opt-out: an answer that is only the retired `[SILENT]` text becomes the empty-result notice.
+- An `allowQuiet` run decides on its own whether a detected event is worth a message. The host
+  cannot tell a correct quiet decision from a wrong one; keep must-alert conditions out of the model's
+  discretion where they matter (a deterministic command job or an outside guard).
+- An origin preset is compared when the run is submitted. A `/model` change that lands between that
+  submission and the run's first request is not re-checked.
 - The `cron` tool parses only ISO 8601 timestamps with an explicit UTC offset for `at`; parsing
   natural-language user text stays outside.
 - The run task owns one execution, but not the conversation. Cancelling a job aborts its run task,

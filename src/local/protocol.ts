@@ -386,6 +386,7 @@ function cronJobView(value: unknown, what: string): CronOperatorJob {
     ...(check === undefined ? {} : { check }),
     ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
     ...(classify === undefined ? {} : { classify }),
+    ...(job.allowQuiet === true ? { allowQuiet: true as const } : {}),
     schedule: projectedText(job.schedule, CRON_OPERATOR_LIMITS.maxMessageLineChars, what),
     status: cronStatus(job.status, what),
     nextAtMs: cronTimestamp(job.nextAtMs, what),

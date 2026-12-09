@@ -53,7 +53,7 @@ import { ConfigToolCaptureDoc } from "../tools/config-authority.js";
 import type { AuthorityPolicy, CommitEffects } from "./authority.js";
 import type { ContextHost } from "./context-host.js";
 import { CRON_ROUTE_NOT_CONFIGURED, cronRouteRefusal } from "./cron-router.js";
-import type { CronRouteConfig, ModelReference } from "../config.js";
+import { modelKey, type CronRouteConfig, type ModelReference } from "../config.js";
 import type { ToolEnvironments } from "../tools/environment.js";
 import {
   mcpServerEnabled,
@@ -342,10 +342,21 @@ export function createCronHost(options: CronHostOptions) {
       return { servers };
     },
     prepareSubmit: async ({ tx, preset, targetConversationId, background }) => {
-      if (!background || preset === undefined) return undefined;
+      if (preset === undefined) return undefined;
       const presetChoice = options.resolvePreset?.(preset);
       if (presetChoice === undefined) {
         return `model preset "${preset}" is no longer configured`;
+      }
+      if (!background) {
+        // An origin-mode run answers in the owner's chat with the chat's own model, never a switched
+        // one. Pinning a preset there only names that model explicitly: the run is refused unless
+        // the chat currently uses exactly the preset's model and thinking level.
+        const agent = await tx.doc(AgentDoc, targetConversationId);
+        if (agent.model === undefined || modelKey(agent.model) !== modelKey(presetChoice.model)
+          || agent.thinkingLevel !== presetChoice.thinkingLevel) {
+          return `the chat's current model is not model preset "${preset}"`;
+        }
+        return undefined;
       }
       // Keep a newly admitted turn synchronized with the live preset binding even if a reopen or
       // `/reload` changed the preset's model/thinking level between `claim` and `submit`.
@@ -586,6 +597,14 @@ export function createCronHost(options: CronHostOptions) {
       let appAnswerEntry: EntryId | undefined;
       if (delivery.status === "error") {
         text = cronOutcomeNotice("failed", job.id, occurrence.scheduledAtMs);
+        // An `allowQuiet` run that failed after its check carries that check's output as evidence.
+        if (delivery.text !== undefined && delivery.text.trim() !== "") {
+          const room = CRON_DELIVERY_MAX_TEXT_CHARS - text.length - 64;
+          const evidence = delivery.text.trim();
+          text += `\n\nThe check that started it reported:\n${evidence.length > room
+            ? `${evidence.slice(0, room)}\n\n[truncated]`
+            : evidence}`;
+        }
       } else if (delivery.text !== undefined) {
         if (job.silent === true) return;
         const body = delivery.text.trim();
@@ -635,7 +654,7 @@ export function createCronHost(options: CronHostOptions) {
       // An origin-mode answer is already in that transcript.
       // Raw shell output (a command job's stdout or a classifier `notify`) is not in the origin
       // transcript yet in either mode, so it is copied, under the untrusted-output label.
-      const shellText = delivery.status === "ok" && delivery.text !== undefined;
+      const shellText = delivery.text !== undefined;
       if (admission === "admitted" && (background || shellText) && origin !== null) {
         try {
           await origin.submit(tx, {

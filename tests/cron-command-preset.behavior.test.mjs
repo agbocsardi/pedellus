@@ -352,6 +352,61 @@ test("pre-check gate skips model turn on empty stdout, wakes preset model with c
   assert.equal(calls.length, 1);
 });
 
+test("an origin check job pins the chat's own preset, may answer [QUIET], and fails closed on another model", async (t) => {
+  const answers = ["[QUIET]\nKnown photo-cleanup load; nothing new.", "Disk is missing; please look."];
+  const seen = [];
+  const responder = (ctx, _opts, _state, model) => {
+    faux.appendResponses([responder]);
+    seen.push(model.id);
+    return fauxAssistantMessage(answers.shift() ?? "unexpected");
+  };
+  const fixture = await openFixture(t, "quiet", { responses: [(...args) => responder(...args)] });
+  const { gateway, faux } = fixture;
+  await seedChat(gateway);
+  const job = (key, extra) => gateway.cronOperator.create(TELEGRAM_CHAT, {
+    message: "Investigate; answer [QUIET] when already understood.",
+    mode: "origin",
+    check: "printf 'evidence\\n'",
+    schedule: { kind: "after", afterMs: 80 },
+    idempotencyKey: key,
+    ...extra,
+  }, context);
+
+  await assert.rejects(
+    gateway.cronOperator.create(TELEGRAM_CHAT, {
+      message: "No check", allowQuiet: true, schedule: { kind: "after", afterMs: 80 }, idempotencyKey: "no-check",
+    }, context),
+    /allowQuiet requires a message job with a check command/,
+  );
+
+  const quiet = await job("quiet-1", { preset: "deep", allowQuiet: true });
+  const quietDone = await waitForOutcome(gateway, quiet.jobId, "quiet run");
+  assert.equal(quietDone.lastOutcome?.status, "ok");
+  assert.match(quietDone.lastOutcome?.error ?? "", /stay quiet/);
+  assert.equal(quietDone.allowQuiet, true);
+  assert.equal((await gateway.cronOutbox.list(TELEGRAM_CHAT, context)).length, 0, "a quiet answer is not delivered");
+  const chat = await gateway.conversationFor(TELEGRAM_CHAT, context);
+  const transcript = JSON.stringify((await chat.context(context)).messages);
+  assert.match(transcript, /Known photo-cleanup load/, "the quiet answer stays in the chat for later context");
+
+  const loud = await job("loud-1", { preset: "deep", allowQuiet: true });
+  assert.equal((await waitForOutcome(gateway, loud.jobId, "loud run")).lastOutcome?.status, "ok");
+  const outbox = await gateway.cronOutbox.list(TELEGRAM_CHAT, context);
+  assert.equal(outbox.length, 1);
+  assert.match(outbox[0].text, /Disk is missing/);
+  assert.deepEqual(seen, [DEEP.modelId, DEEP.modelId], "the chat's own model answered both runs");
+
+  const other = await job("other-model", { preset: "fast", allowQuiet: true });
+  const otherDone = await waitForOutcome(gateway, other.jobId, "mismatched preset");
+  assert.equal(otherDone.lastOutcome?.status, "error");
+  assert.match(otherDone.lastOutcome?.error ?? "", /the chat's current model is not model preset "fast"/);
+  assert.equal(seen.length, 2, "no model call for a mismatched preset");
+  const notices = await gateway.cronOutbox.list(TELEGRAM_CHAT, context);
+  assert.equal(notices.length, 2);
+  assert.match(notices[1].text, /did not complete[\s\S]*The check that started it reported:\nevidence/,
+    "a failed quiet-capable run still delivers what its check detected");
+});
+
 test("command and check are refused without bash in toolAllowlist, and existing jobs fail closed if bash is removed", async (t) => {
   const noBash = await openFixture(t, "no-bash", { toolAllowlist: ["read"] });
   await seedChat(noBash.gateway);
