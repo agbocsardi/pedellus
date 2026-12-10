@@ -3,7 +3,7 @@
  *
  * A reload re-reads and validates the whole configuration file, but applies only the fields this
  * module classifies as reloadable: the default model (`model` or `modelPreset`), the finite model
- * allowlist, the named preset catalog (`modelPresets`), direct-mode `thinkingLevel`, and
+ * allowlist, the named preset catalog (`modelPresets`), `fallbackPreset`, direct-mode `thinkingLevel`, and
  * `credentials`. Background model captures (digest, workers, episode summaries, vision handoff,
  * classifier), voice presets, tools, channels, workspace context and MCP authority are startup-only:
  * a candidate that changes any of them is refused instead of partially applied.
@@ -82,7 +82,7 @@ function canonical(value: unknown): string {
  */
 function startupOnly(config: PortConfig): unknown {
   const copy: Record<string, unknown> = { ...config };
-  for (const key of ["model", "allowedModels", "thinkingLevel", "modelPreset", "modelPresets", "credentials"]) {
+  for (const key of ["model", "allowedModels", "thinkingLevel", "modelPreset", "fallbackPreset", "modelPresets", "credentials"]) {
     delete copy[key];
   }
   return copy;
@@ -95,6 +95,7 @@ function reloadable(config: PortConfig): unknown {
     allowedModels: config.allowedModels,
     thinkingLevel: config.thinkingLevel,
     modelPreset: config.modelPreset,
+    fallbackPreset: config.fallbackPreset,
     credentials: config.credentials,
     modelPresets: config.modelPresets === undefined
       ? undefined

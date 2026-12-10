@@ -387,6 +387,11 @@ export interface PortConfig {
   /** Configured default preset name; absent means legacy direct `model` selection. */
   modelPreset?: string;
   /**
+   * Harness-wide fallback preset: a chat request that fails before producing any output (not a
+   * context overflow or an abort) is sent once more to this preset. Named-preset mode only.
+   */
+  fallbackPreset?: string;
+  /**
    * Image handoff for flagged text-only presets and the raw-image bound for
    * vision-capable ones. Absent leaves model requests untouched.
    */
@@ -1193,8 +1198,8 @@ function mediaConfig(value: unknown): MediaConfig {
  */
 const TOP_LEVEL_KEYS = [
   "workspace", "dataDir", "followUpMode",
-  "model", "allowedModels", "thinkingLevel", "classifierModel", "modelPresets", "modelPreset", "visionHandoff",
-  "toolAllowlist", "toolTimeoutSeconds", "toolSandbox", "restrictToWorkspace", "extraAllowedDirs", "bwrapPath",
+  "model", "allowedModels", "thinkingLevel", "classifierModel", "modelPresets", "modelPreset", "fallbackPreset",
+  "visionHandoff", "toolAllowlist", "toolTimeoutSeconds", "toolSandbox", "restrictToWorkspace", "extraAllowedDirs", "bwrapPath",
   "workspaceContext", "mcp", "cron", "workers", "codemode", "digest", "media", "episodeSummary", "idleRollover", "proactiveMemory",
   "credentials", "providers", "web", "telegram", "discord", "app",
 ] as const;
@@ -1213,6 +1218,7 @@ export function parseConfig(value: unknown, baseDir = process.cwd()): PortConfig
   let allowedModels: ModelReference[];
   let modelPresets: Readonly<Record<string, ModelPreset>> | undefined;
   let modelPreset: string | undefined;
+  let fallbackPreset: string | undefined;
   if (presetMode) {
     // One clear alternative to the legacy direct fields: the catalog names everything, so a
     // parallel default/allowed list would only create an ambiguous second source of truth.
@@ -1228,6 +1234,10 @@ export function parseConfig(value: unknown, baseDir = process.cwd()): PortConfig
     const selected = Object.hasOwn(modelPresets, modelPreset) ? modelPresets[modelPreset] : undefined;
     if (selected === undefined) throw new Error("modelPreset must name an entry in modelPresets");
     model = Object.freeze({ provider: selected.provider, modelId: selected.modelId });
+    if (raw.fallbackPreset !== undefined) {
+      fallbackPreset = modelPresetName(raw.fallbackPreset, "fallbackPreset");
+      if (!Object.hasOwn(modelPresets, fallbackPreset)) throw new Error("fallbackPreset must name an entry in modelPresets");
+    }
     // The catalog is the allowlist: one pair per provider/model even when two presets differ only
     // by thinking level, because native selection is keyed by the model pair.
     const seen = new Set<string>();
@@ -1240,6 +1250,7 @@ export function parseConfig(value: unknown, baseDir = process.cwd()): PortConfig
       allowedModels.push(reference);
     }
   } else {
+    if (raw.fallbackPreset !== undefined) throw new Error("fallbackPreset requires modelPresets");
     model = modelReference(raw.model, "model");
     if (raw.allowedModels === undefined) {
       allowedModels = [model];
@@ -1268,6 +1279,7 @@ export function parseConfig(value: unknown, baseDir = process.cwd()): PortConfig
     ...(classifierModel === undefined ? {} : { classifierModel }),
     ...(modelPresets === undefined ? {} : { modelPresets }),
     ...(modelPreset === undefined ? {} : { modelPreset }),
+    ...(fallbackPreset === undefined ? {} : { fallbackPreset }),
   };
   config.toolAllowlist = toolAllowlistConfig(raw.toolAllowlist);
   const toolTimeoutSeconds = parseToolTimeoutSeconds(raw.toolTimeoutSeconds);

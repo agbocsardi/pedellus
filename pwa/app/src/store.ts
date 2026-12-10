@@ -6,7 +6,7 @@ import {
 } from "./db";
 import {
   MAIN_THREAD, parseDurableEvent,
-  type ActivityEvent, type CommandInfo, type DurableEvent, type LoginEvent, type ModelEvent, type PresetInfo,
+  type ActivityEvent, type CommandInfo, type DurableEvent, type LoginEvent, type ModelEvent, type ModelFailureReason, type PresetInfo,
   type Reaction, type StatusEvent, type ThreadId, type ThreadInfo, type ThreadOrigin,
 } from "./protocol";
 import { withoutSpeechTags } from "./speech-tags";
@@ -24,6 +24,13 @@ const IDLE: AgentStatus = { state: "idle" };
 const MAIN: ThreadInfo = { id: MAIN_THREAD, title: "Main", archived: false, createdAt: "", lastAt: "" };
 
 const terminal = (state: OutgoingState) => state === "failed" || state === "answered" || state === "aborted";
+/** The receipt note of a turn the gateway received but the model could not answer. */
+const MODEL_FAILURE_NOTES: Record<ModelFailureReason, string> = {
+  quota: "Model quota used up",
+  auth: "Model sign-in failed",
+  rate_limit: "Model rate-limited",
+  model: "Model error",
+};
 const normalize = (text: string) => text.trim().replace(/\s+/g, " ");
 
 /**
@@ -594,7 +601,11 @@ export class Store {
       if (ev.key && this.statuses.get(ev.thread)?.turnKey === ev.key) this.statuses.delete(ev.thread);
       if (ev.event === "settled") {
         const m = this.outgoing(ev.thread, ev.key);
-        if (m && !terminal(m.state)) return this.updateOutgoing(m, ev.outcome);
+        if (m && !terminal(m.state)) {
+          const next = this.updateOutgoing(m, ev.outcome);
+          if (ev.outcome === "failed" && ev.reason) next.note = MODEL_FAILURE_NOTES[ev.reason];
+          return next;
+        }
       }
     }
   }

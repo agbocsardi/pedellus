@@ -2,8 +2,9 @@
 
 Named presets are the config-first model surface; direct model/allowlist configs
 remain supported. Both use the pinned Pi AI 1.5.0 registry and Durable's native
-`pi.agent` state. There is no second selection store, automatic model discovery
-or fallback chain. The native catalog can be refreshed explicitly from pi.dev; see
+`pi.agent` state. There is no second selection store or automatic model
+discovery; one optional harness-wide [fallback preset](#fallback-preset) is the only
+substitution. The native catalog can be refreshed explicitly from pi.dev; see
 [catalog updates](#catalog-updates).
 
 ## Catalog updates
@@ -150,10 +151,38 @@ Named mode requires both keys and is an alternative to the direct `model`,
 `allowedModels` and top-level `thinkingLevel` fields; supplying any of those
 together with `modelPresets`/`modelPreset` fails config parsing. Each preset must
 have `provider` and `modelId`, may add only `thinkingLevel`, and rejects every
-other field: this slice has no temperature, output or context budgets, fallback
-chains, inheritance, provider auto-detection, tool policy or run-role knobs.
+other field: this slice has no temperature, output or context budgets, per-preset
+fallback chains, inheritance, provider auto-detection, tool policy or run-role knobs.
 Preset names are exact, whitespace-free and may not be `default`, which is
 reserved for returning to the configured selection.
+
+### Fallback preset
+
+`fallbackPreset` (named mode only) names one preset that answers when a chat
+request fails:
+
+```json
+{ "modelPreset": "terra", "fallbackPreset": "ds-flash" }
+```
+
+It applies harness-wide: every chat request of every preset and every role
+(foreground turns, workers, cron runs, digests, summaries, compaction) goes
+through it. A request that ends in a provider error **before producing any
+content** is sent once more, inside the same attempt, to the fallback preset at
+that preset's thinking level (absent: the request's level when the fallback
+supports it, otherwise `off`). Quota, auth, rate-limit and outage errors all
+qualify. Never resent: a context overflow (Durable compacts instead), an abort,
+a response that already streamed content, or a request already on the fallback
+model. The answer is recorded under the fallback's provider/model. When the
+fallback fails too, the turn fails with the primary's error text followed by the
+fallback's, and Durable's own retry policy then applies as usual. Each switch
+writes one `model.fallback` journal event naming the fallback model. Request
+hooks (`beforeProviderRequest`) are not run for the fallback request, because
+they are typed for the primary model's API; Pedellus registers none.
+
+Every request still tries the primary first; there is no circuit breaker, so
+while the primary is exhausted each turn pays one failed request (about a
+second) before falling back. Switch presets with `/model` to avoid that.
 
 The catalog is normalized into the same native provider/model choices as the
 direct surface: the configured preset supplies `model`, and the deduped set of
@@ -357,7 +386,7 @@ using the normalized current `pi.agent` choice.
 `/reload` re-reads and fully validates the configuration file the gateway opened
 from, then applies only the foreground model surface without a restart:
 `model`, `allowedModels`, direct-mode `thinkingLevel`, `modelPreset`,
-`modelPresets`, and `credentials` references. It is offered only by the local CLI
+`fallbackPreset`, `modelPresets`, and `credentials` references. It is offered only by the local CLI
 host, and only when the gateway opened from a configuration file, because that
 host owns the configuration path; the model catalog and credential reference
 remain gateway state, never a chat-granted capability. Telegram and Discord keep

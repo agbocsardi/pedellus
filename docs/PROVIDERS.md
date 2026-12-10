@@ -17,7 +17,8 @@ The gateway registers only providers referenced by `allowedModels`, named
 `modelPresets` (which derive `allowedModels`), `credentials`, or `providers`.
 Native provider factories and catalogs come directly from
 `@earendil-works/pi-ai@1.5.0`; there is no second hand-maintained provider list,
-model discovery, fallback chain or automatic substitution. The explicit
+model discovery or fallback chain; the one substitution is the optional
+harness-wide `fallbackPreset` ([MODELS.md](./MODELS.md#fallback-preset)). The explicit
 `pedellus models refresh` command can overlay newer native model metadata
 from pi.dev ([catalog updates](./MODELS.md#catalog-updates)); it grants nothing.
 
@@ -210,8 +211,8 @@ fails without any provider or image-model request.
 
 ## Explicit gaps
 
-- No dynamic provider/model discovery, automatic or startup catalog refresh,
-  fallback chain or automatic model substitution. Catalog updates are the explicit
+- No dynamic provider/model discovery, automatic or startup catalog refresh or
+  fallback chain; the only substitution is the single `fallbackPreset`. Catalog updates are the explicit
   pi.dev `models refresh` command only; custom providers are not refreshed.
 - No endpoint override for a native provider, only whole custom providers.
 - No custom-provider classifier or image entries, provider headers, compatibility

@@ -34,6 +34,7 @@ import { modelKey, type ModelReference, type PortConfig } from "../config.js";
 import { authStorePath, FileCredentialStore } from "../auth/store.js";
 import { loadModelCatalog } from "../model-catalog.js";
 import { resolveModelConfiguration, type ResolvedModelConfiguration } from "../model-config.js";
+import { withModelFallback } from "../model-fallback.js";
 import { modelReloadCompatibility, type ModelReloadResult } from "../model-reload.js";
 import { journalEvent } from "../observability.js";
 import {
@@ -303,6 +304,7 @@ export function resolveBackgroundModels(
 
 /** The live foreground catalog, replaced only as a whole by a published reload. */
 export interface LiveModelState {
+  /** The registry with `fallbackPreset` applied to every chat request. */
   readonly models: Models;
   readonly resolved: ResolvedModelConfiguration;
   readonly publicPresets: readonly GatewayModelPreset[];
@@ -365,7 +367,7 @@ export function createModelHost(host: ModelHostOptions) {
     modelTools: [],
   });
   let state: LiveModelState = {
-    models: host.startup.models,
+    models: withModelFallback(host.startup.models, host.startup.resolved.fallback),
     resolved: host.startup.resolved,
     publicPresets: publicPresetsFor(host.startup.resolved),
     defaultAgentPolicy: defaultAgentPolicyFor(host.startup.resolved),
@@ -595,7 +597,7 @@ export function createModelHost(host: ModelHostOptions) {
       // The candidate snapshot is complete before anything is published: one assignment swaps it,
       // so no concurrent read can observe a partly replaced catalog while an await is pending.
       const next: LiveModelState = {
-        models: nextModels,
+        models: withModelFallback(nextModels, nextResolved.fallback),
         resolved: nextResolved,
         publicPresets: publicPresetsFor(nextResolved),
         defaultAgentPolicy: defaultAgentPolicyFor(nextResolved),
