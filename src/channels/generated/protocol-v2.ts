@@ -197,9 +197,12 @@ export type MessageEvent = {
   /** Present only on a split message: part `i` (from 0) of `n`. */
   part?: { i: number; n: number };
 };
+/** Why a `failed` turn's model request failed; absent for any other failure. */
+export type ModelFailureReason = "quota" | "auth" | "rate_limit" | "model";
 export type SettledEvent = {
   type: "event"; event: "settled"; cursor: number; thread: ThreadId; key: string;
   outcome: "answered" | "failed" | "aborted";
+  reason?: ModelFailureReason;
 };
 export type DividerEvent = { type: "event"; event: "divider"; cursor: number; thread: ThreadId; at: string; reason: "new" | "idle" };
 export type PreviewEvent = { type: "event"; event: "preview"; thread: ThreadId; key: string; text: string };
@@ -495,7 +498,10 @@ export function parseDurableEvent(raw: unknown): DurableEvent | undefined {
     }
     case "settled":
       if (!isText(f.key) || !oneOf(f.outcome, ["answered", "failed", "aborted"] as const)) return;
-      return { type: "event", event: "settled", cursor, thread, key: f.key, outcome: f.outcome };
+      return {
+        type: "event", event: "settled", cursor, thread, key: f.key, outcome: f.outcome,
+        ...(f.outcome === "failed" && oneOf(f.reason, ["quota", "auth", "rate_limit", "model"] as const) ? { reason: f.reason } : {}),
+      };
     case "divider":
       if (!isText(f.at) || !oneOf(f.reason, ["new", "idle"] as const)) return;
       return { type: "event", event: "divider", cursor, thread, at: f.at, reason: f.reason };

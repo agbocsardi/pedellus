@@ -261,7 +261,9 @@ function EventRow({ ev, text, partial, store, conn, thread, last, forks, onActio
       <UserBubble text={body} partial={partial} anchor={anchor} state={outgoing?.state} at={ev.at} last={last}
         files={messageViews(ev.attachments)}
         // Uploads are consumed by an admitted send, so a failed turn with files cannot be retried as is.
-        note={spentFiles ? "Files are sent once. Attach them again to retry" : undefined}
+        note={spentFiles ? "Files are sent once. Attach them again to retry" : outgoing?.note}
+        // An echoed message reached the gateway: a failure here means the turn got no answer.
+        received
         onRetry={onRetry && outgoing?.state === "failed" && !spentFiles ? () => onRetry(outgoing) : undefined} />
     ) : (
       <div className="msg assistant" {...anchor}>
@@ -303,7 +305,7 @@ const DELIV: Record<OutgoingState, { label: string; icon: ReactNode }> = {
 function UserBubble(props: {
   text: string; partial?: boolean; anchor?: HTMLAttributes<HTMLDivElement>; state?: OutgoingState;
   at?: string | number; last: boolean; onRetry?: () => void; onDiscard?: () => void; held?: string;
-  files?: AttachmentView[]; note?: string;
+  files?: AttachmentView[]; note?: string; received?: boolean;
 }) {
   const { state } = props;
   const show = state && (props.last || state === "queued" || state === "sent" || state === "failed");
@@ -318,7 +320,8 @@ function UserBubble(props: {
       {show && d && (
         <span className="deliv" data-state={state}>
           {props.held && (state === "queued" || state === "sent") ? props.held
-            : state === "admitted" || state === "answered" || state === "sent" ? clock(props.at) : d.label}
+            : state === "admitted" || state === "answered" || state === "sent" ? clock(props.at)
+            : state === "failed" && props.received ? "No reply" : d.label}
           {props.note && state === "failed" && <span className="deliv-note"> · {props.note}</span>}
           {props.onRetry && <button className="retry-message" onClick={props.onRetry}>Retry</button>}
           {props.onDiscard && <button className="retry-message" onClick={props.onDiscard}>Discard</button>}

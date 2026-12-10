@@ -133,6 +133,7 @@ import {
   type AppActivityStep,
   type AppUploadRecord,
 } from "./app-protocol.js";
+import type { ModelFailureReason } from "./generated/protocol-v2.js";
 import { createAppPushDispatcher, pushPayload, type AppPushDispatcher, type AppPushOptions } from "./app-push.js";
 import { absorbActivity, activityForWire, emptyActivity, type ActivityTally } from "./app-activity.js";
 import { startAppListener, type AppDeviceSession, type AppSessionHooks } from "./app-listener.js";
@@ -2048,7 +2049,8 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
           trace.setStatus({ status: "error" });
           broadcastStatus(thread, "error");
         }
-        await settleOne(item, intentional ? "aborted" : "failed");
+        await settleOne(item, intentional ? "aborted" : "failed",
+          settled.status === "unanswered" && settled.reason === "model_error" ? modelFailureReason(settled.detail) : undefined);
         await refreshStatus();
         return;
       }
@@ -2067,10 +2069,14 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
   };
 
   /** A failed or aborted settlement settles exactly this key; failures are never grouped by text. */
-  const settleOne = async (item: AppPendingInput, outcome: "failed" | "aborted"): Promise<void> => {
+  const settleOne = async (
+    item: AppPendingInput, outcome: "failed" | "aborted", reason?: ModelFailureReason,
+  ): Promise<void> => {
     await mutateState((doc) => {
       if (!doc.pending.some((entry) => entry.key === item.key && entry.notice !== true)) return;
-      appendEvent(doc, { event: "settled", thread: threadOf(item), key: item.key, outcome });
+      appendEvent(doc, {
+        event: "settled", thread: threadOf(item), key: item.key, outcome, ...(reason === undefined ? {} : { reason }),
+      });
       doc.pending = doc.pending.filter((entry) => entry.key !== item.key);
     }, cleanupContext);
     deliveryFailures.delete(item.key);
@@ -2965,4 +2971,16 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     await listener.close().catch(() => undefined);
   }
   if (fatal !== undefined) throw fatal;
+}
+
+/**
+ * The owner-facing class of a model failure, from Durable's `model_error` detail (the provider's
+ * error text). Only the class reaches the app; the provider text itself never does.
+ */
+function modelFailureReason(detail: unknown): ModelFailureReason {
+  const text = typeof detail === "string" ? detail : "";
+  if (/insufficient_quota|quota|usage.?limit|billing|out of budget|credit balance/i.test(text)) return "quota";
+  if (/(?<![a-z0-9])(?:401|403)(?![a-z0-9])|unauthori[sz]ed|forbidden|authentication|invalid.{0,20}(?:api.?key|token)|expired/i.test(text)) return "auth";
+  if (/rate.?limit|too many requests|(?<![a-z0-9])429(?![a-z0-9])/i.test(text)) return "rate_limit";
+  return "model";
 }

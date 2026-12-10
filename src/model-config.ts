@@ -24,6 +24,8 @@ export interface ResolvedModelConfiguration {
   readonly presetCatalog: ReadonlyMap<string, GatewayModelPresetEntry>;
   readonly defaultChoice: ResolvedModelChoice;
   readonly defaultThinkingLevel: ModelThinkingLevel;
+  /** `fallbackPreset`, resolved; absent when none is configured. */
+  readonly fallback: GatewayModelPresetEntry | undefined;
 }
 
 /**
@@ -61,6 +63,9 @@ export function resolveModelConfiguration(config: PortConfig, models: Models): R
     if (!presetCatalog.has(configuredPresetName)) {
       throw new StartupDiagnosticError("model", { detail: "modelPreset must name a configured model preset" });
     }
+    if (config.fallbackPreset !== undefined && !presetCatalog.has(config.fallbackPreset)) {
+      throw new StartupDiagnosticError("model", { detail: "fallbackPreset must name a configured model preset" });
+    }
   }
   const defaultPreset = configuredPresetName === undefined ? undefined : presetCatalog.get(configuredPresetName);
   const defaultChoice = defaultPreset?.choice ?? choicesByConfigured.get(modelKey(config.model));
@@ -85,5 +90,6 @@ export function resolveModelConfiguration(config: PortConfig, models: Models): R
     presetCatalog,
     defaultChoice,
     defaultThinkingLevel: defaultPreset?.thinkingLevel ?? config.thinkingLevel ?? "off",
+    fallback: config.fallbackPreset === undefined ? undefined : presetCatalog.get(config.fallbackPreset),
   };
 }

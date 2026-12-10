@@ -278,7 +278,9 @@ at reopen.
 Ordering for one turn: `message{role:"user",key}` at admission, `status`/`preview`/`activity`
 (non-durable, replaced by the next) while it runs, `message{role:"assistant",key}` and one
 `settled{key}` per consumed key. A failed run settles each consumed key `failed` individually (failures are never
-grouped by error text); an abort or `/new` reset settles `aborted`. An empty answer is replaced by
+grouped by error text); a model failure adds `reason` (`quota`, `auth`, `rate_limit` or `model`),
+classified from the provider's error text, which itself never reaches the app, and the app shows
+"No reply · <reason>" instead of "Not sent". An abort or `/new` reset settles `aborted`. An empty answer is replaced by
 a fixed notice. `followUpMode: "steer"` submits with native `whenBusy: "steer"` under the same
 owner-run check as Telegram.
 
