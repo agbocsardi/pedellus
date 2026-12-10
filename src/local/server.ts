@@ -355,6 +355,15 @@ class LocalConnection {
         ),
       };
     },
+    cronDiagnose: async (raw) => {
+      const params = requireObject(raw);
+      onlyKeys(params, ["id", "runTaskId"]);
+      return this.cronOperator().diagnose(
+        requireString(params, "id", CRON_OPERATOR_LIMITS.maxJobIdChars),
+        requireInteger(params, "runTaskId", 1, LOCAL_PROTOCOL_LIMITS.maxEntryId),
+        this.scope.context,
+      );
+    },
     cronCreate: async (raw) => {
       const params = requireObject(raw);
       onlyKeys(params, ["origin", "request"]);

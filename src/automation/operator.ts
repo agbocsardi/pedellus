@@ -13,6 +13,7 @@
  * current mapped chat: an orphaned conversation is not a scheduling surface.
  */
 import type { Context } from "@earendil-works/chord";
+import { diagnoseCronOccurrence, type CronDiagnosticResult } from "./cron-diagnostics.js";
 import type { ConversationId, Harness } from "@earendil-works/pi-durable";
 import { CronScheduleError, cronScheduleText, parseCronScheduleRequest, type CronScheduleRequest } from "./cron-schedule.js";
 import type {
@@ -90,7 +91,7 @@ export interface CronOperatorJob {
     readonly error: string | null;
   } | null;
   readonly lastSkip: { readonly skippedAtMs: number; readonly reason: string } | null;
-  readonly lastFault: { readonly recordedAtMs: number; readonly error: string } | null;
+  readonly lastFault: { readonly taskId: number; readonly recordedAtMs: number; readonly error: string } | null;
   readonly deliveryFault: { readonly recordedAtMs: number; readonly message: string } | null;
   readonly timer: CronTaskSummary | null;
   readonly execution: CronTaskSummary | null;
@@ -143,6 +144,8 @@ export interface CronOperatorListing {
 export interface CronOperator {
   list(context: Context, offset?: number): Promise<CronOperatorListing>;
   show(jobId: string, context: Context): Promise<CronOperatorJob[]>;
+  /** Private local-owner diagnostic; never expose this method as a model/channel tool. */
+  diagnose(jobId: string, runTaskId: number, context: Context): Promise<CronDiagnosticResult>;
   create(origin: string, request: unknown, context: Context): Promise<CronOperatorCreateOutcome>;
   cancel(jobId: string, context: Context): Promise<CronOperatorCancelOutcome>;
 }
@@ -366,6 +369,7 @@ function projectJob(origin: string, view: CronJobView): CronOperatorJob {
       reason: projectedLine(job.lastSkip.reason, CRON_OPERATOR_LIMITS.maxErrorLineChars),
     },
     lastFault: job.lastFault === null ? null : {
+      taskId: job.lastFault.taskId,
       recordedAtMs: job.lastFault.recordedAtMs,
       error: projectedLine(job.lastFault.error, CRON_OPERATOR_LIMITS.maxErrorLineChars),
     },
@@ -439,6 +443,8 @@ export function createCronOperator(options: CronOperatorOptions): CronOperator {
     async show(jobId, context) {
       return (await allJobs(context)).filter((job) => job.id === jobId);
     },
+
+    diagnose: (jobId, runTaskId, context) => diagnoseCronOccurrence(options, jobId, runTaskId, context),
 
     async create(originSessionKey, request, context) {
       const value = parseCronOperatorRequest(request);

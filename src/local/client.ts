@@ -18,6 +18,7 @@ import type {
   CronOperatorListing,
 } from "../automation/operator.js";
 import type { CronScheduleInput } from "../automation/cron.js";
+import type { CronDiagnosticResult } from "../automation/cron-diagnostics.js";
 import type { AppDeviceListing, AppPairingCreated, AppPairingRefusal } from "../channels/app.js";
 import type {
   AppShortcutCreated,
@@ -87,6 +88,7 @@ export interface LocalOperatorClient {
   /** Owner controls for scheduled work: store-wide reads and exact-ID create/cancel. */
   cronList(context: Context, offset?: number): Promise<CronOperatorListing>;
   cronShow(id: string, context: Context): Promise<CronOperatorJob[]>;
+  cronDiagnose(id: string, runTaskId: number, context: Context): Promise<CronDiagnosticResult>;
   cronCreate(origin: string, request: CronScheduleInput, context: Context): Promise<CronOperatorCreateOutcome>;
   cronCancel(id: string, context: Context): Promise<CronOperatorCancelOutcome>;
   /** Owner controls for the app channel: pairing, device listing and exact-label revocation. */
@@ -394,6 +396,14 @@ class LocalGatewayConnection implements LocalSessionClient {
 
   async cronShow(id: string, context: Context): Promise<CronOperatorJob[]> {
     return (await this.call("cronShow", { id }, context)).jobs;
+  }
+
+  async cronDiagnose(id: string, runTaskId: number, context: Context): Promise<CronDiagnosticResult> {
+    const result = await this.call("cronDiagnose", { id, runTaskId }, context);
+    if (result.status === "ready" && (result.jobId !== id || result.runTaskId !== runTaskId)) {
+      throw new LocalGatewayError("unavailable", "local gateway sent a mismatched cron diagnostic");
+    }
+    return result;
   }
 
   cronCreate(origin: string, request: CronScheduleInput, context: Context): Promise<CronOperatorCreateOutcome> {

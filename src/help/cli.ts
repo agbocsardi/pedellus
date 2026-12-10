@@ -137,11 +137,12 @@ export const COMMANDS: readonly CommandHelp[] = [
   },
   {
     name: "cron",
-    synopsis: "pedellus cron <list|show <jobId>|cancel <jobId>|create> [options] [--config <path>]",
+    synopsis: "pedellus cron <list|show <jobId>|diagnose <jobId>|cancel <jobId>|create> [options] [--config <path>]",
     summary: "Inspect and manage scheduled work on this store's mapped chats",
     options: [
       CONFIG_OPTION,
       { flags: "--offset <n>", text: "list: read the next bounded page at the printed offset." },
+      { flags: "--run <taskId>", text: "diagnose: required failed run task from show; prints its receipt and run metadata." },
       {
         flags: "--origin <sessionKey>",
         text: "create: required mapped chat to schedule on; list prints available keys.",
@@ -160,7 +161,7 @@ export const COMMANDS: readonly CommandHelp[] = [
       { flags: "--mode background|origin", text: "create: background (default) or in the origin chat." },
     ],
     details: [
-      "list and show are read-only; create and cancel act on one exact job through a running gateway.",
+      "list, show and diagnose are read-only owner controls; diagnose never exposes arbitrary chat transcripts or raw tool/provider payloads.",
       "Nothing is scheduled if the origin is not a mapped chat; nothing is re-armed or edited.",
     ],
     examples: [

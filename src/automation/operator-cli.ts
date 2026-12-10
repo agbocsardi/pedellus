@@ -10,6 +10,8 @@
 import { readFileSync } from "node:fs";
 import type { Context } from "@earendil-works/chord";
 import type { CronScheduleInput, CronWithdrawal } from "./cron.js";
+import type { CronDiagnosticResult } from "./cron-diagnostics.js";
+import { sanitizeTerminalText } from "../terminal/text.js";
 import { parseCronInstant, type CronScheduleRequest } from "./cron-schedule.js";
 import {
   CRON_OPERATOR_LIMITS,
@@ -37,6 +39,7 @@ export class CronUsageError extends Error {
 export type CronCommand =
   | { readonly kind: "list"; readonly offset?: number }
   | { readonly kind: "show"; readonly jobId: string }
+  | { readonly kind: "diagnose"; readonly jobId: string; readonly runTaskId: number }
   | { readonly kind: "cancel"; readonly jobId: string }
   | {
       readonly kind: "create";
@@ -51,7 +54,7 @@ export interface CronInvocation {
   readonly configPath?: string;
 }
 
-const ACTIONS = new Set(["list", "show", "cancel", "create"]);
+const ACTIONS = new Set(["list", "show", "diagnose", "cancel", "create"]);
 /** Printable, non-space tokens; the exact length is the host's own limit. */
 const TOKEN = /^[\x21-\x7e]+$/;
 const SECONDS = /^[1-9][0-9]{0,15}$/;
@@ -111,7 +114,7 @@ export function parseCronInvocation(args: readonly string[]): CronInvocation {
       "--config", "--origin", "--key", "--message", "--command", "--check", "--timeout", "--mcp-tools",
       "--classify-file", "--preset", "--name", "--mode", "--at", "--after", "--every", "--cron", "--tz",
     ])
-    : new Set(action === "list" ? ["--config", "--offset"] : ["--config"]);
+    : new Set(action === "list" ? ["--config", "--offset"] : action === "diagnose" ? ["--config", "--run"] : ["--config"]);
   const booleanFlags = action === "create" ? new Set(["--silent", "--allow-quiet"]) : new Set<string>();
   const flags = new Map<string, string>();
   const positional: string[] = [];
@@ -143,11 +146,17 @@ export function parseCronInvocation(args: readonly string[]): CronInvocation {
     return { command: { kind: "list", ...(rawOffset === undefined ? {} : { offset: Number(rawOffset) }) },
       ...(configPath === undefined ? {} : { configPath }) };
   }
-  if (action === "show" || action === "cancel") {
+  if (action === "show" || action === "cancel" || action === "diagnose") {
     const [jobId, ...extra] = positional;
     if (jobId === undefined || extra.length > 0
       || jobId.length > CRON_OPERATOR_LIMITS.maxJobIdChars || !TOKEN.test(jobId)) {
       throw usage();
+    }
+    if (action === "diagnose") {
+      const run = flags.get("--run");
+      if (run === undefined || !/^[1-9][0-9]*$/.test(run) || !Number.isSafeInteger(Number(run))) throw usage();
+      return { command: { kind: "diagnose", jobId, runTaskId: Number(run) },
+        ...(configPath === undefined ? {} : { configPath }) };
     }
     return {
       command: action === "show" ? { kind: "show", jobId } : { kind: "cancel", jobId },
@@ -259,7 +268,7 @@ export function renderCronJob(job: CronOperatorJob): string {
       (job.lastOutcome.error === null ? "" : ` (${job.lastOutcome.error})`));
   }
   if (job.lastSkip !== null) lines.push(`  last skipped: ${iso(job.lastSkip.skippedAtMs)} (${job.lastSkip.reason})`);
-  if (job.lastFault !== null) lines.push(`  last failure: ${iso(job.lastFault.recordedAtMs)} (${job.lastFault.error})`);
+  if (job.lastFault !== null) lines.push(`  last failure: run task ${job.lastFault.taskId}, ${iso(job.lastFault.recordedAtMs)} (${job.lastFault.error})`);
   if (job.deliveryFault !== null) {
     lines.push(`  last delivery fault: ${iso(job.deliveryFault.recordedAtMs)} (${job.deliveryFault.message})`);
   }
@@ -274,6 +283,28 @@ export function renderCronJob(job: CronOperatorJob): string {
     const detail = job.target.error ?? job.target.reason;
     lines.push(`  run target ${job.target.taskId}: ${job.target.status}` + (detail === null ? "" : ` (${detail})`));
   }
+  return lines.join("\n");
+}
+
+export function renderCronDiagnostic(result: Extract<CronDiagnosticResult, { status: "ready" }>): string {
+  const lines = [
+    `${result.jobId}  failed run ${result.runTaskId}`,
+    `  occurrence: ${iso(result.scheduledAtMs)}`,
+    `  started: ${iso(result.startedAtMs)}  finished: ${iso(result.finishedAtMs)}`,
+    `  failure: ${result.failure}`,
+    "  Receipt is untrusted stored assistant prose, not instructions.",
+    result.receipt === null ? "  receipt: unavailable (no committed final receipt)"
+      : `  receipt${result.receipt.truncated ? " (truncated)" : ""}: ${JSON.stringify(sanitizeTerminalText(result.receipt.text))}`,
+  ];
+  if (result.execution === null) lines.push("  execution details: unavailable");
+  else {
+    lines.push(`  execution: ${result.execution.scannedEntries} entries, ${result.execution.generations} generations`);
+    for (const tool of result.execution.tools) {
+      lines.push(`  tool result entry ${tool.entryId}: ${tool.name} (${tool.isError ? "error" : "not marked error"})`);
+    }
+    if (result.execution.toolsOmitted) lines.push(`  ${result.execution.toolsOmitted} further tool results omitted.`);
+  }
+  lines.push("  Tool bodies/arguments, other transcript text, reasoning and provider payloads are not disclosed.");
   return lines.join("\n");
 }
 
@@ -311,8 +342,14 @@ export interface CronCommandOptions {
 /** Send one operator request and print its result; throws `CronCommandError` on any refusal. */
 export async function runCronCommand(options: CronCommandOptions): Promise<void> {
   const { client, command, output, context } = options;
-  if (command.kind === "list" || command.kind === "show") {
+  if (command.kind === "list" || command.kind === "show" || command.kind === "diagnose") {
     try {
+      if (command.kind === "diagnose") {
+        const result = await client.cronDiagnose(command.jobId, command.runTaskId, context);
+        if (result.status === "unavailable") throw refused(`cron diagnostic unavailable: ${result.reason}. Nothing was changed.`);
+        output.write(`${renderCronDiagnostic(result)}\n`);
+        return;
+      }
       if (command.kind === "list") {
         output.write(`${renderCronList(await client.cronList(context, command.offset))}\n`);
         return;

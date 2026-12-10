@@ -717,6 +717,7 @@ runtime decision stays in the one owner process:
 ```sh
 pedellus cron list
 pedellus cron show <jobId>
+pedellus cron diagnose <jobId> --run <runTaskId>
 pedellus cron cancel <jobId>
 pedellus cron create --origin <sessionKey> --key <requestKey> --after 600 --message "Stretch"
 pedellus cron create --key daily-1 --cron "0 9 * * 1-5" --tz Europe/Budapest \
@@ -735,6 +736,27 @@ pedellus cron create --key daily-1 --cron "0 9 * * 1-5" --tz Europe/Budapest \
   `list --offset <n>` to read further pages; concurrent changes can shift these point-in-time
   pages. It names currently mapped chats so an explicit `--origin` can be given. `show` is
   one exact job ID; its message preview is limited to 300 characters. Neither reads a transcript or calls a model.
+- **`diagnose` reads one explicitly selected failed occurrence.** It takes the job ID and the exact
+  run task ID that `show` prints (`run task <id>`); there is no "latest failure", conversation or
+  entry selector. The gateway checks that the task is a terminal cron run of that job, that the job
+  belongs to a currently mapped chat, and that the failure is recorded (a `[FAILED]` receipt, an
+  execution error, or a failed/faulted/orphaned run task). For a background message job it then
+  verifies the run's automation conversation marker, the `cron:<jobId>:<scheduledAtMs>` submission
+  and its input entry, and that no other cron input, user input or reset sits between that input and
+  the final answer. Only then does it print the occurrence times, the failure kind, the final
+  receipt's visible text (bounded to 8,000 characters, terminal-sanitized, labelled untrusted) and
+  per-tool-result metadata (entry ID, tool name, `isError`; at most 64, then a count). Tool
+  arguments and bodies, other transcript text, reasoning and provider payloads are never returned,
+  and raw task errors are not copied. Origin-mode, `command` and `digest` jobs are refused
+  (`unsupported-mode`): their runs share a transcript with ordinary chat turns or have no model
+  receipt. Every refusal is one fixed reason (`not-found`, `not-failed`, `unsupported-mode`,
+  `provenance-unavailable`, `scan-limit`, `read-failed`); storage exceptions are never serialized.
+  A run that failed before its turn was submitted (a failed check, a refusal, a full queue) reports
+  only the task-derived times and failure kind, with no receipt. It reads without admitting,
+  attaching, re-running or writing anything. `show` prints the latest run task and, as `last
+  failure: run task <id>`, the newest failed/faulted/orphaned run a later run replaced; an older
+  `[FAILED]`-receipt run (a completed task) is selectable only if its ID was noted before the next
+  run replaced it.
 - **`create` needs an explicit durable request key** (`--key`). The foundation owns the idempotency:
   an identical retry (same key, same payload, same origin) returns the same job and arms no second
   timer; a different payload under the same key is refused; a key whose original job was cancelled
@@ -771,7 +793,7 @@ pedellus cron create --key daily-1 --cron "0 9 * * 1-5" --tz Europe/Budapest \
   cancellation may already be recorded and points at `cron show` before any retry. The command never
   reports a made-up result.
 - There is no bulk operation, run-now, re-arm, schedule editing or direct SQL path, and this
-  surface is not a model tool. With `cron.enabled` false the gateway exposes none of it and the
+  surface (including `diagnose`) is not a model tool. With `cron.enabled` false the gateway exposes none of it and the
   command refuses with one fixed message.
 
 Jobs are stored in their origin's document and are never deleted, so `cron list` also shows

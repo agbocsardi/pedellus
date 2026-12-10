@@ -8,7 +8,8 @@
 // honest unknown-outcome text when the gateway stops answering.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { connect as connectSocket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Writable } from "node:stream";
@@ -25,7 +26,7 @@ const [
   { connectLocalGateway, LocalRemoteError },
   { CronCommandError, CronUsageError, parseCronInvocation, runCronCommand },
   { MAX_DATE_MS },
-  { createModels, fauxAssistantMessage, fauxProvider },
+  { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall },
   { BACKGROUND_CONTEXT },
 ] = await Promise.all([
   import(new URL("../dist/config.js", import.meta.url).href),
@@ -590,4 +591,90 @@ test("the cron command refuses ambiguous and incomplete forms before anything is
       return true;
     });
   }
+});
+
+/** A bounded raw owner request, used to exercise the server's strict selector validation. */
+function rawOperatorRequest(socketPath, params) {
+  return new Promise((resolve, reject) => {
+    const socket = connectSocket({ path: socketPath });
+    let buffer = "";
+    socket.setEncoding("utf8");
+    socket.setTimeout(5000, () => { socket.destroy(); reject(new Error("synthetic owner request timed out")); });
+    socket.once("error", reject);
+    socket.once("connect", () => socket.write(`${JSON.stringify({ id: 1, method: "cronDiagnose", params })}\n`));
+    socket.on("data", chunk => {
+      buffer += chunk;
+      if (!buffer.includes("\n")) return;
+      socket.destroy();
+      try { resolve(JSON.parse(buffer.split("\n")[0])); } catch (e) { reject(e); }
+    });
+  });
+}
+
+test("owner cron diagnose reads a real failed occurrence without attaching, mutating or rerunning", { timeout: 30_000 }, async (t) => {
+  const store = await syntheticGateway(t, "diagnose");
+  const origin = await store.gateway.conversationFor(CLI_CHAT, context);
+  const client = await store.connect(undefined, true);
+  assert.equal((await stat(store.socketPath)).mode & 0o777, 0o600);
+  let requests = 0;
+  store.faux.setResponses([
+    () => { requests++; return fauxAssistantMessage([
+      fauxToolCall("memory_read", { ref: "synthetic-invalid-reference" }, { id: "diagnostic-read" }),
+    ], { stopReason: "toolUse" }); },
+    () => { requests++; return fauxAssistantMessage("[FAILED]\nSynthetic note preservation check failed."); },
+  ]);
+  let watcher;
+  const settled = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("synthetic failed occurrence did not settle")), 10_000);
+    watcher = store.harness.observeCommits({ advance(publication) {
+      if (publication.changes.some(change => change.type === "document" && change.record.kind === "nanobot.cron.jobs"
+        && change.conversationId === origin.id && change.value?.jobs?.some(job => job.lastOutcome?.status === "error"))) {
+        clearTimeout(timer); resolve();
+      }
+    }, end() {} });
+    t.after(() => { clearTimeout(timer); watcher.detach(); });
+  });
+  void settled.catch(() => undefined);
+  const created = await client.cronCreate(CLI_CHAT, schedule({ schedule: { kind: "after", afterMs: 1 }, silent: true }), context);
+  await settled;
+  const job = (await store.harness.snapshot(CronJobsDoc, origin.id, context)).jobs[0];
+  assert.equal(job.lastOutcome.error, "run reported failure");
+  const before = await store.harness.snapshot(CronJobsDoc, origin.id, context);
+  const tasksBefore = await taskCount(store);
+  const listedBefore = await client.cronList(context);
+  const readPublications = [];
+  const observer = store.harness.observeCommits({ advance: p => readPublications.push(p), end() {} });
+  const result = await client.cronDiagnose(created.jobId, job.executionTaskId, context);
+  observer.detach();
+  assert.equal(result.status, "ready");
+  assert.equal(result.scheduledAtMs, job.lastOutcome.scheduledAtMs);
+  assert.deepEqual(result.receipt, { text: "[FAILED]\nSynthetic note preservation check failed.", truncated: false });
+  assert.deepEqual(result.execution.tools.map(({ name, isError }) => ({ name, isError })), [{ name: "memory_read", isError: true }]);
+  assert.doesNotMatch(JSON.stringify(result), /synthetic-invalid-reference|conversationId|thinkingSignature|responseId/);
+  assert.equal(readPublications.flatMap(p => p.changes).length, 0, "diagnostic publishes no state mutation");
+  const cli = await runCronCli(store.configFile, ["diagnose", created.jobId, "--run", String(job.executionTaskId)]);
+  assert.equal(cli.code, 0, cli.stderr);
+  assert.match(cli.stdout, /receipt: "\[FAILED\]\\nSynthetic note preservation check failed\."/);
+  assert.match(cli.stdout, /memory_read \(error\)/);
+  const failedCli = await runCronCli(store.configFile, ["diagnose", created.jobId, "--run", "9007199254740991"]);
+  assert.equal(failedCli.code, 1);
+  assert.equal(failedCli.stdout, "");
+  assert.match(failedCli.stderr, /not-found/);
+  for (const extra of [{ conversationId: origin.id }, { entryId: 1 }, { origin: CLI_CHAT }, { owner: "other" }]) {
+    const reply = await rawOperatorRequest(store.socketPath, { id: created.jobId, runTaskId: job.executionTaskId, ...extra });
+    assert.equal(reply.error.code, "invalid");
+    assert.equal(reply.result, undefined);
+  }
+  for (const runTaskId of [0, -1, 1.5, "1"]) {
+    assert.equal((await rawOperatorRequest(store.socketPath, { id: created.jobId, runTaskId })).error.code, "invalid");
+  }
+  assert.deepEqual(await client.cronList(context), listedBefore, "operator-only diagnostics create no chat");
+  assert.deepEqual(await store.harness.snapshot(CronJobsDoc, origin.id, context), before);
+  assert.equal(await taskCount(store), tasksBefore);
+  assert.equal(requests, 2, "diagnostics never start a model call or rerun the occurrence");
+  const operator = store.gateway.cronOperator;
+  store.gateway.cronOperator = undefined;
+  try {
+    assert.equal((await rawOperatorRequest(store.socketPath, { id: created.jobId, runTaskId: job.executionTaskId })).error.code, "unavailable");
+  } finally { store.gateway.cronOperator = operator; }
 });

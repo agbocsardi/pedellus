@@ -340,6 +340,7 @@ origin, owner and cancellation; the command itself schedules nothing:
 ```sh
 pedellus cron list
 pedellus cron show <jobId>
+pedellus cron diagnose <jobId> --run <runTaskId>
 pedellus cron cancel <jobId>
 pedellus cron create --origin <sessionKey> --key <requestKey> --after 600 --message "Stretch"
 pedellus cron create --key daily-1 --cron "0 9 * * 1-5" --tz Europe/Budapest \
@@ -349,7 +350,10 @@ pedellus cron create --key daily-1 --cron "0 9 * * 1-5" --tz Europe/Budapest \
 `list` and `show` are read-only and cover every currently mapped chat; `list` order is the
 next occurrence and it names the mapped chat keys an explicit `--origin` can use.
 Listings are bounded to 100 compact rows; follow the printed `list --offset <n>` for the
-next page (a point-in-time view, not a frozen snapshot). Neither command attaches or creates a chat. `create`
+next page (a point-in-time view, not a frozen snapshot). Neither command attaches or creates a chat. `diagnose` is also
+read-only: for one exact failed run task of a background message job it prints the
+final receipt and bounded tool-result metadata, never tool bodies or chat transcripts —
+see [cron](./CRON.md#operator-controls). `create`
 requires explicit `--origin` and `--key`; the cron foundation dedupes an identical retry, refuses
 a different payload under the same key, and never re-arms a cancelled original.
 Exactly one of `--at`, `--after`, `--every` or `--cron` (with optional `--tz`) is

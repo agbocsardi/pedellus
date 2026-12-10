@@ -10,6 +10,8 @@
 import type { Cursor } from "@earendil-works/pi-durable";
 import type { CronOperatorCancelOutcome, CronOperatorCreateOutcome, CronOperatorJob, CronOperatorListing, CronOperatorRow } from "../automation/operator.js";
 import { CRON_OPERATOR_LIMITS } from "../automation/operator.js";
+import { CRON_DIAGNOSTIC_LIMITS, CRON_DIAGNOSTIC_REFUSALS, type CronDiagnosticResult } from "../automation/cron-diagnostics.js";
+import { sanitizeTerminalText } from "../terminal/text.js";
 import { MAX_DATE_MS } from "../automation/cron-schedule.js";
 import type { CronScheduleInput } from "../automation/cron.js";
 import type { BackgroundStatus } from "../background-status.js";
@@ -141,6 +143,7 @@ export interface LocalProtocolMethods {
   // Store-wide operator controls: reachable without an attach.
   cronList: { params: { readonly offset?: number }; result: CronOperatorListing };
   cronShow: { params: { readonly id: string }; result: { readonly jobs: CronOperatorJob[] } };
+  cronDiagnose: { params: { readonly id: string; readonly runTaskId: number }; result: CronDiagnosticResult };
   cronCreate: { params: { readonly origin: string; readonly request: CronScheduleInput }; result: CronOperatorCreateOutcome };
   cronCancel: { params: { readonly id: string }; result: CronOperatorCancelOutcome };
   appPair: {
@@ -207,7 +210,7 @@ export type LocalResult<M extends LocalMethod> = LocalProtocolMethods[M]["result
 
 /** Requests served on the private socket without an attach; everything else needs one. */
 export const LOCAL_OPERATOR_METHODS = Object.freeze([
-  "cronList", "cronShow", "cronCreate", "cronCancel",
+  "cronList", "cronShow", "cronDiagnose", "cronCreate", "cronCancel",
   "appPair", "appDevices", "appRevoke", "appShortcutAdd", "appShortcutList", "appShortcutRevoke",
 ] as const satisfies readonly LocalMethod[]);
 
@@ -274,6 +277,53 @@ function boundedId(value: unknown, maxCodePoints: number, what: string): string 
   return value;
 }
 
+function cronDiagnostic(value: unknown): CronDiagnosticResult {
+  const what = "cron diagnostic";
+  const record = resultObject(value, what);
+  if (record.status === "unavailable") {
+    if (!(CRON_DIAGNOSTIC_REFUSALS as readonly unknown[]).includes(record.reason)) unexpected(what);
+    return { status: "unavailable", reason: record.reason as typeof CRON_DIAGNOSTIC_REFUSALS[number] };
+  }
+  if (record.status !== "ready") unexpected(what);
+  const number = (value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): number => {
+    const result = safeId(value, what);
+    if (result < min || result > max) unexpected(what);
+    return result;
+  };
+  if (!["reported-failure", "execution-error", "failed", "faulted", "orphaned"].includes(record.failure as string)) unexpected(what);
+  let receipt: Extract<CronDiagnosticResult, { status: "ready" }>["receipt"] = null;
+  if (record.receipt !== null) {
+    const r = resultObject(record.receipt, what);
+    if (typeof r.text !== "string" || r.text.length > CRON_DIAGNOSTIC_LIMITS.receiptChars
+      || sanitizeTerminalText(r.text) !== r.text || typeof r.truncated !== "boolean") unexpected(what);
+    receipt = { text: r.text, truncated: r.truncated };
+  }
+  let execution: Extract<CronDiagnosticResult, { status: "ready" }>["execution"] = null;
+  if (record.execution !== null) {
+    const e = resultObject(record.execution, what);
+    if (!Array.isArray(e.tools) || e.tools.length > CRON_DIAGNOSTIC_LIMITS.tools) unexpected(what);
+    execution = {
+      scannedEntries: number(e.scannedEntries, 1, CRON_DIAGNOSTIC_LIMITS.entries),
+      generations: number(e.generations, 1, CRON_DIAGNOSTIC_LIMITS.entries),
+      toolsOmitted: number(e.toolsOmitted, 0),
+      tools: e.tools.map((value) => {
+        const tool = resultObject(value, what);
+        if (typeof tool.name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,119}$/.test(tool.name)
+          || typeof tool.isError !== "boolean") unexpected(what);
+        return { entryId: number(tool.entryId, 1), name: tool.name, isError: tool.isError };
+      }),
+    };
+  }
+  const scheduledAtMs = cronTimestamp(record.scheduledAtMs, what);
+  if (scheduledAtMs === null) unexpected(what);
+  return {
+    status: "ready", jobId: boundedId(record.jobId, CRON_OPERATOR_LIMITS.maxJobIdChars, what),
+    runTaskId: number(record.runTaskId, 1), scheduledAtMs,
+    startedAtMs: cronTimestamp(record.startedAtMs, what), finishedAtMs: cronTimestamp(record.finishedAtMs, what),
+    failure: record.failure as Extract<CronDiagnosticResult, { status: "ready" }>["failure"], receipt, execution,
+  };
+}
+
 /** Every status the producer's job state machine can report; anything else is not renderable. */
 const CRON_JOB_STATUSES = new Set([
   "pending", "running", "waiting", "sleeping", "completing", "completed", "failed", "aborted",
@@ -337,6 +387,7 @@ function cronJobView(value: unknown, what: string): CronOperatorJob {
   const lastFault = job.lastFault === null ? null : (() => {
     const record = resultObject(job.lastFault, what);
     return {
+      taskId: safeId(record.taskId, what),
       recordedAtMs: cronTimestamp(record.recordedAtMs, what) ?? unexpected(what),
       error: projectedText(record.error, CRON_OPERATOR_LIMITS.maxErrorLineChars, what),
     };
@@ -557,6 +608,7 @@ export const LOCAL_RESULT_CHECKS: { readonly [M in LocalMethod]: (value: unknown
     if (!Array.isArray(jobs)) unexpected("job listing");
     return { jobs: jobs.map((job) => cronJobView(job, "job listing")) };
   },
+  cronDiagnose: (value: unknown) => cronDiagnostic(value),
   cronCreate: (value: unknown) => cronCreateOutcome(value, "job result"),
   cronCancel: (value: unknown) => cronCancelOutcome(value, "job result"),
   appPair: (value: unknown) => {
