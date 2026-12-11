@@ -56,7 +56,7 @@ private struct MarkdownListMarker {
 }
 
 private struct MarkdownParser {
-    private struct Fence {
+    struct Fence {
         let character: Character
         let length: Int
         let language: String
@@ -64,6 +64,7 @@ private struct MarkdownParser {
 
     let lines: [String]
     var index = 0
+    var quoteDepth = 0
 
     init(lines: [String]) {
         self.lines = lines
@@ -120,7 +121,7 @@ private struct MarkdownParser {
                 continue
             }
 
-            if trimmed.hasPrefix(">") {
+            if quoteDepth < 8, trimmed.hasPrefix(">") {
                 flush()
                 blocks.append(.quote(consumeQuote()))
                 continue
@@ -174,6 +175,7 @@ private struct MarkdownParser {
             index += 1
         }
         var parser = MarkdownParser(lines: inner)
+        parser.quoteDepth = quoteDepth + 1
         return parser.parseBlocks()
     }
 
@@ -253,13 +255,15 @@ private struct MarkdownParser {
         guard lines[start + 1].contains("|"),
               let alignments = MarkdownParser.tableAlignments(lines[start + 1]) else { return nil }
         let header = MarkdownParser.tableCells(lines[start])
-        guard !header.isEmpty, header.count == alignments.count else { return nil }
+        guard !header.isEmpty, header.count <= 64, header.count == alignments.count else { return nil }
 
         var rows: [[String]] = []
         var cursor = start + 2
         while cursor < lines.count {
             let trimmed = lines[cursor].trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty, trimmed.contains("|") else { break }
+            // Keep sparse rows from expanding into an unbounded eager SwiftUI grid.
+            guard (rows.count + 1) * header.count <= 2048 else { break }
             var cells = MarkdownParser.tableCells(lines[cursor])
             if cells.count > header.count {
                 cells = Array(cells.prefix(header.count))
@@ -413,31 +417,25 @@ private struct MarkdownParser {
         if text.hasPrefix("|") {
             text.removeFirst()
         }
-        if text.hasSuffix("|"), !text.hasSuffix("\\|") {
-            text.removeLast()
-        }
 
         var cells: [String] = []
         var current = ""
-        let characters = Array(text)
-        var cursor = 0
-        while cursor < characters.count {
-            let character = characters[cursor]
-            if character == "\\", cursor + 1 < characters.count, characters[cursor + 1] == "|" {
-                current.append("|")
-                cursor += 2
-                continue
-            }
+        var slashes = 0
+        for character in text {
             if character == "|" {
-                cells.append(current)
-                current = ""
-                cursor += 1
-                continue
+                if slashes.isMultiple(of: 2) {
+                    cells.append(current)
+                    current = ""
+                } else {
+                    current.removeLast()
+                    current.append("|")
+                }
+            } else {
+                current.append(character)
             }
-            current.append(character)
-            cursor += 1
+            slashes = character == "\\" ? slashes + 1 : 0
         }
-        cells.append(current)
+        if !current.isEmpty || cells.isEmpty { cells.append(current) }
         return cells.map { $0.trimmingCharacters(in: .whitespaces) }
     }
 }
