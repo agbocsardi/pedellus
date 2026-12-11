@@ -259,7 +259,7 @@ public final class VoiceAudioEngine {
             let frames = output.frames
             let level = output.level
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, output.generation == pipeline.generation else { return }
                 self.deliverCapture(frames: frames, level: level)
             }
         }

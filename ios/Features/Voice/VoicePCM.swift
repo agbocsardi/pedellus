@@ -104,6 +104,7 @@ public final class VoiceCapturePipeline: Sendable {
 
     public struct Output: Sendable, Equatable {
         public let frames: [Data]
+        let generation: UInt64
         /// Normalised 0…1 level for UI metering (RMS × 6, clamped).
         public let level: Float
     }
@@ -111,10 +112,12 @@ public final class VoiceCapturePipeline: Sendable {
     private struct State: Sendable {
         var resampler = VoiceLinearResampler(targetRate: Double(VoiceProtocol.inputSampleRate))
         var muted = false
+        var generation: UInt64 = 0
         var chunk: [Float] = []
     }
 
     private let state = Mutex(State())
+    var generation: UInt64 { state.withLock { $0.generation } }
 
     public init() {}
 
@@ -122,6 +125,7 @@ public final class VoiceCapturePipeline: Sendable {
         state.withLock { state in
             if state.muted != muted {
                 state.muted = muted
+                state.generation &+= 1
                 state.chunk.removeAll(keepingCapacity: true)
                 state.resampler.reset()
             }
@@ -137,11 +141,11 @@ public final class VoiceCapturePipeline: Sendable {
             guard !state.muted else {
                 state.chunk.removeAll(keepingCapacity: true)
                 state.resampler.reset()
-                return Output(frames: [], level: 0)
+                return Output(frames: [], generation: state.generation, level: 0)
             }
             let resampled = state.resampler.process(mono, sampleRate: sampleRate)
             guard !resampled.isEmpty else {
-                return Output(frames: [], level: Self.normalised(inputLevel))
+                return Output(frames: [], generation: state.generation, level: Self.normalised(inputLevel))
             }
             var frames: [Data] = []
             for sample in resampled {
@@ -151,7 +155,7 @@ public final class VoiceCapturePipeline: Sendable {
                     state.chunk.removeAll(keepingCapacity: true)
                 }
             }
-            return Output(frames: frames, level: Self.normalised(inputLevel))
+            return Output(frames: frames, generation: state.generation, level: Self.normalised(inputLevel))
         }
     }
 
