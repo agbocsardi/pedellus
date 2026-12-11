@@ -153,6 +153,60 @@ public actor DurableStore {
         }
     }
 
+    /// Mark a queued, sent or admitted send refused by the gateway (a `!ok` reply). Final: a
+    /// refused send is never resent, and a row a durable event already ended is left alone.
+    public func failSend(key: String) throws {
+        guard Wire.validId(key) else { throw StoreError.invalidArgument("key") }
+        try write {
+            try db.run(
+                "UPDATE outbox SET state = 'failed' WHERE send_key = ? AND state IN ('queued', 'sent', 'admitted')",
+                [.text(key)]
+            )
+        }
+    }
+
+    /// Upsert thread metadata from a `threads` reply. The reply is a snapshot, not a durable
+    /// event, so a known row keeps its own event cursor and `lastAt` only moves forward. `main`
+    /// is virtual: it is never stored from a listing.
+    @discardableResult
+    public func mergeThreads(_ list: [ThreadInfo]) throws -> Int {
+        let valid = list.filter { $0.id != Wire.mainThread && Wire.validThreadId($0.id) }
+        guard !valid.isEmpty else { return 0 }
+        return try write {
+            var merged = 0
+            for info in valid {
+                let existingCursor = try db.scalar(
+                    "SELECT cursor FROM threads WHERE id = ?", [.text(info.id)]
+                ) { $0.int64(0) }
+                let existingLastAt = try db.scalar(
+                    "SELECT last_at FROM threads WHERE id = ?", [.text(info.id)]
+                ) { $0.text(0) }
+                try db.run(
+                    """
+                    INSERT INTO threads(id, cursor, title, archived, archived_reason, badge_emoji, badge_verb,
+                                        origin_thread, origin_message_id, created_at, last_at)
+                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        title = excluded.title, archived = excluded.archived,
+                        archived_reason = excluded.archived_reason,
+                        badge_emoji = excluded.badge_emoji, badge_verb = excluded.badge_verb,
+                        origin_thread = excluded.origin_thread, origin_message_id = excluded.origin_message_id,
+                        created_at = excluded.created_at, last_at = excluded.last_at
+                    """,
+                    [
+                        .text(info.id), .int(existingCursor ?? 0), .text(info.title),
+                        .int(info.archived ? 1 : 0), Self.sqlText(info.archivedReason?.rawValue),
+                        Self.sqlText(info.badge?.emoji), Self.sqlText(info.badge?.verb),
+                        Self.sqlText(info.origin?.thread), Self.sqlText(info.origin?.messageId),
+                        .text(info.createdAt), .text(Self.laterISO(existingLastAt, info.lastAt)),
+                    ]
+                )
+                merged += 1
+            }
+            return merged
+        }
+    }
+
     /// Store a thread draft. Empty text removes the draft. Bounded so a runaway paste
     /// cannot grow the database without limit.
     public func setDraft(thread: ThreadId, text: String, updatedAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) throws {

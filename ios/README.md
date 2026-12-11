@@ -5,9 +5,11 @@ scope, design direction and implementation slices are in
 `../docs/NATIVE_IOS.md`; the wire contract is `../pwa/protocol/v2.md` /
 `../pwa/protocol/v2.ts`, backed by `../docs/APP.md`.
 
-This slice (1) is the foundation only: a local Swift package with wire parsing,
-transactional storage and pairing. It has no WebSocket transport, no uploads and
-no SwiftUI app yet, and it never talks to a running gateway by itself.
+This package is slices 1–2: wire parsing, transactional storage, pairing, and one
+explicitly started foreground WebSocket session (`GatewaySession`). It has no
+uploads, push or voice engine and no SwiftUI app yet, and it never opens a socket
+or talks to a running gateway by itself. The exact app-wiring API is
+`Packages/PedellusCore/TRANSPORT.md`.
 
 ## Layout
 
@@ -18,7 +20,9 @@ ios/
       Wire/                       v2 models, validators, decoding, request encoding
       Storage/                    platform SQLite event store, projections, outbox, drafts
       Pairing/                    origin validation, POST /v1/pair, keychain credential
+      Transport/                  foreground stream session, replay/ack, outbox drain
     Tests/PedellusCoreTests/      small regression tests for the integrity boundaries
+    TRANSPORT.md                  exact GatewaySession API for the app model
   scripts/test-core.sh            swift test (host, no simulator)
 ```
 
@@ -127,6 +131,29 @@ Pairing a different origin or device must not inherit local history: call
 `resetAll()` on the store (or open a fresh database file) before saving a new
 credential. There is no automatic migration between credentials.
 
+## Transport (`Transport/*`)
+
+`GatewaySession` is a `@MainActor @Observable` class that moves the store for one
+explicitly started foreground stream: `hello` v2, bounded replay batches ending on
+`main`'s status, commit-before-ack with a refusal fence, the outbox drain, a 25 s
+ping with a 10 s probe timeout, and 1 s → 30 s jittered reconnect backoff. Media
+and voice requests are handed out authenticated on the paired origin. Details and
+the full contract: `Packages/PedellusCore/TRANSPORT.md`.
+
+```swift
+let session = GatewaySession(credential: credential, store: store)
+session.onHello = { hello in /* clear ephemeral state, show capabilities */ }
+session.onDurable = { events, outcome in /* store committed */ }
+session.onEphemeral = { event in /* memory-only status/preview/… */ }
+session.start()                       // foreground; stop() on background
+let row = try await session.enqueue(text: text, thread: thread)
+let outcome = await session.request(.tasks(id: "t1", thread: thread))
+```
+
+`.hello`/`.ack` are the session's own; `.notSent` means nothing was written, and
+`.unknown` means the gateway may have acted (never retried blindly). Send keys are
+minted once per row and survive relaunch and reconnect.
+
 ## Tests
 
 ```sh
@@ -135,24 +162,32 @@ ios/scripts/test-core.sh          # swift test, host only, no simulator
 
 The tests cover malformed/unknown durable handling and field bounds, speech-tag
 stripping, every request op's encoding, the atomic store/checkpoint/outbox
-behaviour (including the refused-middle-cursor relaunch case and retention), and
-the pairing boundaries (origin validation, cookie extraction, redirect refusal,
-redacted credentials, keychain round-trip through a test backend).
+behaviour (including the refused-middle-cursor relaunch case and retention), the
+pairing boundaries (origin validation, cookie extraction, redirect refusal,
+redacted credentials, keychain round-trip through a test backend), and the session
+against synthetic sockets: replay-then-ack, both refusal fences, an unanswered
+request's deadline, an uncertain send resent under its original key across a
+reconnect, archived read-only threads, revocation, and the authenticated
+media/voice requests.
 
 ## Known limits in this slice
 
-- No WebSocket transport, replay/ack loop, ping, reconnect or outbox draining;
-  those arrive with slice 2. `ClientRequest`/`WireDecoder`/`DurableStore` are the
-  intended building blocks.
-- No uploads, push subscription, voice, tasks UI or file previews; their request
-  ops and reply models exist, but no client code calls them.
-- `tasks`/`threads` replies are decoded but not cached; tasks are fetched per
-  request in the contract.
+- No uploads, push subscription, voice engine, tasks UI or file previews; their
+  request ops and reply models exist, and media/voice requests can be built, but no
+  client code uses them yet.
+- `tasks`/`threads` replies are decoded and the shared thread list is merged; tasks
+  are fetched per request in the contract.
+- The gateway's 44xx close codes come from the raw code the
+  `URLSessionWebSocketDelegate` reports; `URLSessionWebSocketTask.closeCode` may
+  report `.invalid` for them. Reaching `.revoked` on a real revoked device is
+  unverified.
+- The session is tested through an injected scheduler and synthetic channel, so no
+  TLS server, ATS behaviour or real gateway is covered; the shipped transport is an
+  ephemeral `URLSession` with cookies, caching and redirects off.
+- Background suspension gets no replay and no push on this free Apple ID: the app
+  replays on foreground and says so.
 - The keychain is exercised through an in-memory backend in tests; the real
   keychain item is not written by the test suite (it needs the app's
   entitlement/identity).
-- Pairing is tested through an injected transport, so no TLS server and no ATS
-  behaviour are covered; the shipped transport is a plain ephemeral
-  `URLSession` with cookies and caching off.
 - Retention drops old chat history at or below the checkpoint; a store that never
   checkpoints has no bound.
