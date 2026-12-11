@@ -48,6 +48,21 @@ public enum Wire {
     /// `PAIR_ALPHABET`: no `I`/`O`, case-insensitive input.
     public static let pairAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
+    /// `CLOSE` in v2.ts: the close codes the gateway uses on its sockets.
+    public enum Close {
+        public static let normal = 1_000
+        /// A protocol violation (bad JSON, unknown op, oversize frame).
+        public static let protocolViolation = 4_400
+        /// Not paired or the device was revoked: drop to pairing.
+        public static let unauthorized = 4_401
+        /// Voice calls not configured on this gateway.
+        public static let voiceUnavailable = 4_404
+        /// A newer stream or call replaced this one.
+        public static let replaced = 4_409
+        /// Unsupported protocol version: show the update prompt.
+        public static let version = 4_426
+    }
+
     /// `REACTIONS`, in the palette's order.
     public static let reactions: [String] = ["👍", "👎", "❤️", "😂", "🤔", "🎉"]
 
