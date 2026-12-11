@@ -21,60 +21,63 @@ struct SettingsSheet: View {
                     .buttonStyle(.plain)
             }
 
-            infoCard
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    infoCard
 
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "bell.slash")
-                    .foregroundStyle(palette.secondaryInk)
-                    .frame(width: 24)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Notifications")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.ink)
-                    Text("Keep the web app installed for Web Push. This free Apple ID build catches up when you open it and cannot wake for messages.")
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "bell.slash")
+                            .foregroundStyle(palette.secondaryInk)
+                            .frame(width: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Notifications")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(palette.ink)
+                            Text("Keep the web app installed for Web Push. This free Apple ID build catches up when you open it and cannot wake for messages.")
+                                .font(.caption)
+                                .foregroundStyle(palette.secondaryInk)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(14)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(palette.card)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(palette.border, lineWidth: 0.5)
+                    )
+                    .accessibilityElement(children: .combine)
+
+                    Text("Demo messages stay in memory on this device. Nothing is sent to a gateway, and no credentials are stored.")
                         .font(.caption)
                         .foregroundStyle(palette.secondaryInk)
                         .fixedSize(horizontal: false, vertical: true)
+
+                    Button {
+                        confirmReturn = true
+                    } label: {
+                        Text("Return to pairing")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(palette.destructive)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(palette.destructive.opacity(0.4), lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
                 }
+                .padding(.bottom, 16)
             }
-            .padding(14)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(palette.card)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(palette.border, lineWidth: 0.5)
-            )
-            .accessibilityElement(children: .combine)
-
-            Text("Demo messages stay in memory on this device. Nothing is sent to a gateway, and no credentials are stored.")
-                .font(.caption)
-                .foregroundStyle(palette.secondaryInk)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Spacer(minLength: 0)
-
-            Button {
-                confirmReturn = true
-            } label: {
-                Text("Return to pairing")
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(palette.destructive)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(palette.destructive.opacity(0.4), lineWidth: 1)
-                    )
-            }
-            .buttonStyle(.plain)
         }
         .padding(.horizontal, 20)
         .padding(.top, 18)
         .padding(.bottom, 16)
         .background(palette.background)
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .presentationBackground(palette.background)
         .confirmationDialog(
