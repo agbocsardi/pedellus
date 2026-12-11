@@ -355,6 +355,18 @@
     }
   },
   {
+    "name": "reaction-missing-emoji-refused",
+    "raw": {
+      "type": "event",
+      "event": "reaction",
+      "cursor": 13,
+      "thread": "main",
+      "message": "message_1",
+      "by": "owner"
+    },
+    "expected": null
+  },
+  {
     "name": "reaction-cleared",
     "raw": {
       "type": "event",

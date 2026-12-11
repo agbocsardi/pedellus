@@ -40,6 +40,9 @@ const cases: { name: string; raw: unknown }[] = [
   { name: "reaction", raw: {
     type: "event", event: "reaction", cursor: 12, thread: "main", message: "message_1", by: "owner", emoji: "❤️",
   } },
+  { name: "reaction-missing-emoji-refused", raw: {
+    type: "event", event: "reaction", cursor: 13, thread: "main", message: "message_1", by: "owner",
+  } },
   { name: "reaction-cleared", raw: {
     type: "event", event: "reaction", cursor: 13, thread: "main", message: "message_1", by: "owner", emoji: null,
   } },
