@@ -21,6 +21,8 @@ struct ThreadsSheet: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .focused($searchFocused)
+                    .submitLabel(.done)
+                    .onSubmit { searchFocused = false }
                 if !model.searchQuery.isEmpty {
                     Button {
                         model.searchQuery = ""
@@ -70,6 +72,7 @@ struct ThreadsSheet: View {
                 }
             }
         }
+        .scrollDismissesKeyboard(.interactively)
         .padding(.horizontal, 20)
         .padding(.top, 18)
         .padding(.bottom, 12)

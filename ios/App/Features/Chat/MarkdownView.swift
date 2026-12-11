@@ -96,6 +96,7 @@ private struct CodeCard: View {
 
     @Environment(\.palette) private var palette
     @State private var copied = false
+    @State private var wrapped = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -108,6 +109,11 @@ private struct CodeCard: View {
 
                 Spacer(minLength: 8)
 
+                Button { wrapped.toggle() } label: {
+                    Image(systemName: "text.line.first.and.arrowtriangle.forward")
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel(wrapped ? "Show original lines" : "Wrap code")
                 Button(action: copy) {
                     Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
                         .font(.caption.weight(.medium))
@@ -127,12 +133,12 @@ private struct CodeCard: View {
                 .fill(palette.border)
                 .frame(height: 0.5)
 
-            ScrollView(.horizontal, showsIndicators: false) {
+            ScrollView(wrapped ? [] : .horizontal) {
                 Text(code)
                     .font(Typography.code)
                     .foregroundStyle(palette.ink)
                     .textSelection(.enabled)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .fixedSize(horizontal: !wrapped, vertical: true)
                     .padding(12)
             }
         }

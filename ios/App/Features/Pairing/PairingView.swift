@@ -148,7 +148,7 @@ struct PairingView: View {
                     }
                     .buttonStyle(.plain)
 
-                    Text("A completely local demo. No gateway or network is used.")
+                    Text("A completely local demo. No gateway is contacted and no credentials are saved.")
                         .font(.caption2)
                         .foregroundStyle(palette.secondaryInk)
                         .multilineTextAlignment(.center)

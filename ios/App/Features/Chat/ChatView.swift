@@ -39,6 +39,13 @@ struct ChatView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
+                    if case .message(let first) = model.selectedThread.items.first {
+                        Text(first.sentAt.formatted(date: .abbreviated, time: .omitted))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.secondaryInk)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                    }
                     ForEach(model.selectedThread.items) { item in
                         ConversationRow(item: item)
                             .frame(maxWidth: Layout.conversationMaxWidth, alignment: .leading)
@@ -46,24 +53,25 @@ struct ChatView: View {
                     }
 
                     Color.clear
-                        .frame(height: 1)
+                        .frame(height: 20)
                         .id(bottomID)
                 }
                 .padding(.horizontal, Layout.gutter)
                 .padding(.top, 8)
-                .padding(.bottom, 20)
+
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
             .onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.contentSize.height - (geometry.contentOffset.y + geometry.containerSize.height) <= 48
+                geometry.contentSize.height + geometry.contentInsets.bottom - (geometry.contentOffset.y + geometry.containerSize.height) <= 4
             } action: { _, atBottom in
                 isPinned = atBottom
                 showJumpToLatest = !atBottom
             }
             .onChange(of: TimelineKey(
                 threadID: model.selectedThreadID,
-                itemCount: model.selectedThread.items.count
+                itemCount: model.selectedThread.items.count,
+                latest: model.selectedThread.items.last
             )) { previous, current in
                 if previous.threadID != current.threadID {
                     isPinned = true
@@ -72,7 +80,7 @@ struct ChatView: View {
                         await Task.yield()
                         proxy.scrollTo(bottomID, anchor: .bottom)
                     }
-                } else if current.itemCount > previous.itemCount {
+                } else if current.latest != previous.latest || current.itemCount > previous.itemCount {
                     if isPinned {
                         scrollToBottom(proxy)
                     } else {
@@ -125,4 +133,5 @@ struct ChatView: View {
 private struct TimelineKey: Equatable {
     let threadID: String
     let itemCount: Int
+    let latest: ConversationItem?
 }

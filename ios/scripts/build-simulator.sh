@@ -17,6 +17,7 @@ fi
 xcodegen generate --spec "$IOS/project.yml" --project "$IOS"
 
 xcodebuild \
+  -jobs 2 \
   -project "$IOS/Pedellus.xcodeproj" \
   -scheme Pedellus \
   -configuration Debug \
