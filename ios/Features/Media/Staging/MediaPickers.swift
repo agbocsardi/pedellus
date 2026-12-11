@@ -1,0 +1,117 @@
+import Foundation
+import PhotosUI
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+/// Turns the platform's picker results into `PickedMedia` bytes while the source is
+/// still reachable. Every helper enforces the upload bound before anything is staged.
+///
+/// These are the pieces the app's composer buttons call; the app owns the picker
+/// presentation (`photosPicker`, `.fileImporter`, a clipboard button).
+@MainActor
+public enum MediaPickers {
+    /// Load one `PhotosPickerItem` result. Never requests library permission itself: the
+    /// system picker hands over only what the owner chose.
+    public static func photo(
+        _ item: PhotosPickerItem,
+        limits: MediaLimits = .standard
+    ) async throws -> PickedMedia {
+        let type = item.supportedContentTypes.first
+        let mimeType = type?.preferredMIMEType ?? "application/octet-stream"
+        let data: Data?
+        do {
+            data = try await item.loadTransferable(type: Data.self)
+        } catch {
+            throw MediaError.unreadableData
+        }
+        guard let data, !data.isEmpty else { throw MediaError.unreadableData }
+        guard data.count <= limits.uploadBytes else { throw MediaError.fileTooLarge(limit: limits.uploadBytes) }
+        let ext = type?.preferredFilenameExtension ?? MediaName.fileExtension(for: mimeType)
+        let name = "Photo.\(ext)"
+        return PickedMedia(name: name, mimeType: mimeType, data: data)
+    }
+
+    /// Load up to `maxAttachments` photo picks, keeping per-item failures so the app can
+    /// show one honest line per refused file instead of dropping the batch.
+    public static func photos(
+        _ items: [PhotosPickerItem],
+        limits: MediaLimits = .standard
+    ) async -> [Result<PickedMedia, MediaError>] {
+        var results: [Result<PickedMedia, MediaError>] = []
+        for item in items.prefix(limits.maxAttachments) {
+            do {
+                results.append(.success(try await photo(item, limits: limits)))
+            } catch let error as MediaError {
+                results.append(.failure(error))
+            } catch {
+                results.append(.failure(.unreadableData))
+            }
+        }
+        return results
+    }
+
+    /// Copy one `.fileImporter` result inside its security scope. Nothing keeps the
+    /// picker's URL after this returns, so no access scope outlives the read.
+    public static func importedFile(
+        at url: URL,
+        limits: MediaLimits = .standard
+    ) throws -> PickedMedia {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isDirectoryKey])
+        if values?.isDirectory == true { throw MediaError.unreadableData }
+        if let size = values?.fileSize, size > limits.uploadBytes {
+            throw MediaError.fileTooLarge(limit: limits.uploadBytes)
+        }
+
+        var readData: Data?
+        var coordinationError: NSError?
+        var readError: Error?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { readURL in
+            do {
+                readData = try Data(contentsOf: readURL, options: [])
+            } catch {
+                readError = error
+            }
+        }
+        if coordinationError != nil || readError != nil { throw MediaError.unreadableData }
+        guard let data = readData, !data.isEmpty else { throw MediaError.unreadableData }
+        guard data.count <= limits.uploadBytes else { throw MediaError.fileTooLarge(limit: limits.uploadBytes) }
+
+        let name = url.lastPathComponent.isEmpty ? "File" : url.lastPathComponent
+        let mimeType = MediaName.mimeType(forName: name)
+        return PickedMedia(name: name, mimeType: mimeType, data: data)
+    }
+
+    /// The clipboard's image, if it has one. Reading the pasteboard is a user action: the
+    /// app calls this from its paste button, never at load.
+    public static func clipboardImage(limits: MediaLimits = .standard) throws -> PickedMedia? {
+        let pasteboard = UIPasteboard.general
+        guard pasteboard.hasImages else { return nil }
+        let candidates: [(UTType, String)] = [
+            (.png, "image/png"),
+            (.jpeg, "image/jpeg"),
+            (.heic, "image/heic"),
+            (.gif, "image/gif"),
+            (.webP, "image/webp"),
+        ]
+        for (type, mimeType) in candidates {
+            guard let data = pasteboard.data(forPasteboardType: type.identifier), !data.isEmpty else { continue }
+            guard data.count <= limits.uploadBytes else { throw MediaError.fileTooLarge(limit: limits.uploadBytes) }
+            let name = "Pasted Image.\(MediaName.fileExtension(for: mimeType))"
+            return PickedMedia(name: name, mimeType: mimeType, data: data)
+        }
+        return nil
+    }
+
+    /// The `PhotosPicker` selection bound the app should pass (`maxSelectionCount`).
+    public static func selectionLimit(_ limits: MediaLimits = .standard) -> Int {
+        limits.maxAttachments
+    }
+
+    /// The `.fileImporter` content types the composer accepts: any file, because a file
+    /// is delivered as bytes and the gateway decides what the agent can read.
+    public static func fileImporterTypes() -> [UTType] { [.item] }
+}
