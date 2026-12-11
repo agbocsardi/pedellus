@@ -408,6 +408,20 @@ public actor DurableStore {
         }.first
     }
 
+    /// Reactions and unread state outlive the page of raw events being rendered.
+    public func transcriptMetadata(thread: ThreadId) throws -> (latest: Int64, reactions: [String: String]) {
+        guard Wire.validThreadId(thread) else { return (0, [:]) }
+        let latest = try db.scalar(
+            "SELECT cursor FROM durable_events WHERE thread = ? AND event IN ('message','divider','question','thread') ORDER BY cursor DESC LIMIT 1",
+            [.text(thread)]
+        ) { $0.int64(0) } ?? 0
+        let rows = try db.query(
+            "SELECT message_id, emoji FROM reactions WHERE thread = ? AND emoji IS NOT NULL",
+            [.text(thread)]
+        ) { ($0.text(0), $0.text(1)) }
+        return (latest, Dictionary(uniqueKeysWithValues: rows))
+    }
+
     /// The owner's shared read cursor for a thread: the highest `read.upTo` the gateway sent.
     public func readCursor(thread: ThreadId) throws -> Int64? {
         guard Wire.validThreadId(thread) else { return nil }
