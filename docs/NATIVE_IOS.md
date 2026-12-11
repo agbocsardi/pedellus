@@ -109,7 +109,7 @@ blindly retried. Advertised commands only. Unknown outcomes stay honest.
 
 Each delegated implementation runs in its own worktree with
 `pi/opencode-go/deepseek-v4.1-flash` (high). Each integration waits for an independent
-fresh `pi/openai-codex/gpt-6-luna` review. Keep findings and verification claims
+fresh `codex/gpt-6-luna` review. Keep findings and verification claims
 specific; a successful build is not evidence that interaction polish is finished.
 
 ## Later milestones

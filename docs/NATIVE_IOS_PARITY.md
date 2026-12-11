@@ -91,5 +91,5 @@ appropriate isolated verification. Never connect to the production gateway.
   app wiring in tight feature slices. No worker edits another's owned files.
 
 Implementation: `pi/opencode-go/deepseek-v4.1-flash` high. Fresh independent review:
-`pi/openai-codex/gpt-6-luna`. Reviews happen in each implementation worktree before
+`codex/gpt-6-luna`. Reviews happen in each implementation worktree before
 integration. Parent owns this inventory and final integration/verification.

@@ -28,7 +28,7 @@
 - Continued on clean `ios-app`; confirmed local Xcode 27.2 and XcodeGen.
 - Owner selected iOS 26+, free Apple ID and possible AltStore Classic installation.
 - Implementation model: Pi DeepSeek v4.1 Flash high, tightly scoped worktrees;
-  independent review model: Pi GPT-6 Luna.
+  independent review model: Codex GPT-6 Luna (owner updated provider).
 - Replaced historical blanket parity claims with the current protocol contract;
   no production connections, entitlement assumptions or implicit notification setup.
 - No linked vault note found; private notes were not created or copied into Git.
@@ -39,3 +39,8 @@
 - Owner requires one-device-at-a-time runtime testing, parent only. All six
   workers were steered to forbid simulator spawning/launching (including implicit
   test boots). Initial `simctl list devices booted` showed no booted devices.
+
+- Parent resumed on Codex; all six implementation workers recovered and steered.
+  New independent reviews use `codex/gpt-6-luna`; no worker-owned device checks.
+- Added TypeScript-generated protocol fixtures as an independent native decoder
+  oracle; native test integration follows the core foundation.
