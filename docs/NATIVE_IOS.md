@@ -1,0 +1,120 @@
+# Native iOS client
+
+## Decision — 2026-12-11
+
+Build a personal-use **iOS 26+ SwiftUI app** in `ios/`, alongside the PWA.
+The gateway and PWA remain independent; npm and Linux deployments acquire no
+Swift dependency. This is another surface for the existing app channel, not
+another harness or a replacement for the PWA.
+
+Use a free Apple ID initially. One app target; no APNs, App Groups, shared
+Keychain groups, extensions, iCloud or background-execution promises. Do not
+change the production gateway or connect to it during development.
+
+The normative contract remains `pwa/protocol/v2.md` / `v2.ts`, backed by
+`docs/APP.md`. The old `pwa/docs/native-ios/ARCHITECTURE.md` is historical:
+its route names, authentication sketch and proposed relay are not implemented
+contracts. Ordinary native HTTP/WebSocket requests can carry the device cookie;
+full native parity, especially push, is not already implemented.
+
+## Design direction
+
+A calm little companion, not a generic glass chat demo. Port the PWA's visual
+identity, but use native safe areas, keyboard physics, sheets and accessibility.
+
+- Warm canvas `#F7F6F3`, white cards, ink `#22211E`, secondary `#6E6C64`,
+  hairlines `#E3E1D9`, teal `#0E7A6A`, outgoing bubbles `#0E7A6A` / white.
+- Forest dark canvas `#171917`, cards `#212422`, ink `#EAE8E2`, secondary
+  `#9A988F`, hairlines `#2E322F`, teal `#4FBFA9`, outgoing `#2B7D6F` / `#F1FBF8`.
+- SF Rounded for titles, SF Pro for prose, SF Mono for code; Dynamic Type,
+  selectable text, 44pt minimum interactive targets, VoiceOver labels.
+- Compact header: expressive steel/brass robot, agent name and honest connection
+  subtitle, explicit thread/settings buttons. No fake availability dot.
+- Assistant prose rests directly on the canvas; owner messages use soft teal
+  bubbles with a restrained asymmetric corner and quiet delivery captions.
+  Notices are distinct, centered, and never impersonate assistant replies.
+- Floating rounded composer on a card surface, hairline and soft shadow, generous
+  text inset, teal send circle. Empty composer becomes Stop only during live work;
+  text can still be queued while a turn is running. No nonfunctional mic/attach
+  buttons. Preserve drafts by thread. Sending produces a small haptic, not a show.
+- Bottom safe-area inset owns composer placement; interactive keyboard dismissal.
+  Pin live text only when already at the bottom, otherwise keep reading position
+  and offer a labelled jump-to-latest pill. Do not animate every streaming token.
+- Pairing is welcoming: large robot, rounded title, short explanation, visibly
+  labelled gateway/code/device fields, monospaced code, useful fixed errors.
+  Never display or log the device token. Pairing has no unsolicited network work.
+- Native sheets for threads/settings/commands. Confirm destructive local unpairing,
+  including unsent drafts. Respect Reduce Motion; no perpetual ornamental animation.
+- A deliberately local demo mode may showcase realistic chat without a server;
+  it must be visibly labelled, never pretend a send reached a gateway, and cannot
+  obtain credentials or connect to production.
+
+## Architecture for the first milestone
+
+`ios/project.yml` is the XcodeGen source of truth; build through `ios/scripts/`.
+A local `ios/Packages/PedellusCore` Swift package owns wire parsing, pairing,
+storage and transport. SwiftUI views observe a main-actor app model.
+
+Use platform SQLite (`SQLite3`) for transactional durable storage rather than
+adding GRDB before there is a concrete need. Store only explicitly decoded known
+durable fields. Ephemeral previews/status/activity/model/login data are memory
+only. A single atomic transaction advances events, projections, outbox receipts
+and the resume checkpoint. Acks never pass a refused/unknown durable event or a
+failed transaction. Cursor values are positive JavaScript-safe integers, not
+necessarily contiguous. Persist all seven durable event kinds even if the first
+UI does not expose every action; never silently ack unsupported history.
+
+Pairing requires an HTTPS origin with no userinfo, query, fragment or non-root
+path. No arbitrary HTTP/ATS bypass in the shipped app. Disable ambient cookie
+storage/cache and refuse redirects on credential-bearing/pairing requests.
+Extract only `durable_device` from successful pairing, keep origin + token +
+device label in this app's Keychain (ThisDeviceOnly); never in defaults, database,
+logs or error descriptions. Do not attach the cookie to external Markdown links.
+A new pairing must not inherit another device/origin's events, cursor or outbox.
+
+One explicitly started foreground WebSocket: hello v2, bounded replay batches,
+commit-before-ack, 25s ping / 10s timeout, 1–30s reconnect backoff. Stop socket and
+cancel timers in background; fresh replay on foreground. Respect 4401 (re-pair),
+4426 (update required), 4409 (replaced; no reconnect fight). Uncertain sends retain
+their original idempotency key across relaunch/reconnect; controls are never
+blindly retried. Advertised commands only. Unknown outcomes stay honest.
+
+## Tight implementation slices
+
+1. **Core foundation:** package; safe v2 decoding/validators; SQLite event/outbox
+   transactions and projections; HTTPS pairing + Keychain credentials. Small
+   regression tests for integrity/auth boundaries. No app UI or transport yet.
+2. **Foreground connection:** URLSession WebSocket lifecycle, replay/ack fencing,
+   outbox drain and receipts, ephemeral snapshots and advertised controls. Exercise
+   against a dedicated synthetic listener on an ephemeral port, never production.
+3. **Native shell:** XcodeGen app, palette/robot/pairing, chat/threads/composer,
+   settings/commands, labelled local demo, build and simulator launch.
+
+Each delegated implementation runs in its own worktree with
+`pi/opencode-go/deepseek-v4.1-flash` (high). Each integration waits for an independent
+fresh `pi/openai-codex/gpt-6-luna` review. Keep findings and verification claims
+specific; a successful build is not evidence that interaction polish is finished.
+
+## Later milestones
+
+- Full thread creation/forks/rename/archive, shared reads, question answers,
+  durable reactions, activity details, task controls and model-confirmation UI.
+- Uploads and native file/image/audio viewers, voice notes, sandboxed artifacts.
+- Realtime voice calls with bounded playback, echo cancellation and barge-in.
+- Custom avatar manifests, QR pairing, iPad layout, App Intents and optional
+  extensions only after verifying free provisioning capabilities.
+- Native push needs separate gateway support plus appropriate provisioning;
+  no ntfy relay or APNs is silently installed as part of this app.
+
+## Free-account installation
+
+Simulator builds require no account. For an iPhone, Xcode Personal Team signing
+is the first direct route. AltStore Classic is an alternative for importing an
+IPA and refreshing it through AltServer. Free-account apps expire after seven
+days and Apple limits active sideloaded apps to three. iOS 16+ requires Developer
+Mode. Confirm an actual IPA/import on the owner's phone before claiming support;
+no Apple ID, signing team, profile or signing secret belongs in this repo.
+
+Official references (checked 2026-12-11):
+- [AltStore Classic getting started](https://faq.altstore.io/altstore-classic/your-altstore)
+- [AltServer/macOS installation and Developer Mode](https://faq.altstore.io/altstore-classic/how-to-install-altstore-macos)
