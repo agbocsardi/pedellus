@@ -8,8 +8,7 @@ import SwiftUI
 /// Every row shows a tool name, its state and a duration. There are no arguments,
 /// results or error strings to show: the wire's step model has none.
 ///
-/// `now` is passed in for a step that is missing its end time; the app can render
-/// with any fixed date and this view never reads a clock by itself.
+/// Supply a fixed date for previews. Live durations update only while visible.
 public struct ConversationActivityDisclosure: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.conversationAppearance) private var appearance
@@ -18,9 +17,9 @@ public struct ConversationActivityDisclosure: View {
     @State private var detailStepID: String?
 
     private let activity: ConversationActivity
-    private let now: Date
+    private let now: Date?
 
-    public init(activity: ConversationActivity, now: Date = Date()) {
+    public init(activity: ConversationActivity, now: Date? = nil) {
         self.activity = activity
         self.now = now
     }
@@ -101,7 +100,7 @@ public struct ConversationActivityDisclosure: View {
         let shown = detailStepID == step.id
         let timing = step.state == .running
             ? "running"
-            : ConversationActivityDuration.label(startedAt: step.startedAt, endedAt: step.endedAt, now: now)
+            : ConversationActivityDuration.label(startedAt: step.startedAt, endedAt: step.endedAt, now: now ?? Date())
         return Button {
             detailStepID = shown ? nil : step.id
         } label: {
@@ -151,14 +150,13 @@ public struct ConversationActivityDisclosure: View {
     private func detail(_ step: ConversationActivityStep) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             detailRow("Outcome", stateWord(step.state))
-            detailRow(
-                "Duration",
-                ConversationActivityDuration.label(
-                    startedAt: step.startedAt,
-                    endedAt: step.endedAt,
-                    now: now
-                )
-            )
+            if step.state == .running, now == nil {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    detailRow("Duration", ConversationActivityDuration.label(startedAt: step.startedAt, endedAt: step.endedAt, now: context.date))
+                }
+            } else {
+                detailRow("Duration", ConversationActivityDuration.label(startedAt: step.startedAt, endedAt: step.endedAt, now: now ?? Date()))
+            }
             detailRow("Started", stamp(step.startedAt))
             detailRow("Ended", step.endedAt.map(stamp) ?? "—")
         }

@@ -285,6 +285,7 @@ public struct ConversationTasksSheet: View {
     }()
 
     private func reload() async {
+        phase = .loading
         generation &+= 1
         let mine = generation
         let thread = threadID
