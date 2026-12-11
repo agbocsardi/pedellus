@@ -12,6 +12,7 @@ final class AppModel {
         case demo
     }
 
+    var avatarLoader: CustomAvatarLoader?
     let agentName = "Pedellus"
 
     private(set) var session: Session

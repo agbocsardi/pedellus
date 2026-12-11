@@ -14,8 +14,8 @@ change the production gateway or connect to it during development.
 **Device budget:** only the parent agent runs simulator/device checks, on **one
 simulator at a time**. Implementation and review subagents must not create,
 clone, boot or launch devices or Simulator.app, including test commands that
-implicitly boot a simulator. Generic simulator builds, SDK typechecking and
-host-side tests are allowed. Parent serializes all runtime checks and shuts down
+implicitly boot a simulator. Only the parent runs generic builds, SDK typechecks and
+host-side tests. Parent serializes all runtime checks and shuts down
 its test device when done; leave unrelated user devices alone.
 
 **Resource budget (updated after the display hang):** at most four active agents

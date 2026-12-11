@@ -40,34 +40,34 @@ public struct MediaPalette: Sendable, Equatable {
 
     /// Warm canvas, white cards, ink `#22211E`, teal `#0E7A6A`.
     public static let pwaLight = MediaPalette(
-        background: Color(hex: 0xF7F6F3),
-        card: Color(hex: 0xFFFFFF),
-        foreground: Color(hex: 0x22211E),
-        muted: Color(hex: 0xECEBE5),
-        mutedForeground: Color(hex: 0x6E6C64),
-        border: Color(hex: 0xE3E1D9),
-        primary: Color(hex: 0x0E7A6A),
-        primaryForeground: Color(hex: 0xFFFFFF),
-        bubble: Color(hex: 0x0E7A6A),
-        bubbleInk: Color(hex: 0xFFFFFF),
-        amber: Color(hex: 0x8C6519),
-        destructive: Color(hex: 0xB3403A)
+        background: Color(mediaHex: 0xF7F6F3),
+        card: Color(mediaHex: 0xFFFFFF),
+        foreground: Color(mediaHex: 0x22211E),
+        muted: Color(mediaHex: 0xECEBE5),
+        mutedForeground: Color(mediaHex: 0x6E6C64),
+        border: Color(mediaHex: 0xE3E1D9),
+        primary: Color(mediaHex: 0x0E7A6A),
+        primaryForeground: Color(mediaHex: 0xFFFFFF),
+        bubble: Color(mediaHex: 0x0E7A6A),
+        bubbleInk: Color(mediaHex: 0xFFFFFF),
+        amber: Color(mediaHex: 0x8C6519),
+        destructive: Color(mediaHex: 0xB3403A)
     )
 
     /// Forest canvas, cards `#212422`, ink `#EAE8E2`, teal `#4FBFA9`.
     public static let pwaDark = MediaPalette(
-        background: Color(hex: 0x171917),
-        card: Color(hex: 0x212422),
-        foreground: Color(hex: 0xEAE8E2),
-        muted: Color(hex: 0x2A2D2B),
-        mutedForeground: Color(hex: 0x9A988F),
-        border: Color(hex: 0x2E322F),
-        primary: Color(hex: 0x4FBFA9),
-        primaryForeground: Color(hex: 0x0F201B),
-        bubble: Color(hex: 0x2B7D6F),
-        bubbleInk: Color(hex: 0xF1FBF8),
-        amber: Color(hex: 0xD9AD55),
-        destructive: Color(hex: 0xE0756E)
+        background: Color(mediaHex: 0x171917),
+        card: Color(mediaHex: 0x212422),
+        foreground: Color(mediaHex: 0xEAE8E2),
+        muted: Color(mediaHex: 0x2A2D2B),
+        mutedForeground: Color(mediaHex: 0x9A988F),
+        border: Color(mediaHex: 0x2E322F),
+        primary: Color(mediaHex: 0x4FBFA9),
+        primaryForeground: Color(mediaHex: 0x0F201B),
+        bubble: Color(mediaHex: 0x2B7D6F),
+        bubbleInk: Color(mediaHex: 0xF1FBF8),
+        amber: Color(mediaHex: 0xD9AD55),
+        destructive: Color(mediaHex: 0xE0756E)
     )
 
     /// The PWA palette for a system appearance, before any app injection.
@@ -77,7 +77,7 @@ public struct MediaPalette: Sendable, Equatable {
 }
 
 private extension Color {
-    init(hex: UInt32) {
+    init(mediaHex hex: UInt32) {
         self.init(
             .sRGB,
             red: Double((hex >> 16) & 0xFF) / 255,

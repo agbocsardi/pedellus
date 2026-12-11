@@ -3,7 +3,7 @@ import UIKit
 
 /// A wrapping row layout for attachment chips, so several files share a bubble width
 /// instead of forcing a column.
-public struct MediaFlowLayout: Layout {
+public struct MediaFlowLayout: SwiftUI.Layout {
     public var horizontalSpacing: CGFloat
     public var verticalSpacing: CGFloat
 

@@ -2,8 +2,8 @@
 
 - [x] Create `ios-app` branch and settle repo location / target / signing constraints.
 - [x] Record design and tight implementation scopes in `docs/NATIVE_IOS.md`.
-- [ ] Core: protocol, safe pairing/Keychain, transactional event store and outbox.
-- [ ] Independent Luna core review; fix findings before integrating.
+- [x] Core: protocol, safe pairing/Keychain, transactional event store and outbox.
+- [x] Independent Luna core review; fix findings before integrating.
 - [ ] Foreground WebSocket: replay, ack fences, reconnect, outbox, controls.
 - [ ] Independent Luna transport review; fix findings before integrating.
 - [ ] Native app: design system, avatar, pairing, chat, threads, composer, settings.
@@ -12,13 +12,13 @@
 - [x] Tell all six workers: no simulator/device creation, boot or launch; carry rule into reviews.
 - [ ] Document verified build/install steps and remaining functionality honestly.
 - [ ] Owner follow-up: install on iPhone via Xcode or AltStore Classic; verify refresh.
-- [ ] Full parity inventory: `docs/NATIVE_IOS_PARITY.md` (owner-expanded scope).
+- [x] Full parity inventory: `docs/NATIVE_IOS_PARITY.md` (owner-expanded scope).
 - [ ] Exact PWA custom-avatar loading/rendering, all states and safe cache.
 - [ ] Full thread operations/forks/search/reads, cards/tasks/reactions/model controls.
 - [ ] Media uploads/picks/private viewers/artifact sandbox/voice-note recording.
 - [ ] Realtime native voice calls, admission/setup confirmations and audio lifecycle.
 - [ ] Wire all independently reviewed modules into live app; verify parity inventory.
-- [ ] Document free-ID notification gap; no implicit relay or paid entitlement.
+- [x] Document free-ID notification gap; no implicit relay or paid entitlement.
 - [ ] Optional beyond-parity native integrations only after provisioning checks.
 
 ## Session log
@@ -51,3 +51,8 @@
   parent control. Core, media and voice resumed as source-only workers first.
 - Avatar implementation reviewed by Codex Luna: fix SVG render-failure fallback
   and bound network transfers before integration; runtime checks remain pending.
+- Merged independently reviewed Core, Voice, Avatar, Conversation, Media and
+  visual shell after fixes. Core passed 32 Swift tests and 19 PWA fixtures.
+  Avatar passed 158 checks. Media host checks and feature SDK typechecks passed.
+  The combined target now includes the modules and shared robot icon. Live
+  transport, wiring, runtime testing and parity acceptance remain separate.

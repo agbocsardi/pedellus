@@ -31,7 +31,7 @@ struct SettingsSheet: View {
                     Text("Notifications")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(palette.ink)
-                    Text("Not available in this build. Push needs separate gateway support and provisioning.")
+                    Text("Keep the web app installed for Web Push. This free Apple ID build catches up when you open it and cannot wake for messages.")
                         .font(.caption)
                         .foregroundStyle(palette.secondaryInk)
                         .fixedSize(horizontal: false, vertical: true)

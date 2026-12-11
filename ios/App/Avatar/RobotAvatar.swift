@@ -1,15 +1,5 @@
 import SwiftUI
 
-/// The six expressive states of the built-in robot, matching `Avatar.tsx`.
-enum AvatarState: String, CaseIterable, Sendable {
-    case idle
-    case queued
-    case thinking
-    case tool
-    case error
-    case offline
-}
-
 /// The steel-and-brass robot ported from the PWA's 64×64 vector composition.
 /// Two frames per state, switched crisply; no tweening or perpetual bounce.
 /// Reduce Motion keeps the expressive hold frame.
