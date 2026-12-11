@@ -109,6 +109,7 @@ public final class VoiceNoteRecorder: NSObject, ObservableObject {
         guard recorder == nil, phase != .requestingPermission, phase != .recording else { return }
         phase = .requestingPermission
         let granted = await Self.requestPermission()
+        guard phase == .requestingPermission else { throw MediaError.cancelled }
         guard granted else {
             phase = .failed(.microphoneDenied)
             throw MediaError.microphoneDenied
