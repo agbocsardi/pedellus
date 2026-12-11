@@ -26,7 +26,7 @@ struct MediaDraftStrip: View {
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity)
-                        .accessibilityLiveRegion(.polite)
+                        .onAppear { AccessibilityNotification.Announcement(notice).post() }
                 }
                 if !picks.isEmpty {
                     strip(picks)

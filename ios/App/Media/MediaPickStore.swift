@@ -113,6 +113,7 @@ actor MediaPickStore {
         }
 
         let kept = Self.bounded(valid)
+        removeFiles(keeping: kept.map(\.fileName))
         save(kept)
         return kept
     }
@@ -154,7 +155,7 @@ actor MediaPickStore {
         protect(destination)
     }
 
-    /// Write the index for `picks` and delete copies it no longer references.
+    /// Only prune during initial load. A concurrent import may be awaiting its index update.
     ///
     /// Returns false when the index could not be written: the picks and their files stay
     /// usable for this session, but a relaunch would not restore them.
@@ -174,7 +175,6 @@ actor MediaPickStore {
         } catch {
             return false
         }
-        removeFiles(keeping: picks.map(\.fileName))
         return true
     }
 

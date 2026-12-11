@@ -1,3 +1,4 @@
+import SwiftUI
 import Foundation
 import Observation
 import PhotosUI
@@ -81,17 +82,17 @@ struct MediaRecording: Equatable, Sendable {
 /// Wiring (one instance per app, constructed beside `MediaServices`):
 ///
 /// ```swift
-/// let composer = MediaComposer(services: media)
+/// let composer = MediaComposer(services: media, pairingDirectory: directory)
 /// // send: ids in pick order, or throws while a pick has no id yet
 /// let ids = try await composer.uploadIDs(thread: thread)
 /// // after the outbox entry carrying those ids is saved:
-/// composer.didEnqueue(thread: thread)
+/// composer.didEnqueue(thread: thread, uploadIDs: ids)
 /// ```
 ///
 /// - `hasPicks(thread:)` / `picks(thread:)` drive the send button and the draft strip.
 /// - `uploadIDs(thread:)` uploads anything still staged and hands out the ids in order. It
 ///   throws (keeping every pick) rather than returning a partial list.
-/// - `didEnqueue(thread:)` is the handoff: the send owns the ids from then on, so the picks
+/// - `didEnqueue(thread:uploadIDs:)` is the handoff: the send owns the ids from then on, so the picks
 ///   and their private copies go.
 /// - `threadDidChange(to:)`, `appDidEnterBackground()` and `writeAccessLost()` end a
 ///   recording honestly and keep what it captured as a pick for the thread it belonged to.
@@ -100,7 +101,7 @@ struct MediaRecording: Equatable, Sendable {
 @MainActor
 @Observable
 final class MediaComposer {
-    private let services: MediaServices
+    let services: MediaServices
     private let limits = MediaLimits.standard
     private let store: MediaPickStore?
 
@@ -109,6 +110,7 @@ final class MediaComposer {
     private(set) var notice: String?
     private(set) var recording: MediaRecording?
 
+    private var startingMicrophone = false
     private var recordingThread: String?
     private var mirrorTask: Task<Void, Never>?
     private var sendTasks: [String: Task<[String], Error>] = [:]
@@ -117,9 +119,10 @@ final class MediaComposer {
     private var loadTask: Task<Void, Never>?
     /// Bumped by `clearAll()`: work started for a previous session must not land.
     private var generation = 0
+    private var closed = false
 
-    init(services: MediaServices) {
-        let store = try? MediaPickStore()
+    init(services: MediaServices, pairingDirectory: URL) {
+        let store = try? MediaPickStore(directory: pairingDirectory)
         self.services = services
         self.store = store
         self.notice = store == nil ? MediaError.storageFull.ownerMessage() : nil
@@ -145,6 +148,9 @@ final class MediaComposer {
     /// Photo-library picks (the system picker hands over only what the owner chose, so
     /// this never asks for library permission).
     func addPhotos(_ items: [PhotosPickerItem], thread: String) async {
+        let started = generation
+        await loadTask?.value
+        guard started == generation, !closed else { return }
         guard !items.isEmpty else { return }
         var room = room(for: thread)
         guard room > 0 else {
@@ -173,11 +179,14 @@ final class MediaComposer {
                 problems.append(error.ownerMessage())
             }
         }
-        finishAdding(staged, thread: thread, problems: problems)
+        finishAdding(staged, started: started, thread: thread, problems: problems)
     }
 
     /// Files from the document picker, copied inside their security scope.
     func addFiles(at urls: [URL], thread: String) async {
+        let started = generation
+        await loadTask?.value
+        guard started == generation, !closed else { return }
         guard !urls.isEmpty else { return }
         var room = room(for: thread)
         guard room > 0 else {
@@ -208,11 +217,14 @@ final class MediaComposer {
                 problems.append(MediaError.unreadableData.ownerMessage(name: name))
             }
         }
-        finishAdding(staged, thread: thread, problems: problems)
+        finishAdding(staged, started: started, thread: thread, problems: problems)
     }
 
     /// The clipboard's image, read only because the owner tapped Paste.
     func addPastedImage(thread: String) async {
+        let started = generation
+        await loadTask?.value
+        guard started == generation, !closed else { return }
         guard room(for: thread) > 0 else {
             notice = roomProblem
             return
@@ -234,7 +246,7 @@ final class MediaComposer {
         let outcome = await stage(picked)
         switch outcome {
         case .success(let pick):
-            finishAdding([pick], thread: thread, problems: [])
+            finishAdding([pick], started: started, thread: thread, problems: [])
         case .failure(let error):
             notice = error.ownerMessage(name: picked.name)
         }
@@ -290,7 +302,8 @@ final class MediaComposer {
                 throw (error as? MediaError) ?? MediaError.network
             }
         }
-        let task = Task { try await self.resolveUploadIDs(thread: thread) }
+        let snapshot = picks(thread: thread)
+        let task = Task { try await self.resolveUploadIDs(thread: thread, snapshot: snapshot) }
         sendTasks[thread] = task
         do {
             let ids = try await task.value
@@ -305,9 +318,14 @@ final class MediaComposer {
     /// The send that carried these ids is queued: the outbox owns them now, so the picks
     /// and their private copies go. Nothing is dropped before this call, which is what
     /// keeps a failed send from losing its files.
-    func didEnqueue(thread: String) {
-        let sent = picksByThread[thread] ?? []
-        picksByThread[thread] = nil
+    func didEnqueue(thread: String, uploadIDs: [String]) {
+        let ids = Set(uploadIDs)
+        let sent = picks(thread: thread).filter { pick in
+            guard let id = pick.uploadID else { return false }
+            return ids.contains(id.rawValue)
+        }
+        let consumed = Set(sent.map(\.localID))
+        picksByThread[thread]?.removeAll { consumed.contains($0.localID) }
         notice = nil
         scheduleSave()
         guard !sent.isEmpty else { return }
@@ -326,13 +344,18 @@ final class MediaComposer {
 
     /// The microphone prompt happens here, on the owner's tap, never at launch.
     func startRecording(thread: String) async {
-        guard recording == nil, !services.recorder.isRecording else { return }
+        await loadTask?.value
+        guard !closed, !startingMicrophone, recording == nil, !services.recorder.isRecording else { return }
+        startingMicrophone = true
+        defer { startingMicrophone = false }
         notice = nil
         recordingThread = thread
         recording = MediaRecording(thread: thread, phase: .starting, elapsed: 0, level: 0)
         startMirroring()
         do {
             try await services.recorder.start(threadID: thread)
+        } catch MediaError.cancelled {
+            return
         } catch let error as MediaError {
             abandonRecording()
             notice = error.ownerMessage()
@@ -388,6 +411,7 @@ final class MediaComposer {
         recording = nil
         recordingThread = nil
         stopMirroring()
+        if services.recorder.phase == .requestingPermission { services.recorder.cancel() }
         guard let draft = services.recorder.threadDidChange(to: thread) else { return }
         let hint = VoiceNoteStopReason.threadChange.hint
         notice = hint
@@ -401,6 +425,7 @@ final class MediaComposer {
         recording = nil
         recordingThread = nil
         stopMirroring()
+        if services.recorder.phase == .requestingPermission { services.recorder.cancel() }
         guard let draft = services.recorder.appDidEnterBackground() else { return }
         let hint = VoiceNoteStopReason.background.hint
         notice = hint
@@ -413,6 +438,7 @@ final class MediaComposer {
         recording = nil
         recordingThread = nil
         stopMirroring()
+        if services.recorder.phase == .requestingPermission { services.recorder.cancel() }
         guard let draft = services.recorder.writeAccessLost() else { return }
         let hint = VoiceNoteStopReason.writeAccess.hint
         notice = hint
@@ -422,6 +448,7 @@ final class MediaComposer {
     /// Forget every pick, private copy and upload. Unpairing, a new pairing, or returning to
     /// the pairing screen calls this so one session's files can never reach another's.
     func clearAll() {
+        closed = true
         generation += 1
         loadTask?.cancel()
         loadTask = nil
@@ -452,7 +479,7 @@ final class MediaComposer {
         _ picked: PickedMedia,
         duration: TimeInterval? = nil
     ) async -> Result<MediaPick, MediaError> {
-        guard let store else { return .failure(.storageFull) }
+        guard !closed, let store else { return .failure(.storageFull) }
         guard picked.byteCount > 0 else { return .failure(.unreadableData) }
         guard picked.byteCount <= limits.uploadBytes else {
             return .failure(.fileTooLarge(limit: limits.uploadBytes))
@@ -489,9 +516,9 @@ final class MediaComposer {
         let startGeneration = generation
         defer {
             draft.delete()
-            services.recorder.clearDraft()
+            if services.recorder.draft?.url == draft.url { services.recorder.clearDraft() }
         }
-        guard let store else {
+        guard !closed, let store else {
             notice = MediaError.storageFull.ownerMessage()
             return
         }
@@ -512,7 +539,10 @@ final class MediaComposer {
             notice = MediaError.storageFull.ownerMessage()
             return
         }
-        guard generation == startGeneration else { return }
+        guard !closed, generation == startGeneration else {
+            await store.delete(fileNames: [fileName])
+            return
+        }
         let pick = MediaPick(
             localID: localID,
             fileName: fileName,
@@ -524,16 +554,20 @@ final class MediaComposer {
             stagedAt: Date(),
             state: .staged
         )
-        add([pick], thread: thread)
+        guard add([pick], thread: thread) else { return }
         if let hint {
             notice = hint
         }
-        startEagerUpload(pick)
+        if hint == nil { startEagerUpload(pick) }
     }
 
-    private func finishAdding(_ staged: [MediaPick], thread: String, problems: [String]) {
+    private func finishAdding(_ staged: [MediaPick], started: Int, thread: String, problems: [String]) {
         if !staged.isEmpty {
-            add(staged, thread: thread)
+            guard started == generation else {
+                Task { await store?.delete(fileNames: staged.map(\.fileName)) }
+                return
+            }
+            guard add(staged, thread: thread) else { return }
             for pick in staged {
                 startEagerUpload(pick)
             }
@@ -545,11 +579,23 @@ final class MediaComposer {
         }
     }
 
-    private func add(_ staged: [MediaPick], thread: String) {
+    private func add(_ staged: [MediaPick], thread: String) -> Bool {
+        let all = picksByThread.values.flatMap { $0 }
+        let threads = picksByThread.values.filter { !$0.isEmpty }.count
+        guard !closed, staged.count <= room(for: thread),
+              hasPicks(thread: thread) || threads < MediaPickStore.Bounds.threads,
+              all.count + staged.count <= MediaPickStore.Bounds.picks,
+              (all + staged).reduce(0, { $0 + $1.byteCount }) <= MediaPickStore.Bounds.bytes
+        else {
+            Task { await store?.delete(fileNames: staged.map(\.fileName)) }
+            notice = "Attachment storage is full. Send or remove pending files first."
+            return false
+        }
         var list = picksByThread[thread] ?? []
         list.append(contentsOf: staged)
         picksByThread[thread] = list
         scheduleSave()
+        return true
     }
 
     private func room(for thread: String) -> Int {
@@ -578,6 +624,9 @@ final class MediaComposer {
     }
 
     private func upload(_ pick: MediaPick) async throws -> MediaUploadID {
+        guard !closed, picksByThread.values.contains(where: { $0.contains(where: { $0.localID == pick.localID }) }) else {
+            throw MediaError.cancelled
+        }
         guard let store else { throw MediaError.storageFull }
         guard let url = store.fileURL(forFileName: pick.fileName) else {
             throw MediaError.missingFile
@@ -611,20 +660,18 @@ final class MediaComposer {
         }
     }
 
-    private func resolveUploadIDs(thread: String) async throws -> [String] {
+    private func resolveUploadIDs(thread: String, snapshot: [MediaPick]) async throws -> [String] {
         var ids: [String] = []
-        for pick in picksByThread[thread] ?? [] {
+        for pick in snapshot {
             if let done = pick.uploadID {
                 ids.append(done.rawValue)
                 continue
             }
             ids.append(try await upload(pick).rawValue)
         }
-        let localIDs = (picksByThread[thread] ?? []).map(\.localID)
-        if !localIDs.isEmpty {
-            // The send owns these ids from here; only `didEnqueue` may release them.
-            await services.uploader.own(localIDs)
-        }
+        guard !closed, !Task.isCancelled,
+              picks(thread: thread).map(\.localID) == snapshot.map(\.localID)
+        else { throw MediaError.cancelled }
         return ids
     }
 
@@ -632,6 +679,7 @@ final class MediaComposer {
         for (thread, list) in picksByThread {
             guard let index = list.firstIndex(where: { $0.localID == localID }) else { continue }
             var updated = list
+            if case .uploading = state, updated[index].uploadID != nil { return }
             updated[index].state = state
             picksByThread[thread] = updated
             return
@@ -771,7 +819,9 @@ final class MediaComposer {
         }
         while let snapshot = pendingSave {
             pendingSave = nil
-            await store.save(snapshot)
+            if !(await store.save(snapshot)), !closed {
+                notice = "Attachments could not be saved for later. Keep the app open."
+            }
         }
         saving = false
     }
