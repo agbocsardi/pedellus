@@ -44,3 +44,10 @@
   New independent reviews use `codex/gpt-6-luna`; no worker-owned device checks.
 - Added TypeScript-generated protocol fixtures as an independent native decoder
   oracle; native test integration follows the core foundation.
+- Paused all workers after a macOS WindowServer watchdog hang; partial edits
+  remain preserved in their worktrees. The report did not establish the trigger.
+- Owner authorized resumption with 3–4 agents. Budget is now four active agents
+  total, including the parent, and every compiler/build/test runs serially under
+  parent control. Core, media and voice resumed as source-only workers first.
+- Avatar implementation reviewed by Codex Luna: fix SVG render-failure fallback
+  and bound network transfers before integration; runtime checks remain pending.

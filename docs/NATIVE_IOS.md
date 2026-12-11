@@ -18,6 +18,11 @@ implicitly boot a simulator. Generic simulator builds, SDK typechecking and
 host-side tests are allowed. Parent serializes all runtime checks and shuts down
 its test device when done; leave unrelated user devices alone.
 
+**Resource budget (updated after the display hang):** at most four active agents
+including the parent. Subagents edit and review source only; the parent runs all
+compilation, typechecks and tests serially, with bounded compiler parallelism.
+No subagent may start a build or a check that invokes a compiler.
+
 The normative contract remains `pwa/protocol/v2.md` / `v2.ts`, backed by
 `docs/APP.md`. The old `pwa/docs/native-ios/ARCHITECTURE.md` is historical:
 its route names, authentication sketch and proposed relay are not implemented
