@@ -1,0 +1,158 @@
+# iOS client
+
+The native companion is an iOS 26+ SwiftUI app for the existing app channel. Its
+scope, design direction and implementation slices are in
+`../docs/NATIVE_IOS.md`; the wire contract is `../pwa/protocol/v2.md` /
+`../pwa/protocol/v2.ts`, backed by `../docs/APP.md`.
+
+This slice (1) is the foundation only: a local Swift package with wire parsing,
+transactional storage and pairing. It has no WebSocket transport, no uploads and
+no SwiftUI app yet, and it never talks to a running gateway by itself.
+
+## Layout
+
+```
+ios/
+  Packages/PedellusCore/          local Swift package (iOS 26 / macOS for swift test)
+    Sources/PedellusCore/
+      Wire/                       v2 models, validators, decoding, request encoding
+      Storage/                    platform SQLite event store, projections, outbox, drafts
+      Pairing/                    origin validation, POST /v1/pair, keychain credential
+    Tests/PedellusCoreTests/      small regression tests for the integrity boundaries
+  scripts/test-core.sh            swift test (host, no simulator)
+```
+
+The package builds and tests on macOS through `scripts/test-core.sh`; it needs no
+simulator, no gateway and no credentials. Do not point it at the production
+gateway.
+
+## Wire layer (`Wire/*`)
+
+- `DurableEvent` is a typed enum of the seven durable kinds (`message`, `settled`,
+  `divider`, `thread`, `question`, `reaction`, `read`). Every model holds only
+  fields v2 defines, so unknown fields are dropped and never persisted.
+- `WireDecoder.frame(_:responseOp:)` classifies one server frame:
+  `.durable`, `.ephemeral` (memory-only `preview`/`status`/`activity`/`model`/
+  `login`), `.response` (typed per request op), `.refused` or `.ignored`.
+  A refused frame carries its cursor when it had a well-formed one:
+  - a known durable kind whose required fields are missing or malformed is
+    refused (never stored, never acked past);
+  - an unknown event name **with** a cursor is refused (a newer gateway's durable
+    kind);
+  - an unknown name without a cursor is ignored, like any non-durable frame.
+- `ClientRequest` encodes every request op in v2 (`hello` … `task.cancel`,
+  including push ops) and validates the protocol's bounds before producing bytes;
+  a bad field throws `WireError.invalidField`.
+- `Wire` holds the v2 bounds and the pure field validators, matching v2.ts
+  semantics: device labels and agent names are bounded in UTF-16 units, thread
+  titles in code points, and the BMP/bidi/control rules are the same.
+- `SpeechTags.strip(from:)` hides `[emotion=…]`, `[pace=…]` and sound tags
+  outside code spans and fenced code blocks, mirroring
+  `pwa/app/src/speech-tags.ts`. Rendering is the caller's job; durable text keeps
+  the tags.
+
+## Storage (`Storage/*`)
+
+`DurableStore` is an actor over one platform-SQLite (`SQLite3`) connection. It
+keeps the durable event log keyed by cursor, materialised projections
+(messages joined from split parts, threads, questions, reactions, read state,
+device-local view marks), the persistent send outbox, per-thread drafts and the
+resume checkpoint.
+
+```swift
+let store = try DurableStore(path: path)                       // or resetAll() for a new pairing
+let outcome = try await store.commit(events, safeCheckpoint: safeCursor)
+// outcome.checkpoint is the resume cursor; outcome.outboxUpdates are moved sends
+try await store.enqueueSend(key: thread:text:attachments:)
+try await store.markSendSent(key:)
+let messages = try await store.messages(thread: "main")         // newest 200, oldest first
+let thread = try await store.thread(id: "t_abc")                // main always exists
+let questions = try await store.questions(thread: "main", openOnly: true)
+let reaction = try await store.reaction(thread: "main", message: "m1")
+let read = try await store.readCursor(thread: "main")
+let events = try await store.events(thread: "main")             // dividers/settled history
+try await store.setDraft(thread:text:) / draft(thread:) / clearDraft(thread:)
+try await store.cacheHello(hello) / cachedHello()
+try await store.prune() / resetAll()
+```
+
+### Safe checkpoint fencing
+
+`commit(_:safeCheckpoint:)` stores events, projections and outbox receipts in one
+transaction. It does **not** automatically resume from the highest stored cursor:
+a transport may store cursor 7 and 9 while refusing an unknown or malformed
+cursor 8, and resuming from 9 would skip 8 forever. The caller passes
+`safeCheckpoint` = the highest cursor it may resume from (the greatest stored
+cursor below any refused frame). Storing and checkpointing are one transaction,
+so a crash cannot leave the checkpoint above its data; the store refuses a
+checkpoint it never stored and then fails closed. Omitting `safeCheckpoint`
+stores events without moving the fence, and `advanceSafeCheckpoint(to:)` moves
+it later. Cursors need not be contiguous, and a duplicate replay is ignored.
+
+After one failed write the actor refuses further writes (`StoreError.unavailable`)
+until the store is reopened; reads keep the last committed state.
+
+Retention (`StoreRetention(totalEvents: 10_000, messagesPerThread: 2_000)` by
+default) runs inside the same commit transaction and only drops rows at or below
+the checkpoint: the oldest log rows across all threads, and the oldest complete
+messages per thread. A split message's parts are dropped together, an incomplete
+split is never dropped, and a thread's newest log row stays. Rows above the
+checkpoint are never pruned, so a store that is never checkpointed only grows;
+call `prune()` after advancing the fence. `messages(thread:limit:)` returns at
+most 200 messages per call and `events(thread:limit:)` at most 200 events.
+
+The store never holds a credential: the token lives only in the keychain.
+
+## Pairing (`Pairing/*`)
+
+- `GatewayOrigin(parsing:)` accepts only an `https:` root origin with a host and
+  no userinfo, query or fragment (`/` is allowed). `http:`, non-root paths and
+  anything else throw `PairingError.invalidOrigin`.
+- `PairClient(origin:)` validates the normalized code (8 characters from
+  `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`, case-insensitive input) and the label
+  locally, then POSTs `/v1/pair` with no cookies and no cache. It accepts only
+  `204`, extracts only the `durable_device` cookie value, and refuses any
+  redirect (the task delegate returns `nil`, and a response whose URL moved is
+  refused as well). `400`, `401`, `429` map to `PairingError.rejected`; other
+  statuses never leak the body or headers.
+- `PairCredential` carries origin, token and label; its description and debug
+  description print `<redacted>` instead of the token.
+- `KeychainCredentialStore` keeps one generic-password item
+  (`app.pedellus.device` / `active`) with
+  `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, not synchronizable, in the
+  data protection keychain. Loads are validated; a corrupt item throws
+  `PairingError.corruptCredential`. `delete()` supports local unpairing.
+
+Pairing a different origin or device must not inherit local history: call
+`resetAll()` on the store (or open a fresh database file) before saving a new
+credential. There is no automatic migration between credentials.
+
+## Tests
+
+```sh
+ios/scripts/test-core.sh          # swift test, host only, no simulator
+```
+
+The tests cover malformed/unknown durable handling and field bounds, speech-tag
+stripping, every request op's encoding, the atomic store/checkpoint/outbox
+behaviour (including the refused-middle-cursor relaunch case and retention), and
+the pairing boundaries (origin validation, cookie extraction, redirect refusal,
+redacted credentials, keychain round-trip through a test backend).
+
+## Known limits in this slice
+
+- No WebSocket transport, replay/ack loop, ping, reconnect or outbox draining;
+  those arrive with slice 2. `ClientRequest`/`WireDecoder`/`DurableStore` are the
+  intended building blocks.
+- No uploads, push subscription, voice, tasks UI or file previews; their request
+  ops and reply models exist, but no client code calls them.
+- `tasks`/`threads` replies are decoded but not cached; tasks are fetched per
+  request in the contract.
+- The keychain is exercised through an in-memory backend in tests; the real
+  keychain item is not written by the test suite (it needs the app's
+  entitlement/identity).
+- Pairing is tested through an injected transport, so no TLS server and no ATS
+  behaviour are covered; the shipped transport is a plain ephemeral
+  `URLSession` with cookies and caching off.
+- Retention drops old chat history at or below the checkpoint; a store that never
+  checkpoints has no bound.
