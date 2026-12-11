@@ -5,8 +5,11 @@
 // including throwaway VAPID keys: pushes are really sent (with web-push) to
 // the stored subscription whenever an answer or notice is produced for a
 // device without an open stream. NO_PUSH=1 makes push look unconfigured.
+// TLS_CERT/TLS_KEY serve the same handler over HTTPS for the native fixture.
 import { randomBytes, randomInt } from "node:crypto";
+import { readFileSync } from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import { crc32, deflateSync } from "node:zlib";
 import { generateVAPIDKeys, sendNotification, setVapidDetails } from "web-push";
 import { WebSocketServer } from "ws";
@@ -20,10 +23,31 @@ const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const REPLAY_BATCH = 500;
 const MAX_MESSAGE_PARTS = 64;
 const IDLE_ARCHIVE_MS = Number(process.env.IDLE_ARCHIVE_MS ?? 14 * 24 * 60 * 60 * 1000);
+// TLS_CERT/TLS_KEY serve the handler over HTTPS with a supplied certificate pair,
+// which the native fixture (ios/scripts/native-mock.mjs) needs; plain HTTP on
+// loopback stays the default. Web Push has no native client, so TLS fixture mode
+// leaves it unconfigured instead of making throwaway VAPID keys.
+const TLS_CERT = process.env.TLS_CERT;
+const TLS_KEY = process.env.TLS_KEY;
+if ((TLS_CERT === undefined) !== (TLS_KEY === undefined)) {
+  throw new Error("TLS_CERT and TLS_KEY must be set together");
+}
+let tls = null;
+if (TLS_CERT !== undefined && TLS_KEY !== undefined) {
+  try {
+    tls = { cert: readFileSync(TLS_CERT), key: readFileSync(TLS_KEY) };
+  } catch {
+    throw new Error("TLS_CERT or TLS_KEY could not be read");
+  }
+}
+// NATIVE_FIXTURE=1 adds the synthetic custom-avatar routes the native app fixture uses.
+const NATIVE_FIXTURE = process.env.NATIVE_FIXTURE === "1";
+/** One machine-readable startup line, for scripts that need the real port. */
+const STARTUP_PREFIX = "__mock_startup__";
 // Push is on by default, with throwaway VAPID keys made at start. Set NO_PUSH=1
 // to make `push.key`/`push.subscribe` answer `unsupported`, like a gateway
 // without push configured.
-const PUSH = process.env.NO_PUSH !== "1";
+const PUSH = process.env.NO_PUSH !== "1" && tls === null;
 const PUSH_ENDPOINT_MAX = 2_048;
 const PUSH_P256DH_MAX = 128;
 const PUSH_AUTH_MAX = 64;
@@ -57,6 +81,37 @@ const ARTIFACT_CSP =
   "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; " +
   "style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; " +
   "frame-ancestors 'self'";
+// Synthetic custom avatar (docs/APP.md, "Custom avatar sprites"): the six states, each
+// with an optional second frame. Only reachable with NATIVE_FIXTURE=1.
+const AVATAR_STATES = ["idle", "queued", "thinking", "tool", "error", "offline"];
+const AVATAR_SPRITE_RE = /^(idle|queued|thinking|tool|error|offline)(-accent)?\.svg$/;
+const AVATAR_COLORS = {
+  idle: "#0E7A6A", queued: "#B8860B", thinking: "#5B5BD6",
+  tool: "#0B6FB8", error: "#C0392B", offline: "#6E6C64",
+};
+
+/** Fixed markup per state and frame: no scripts, no external refs, no filesystem. */
+function avatarSvg(state, accent) {
+  const color = AVATAR_COLORS[state];
+  const lift = accent ? 2 : 0;
+  const beacon = accent ? `<circle cx="50" cy="14" r="4" fill="${color}"/>` : "";
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" focusable="false">` +
+    `<title>native fixture avatar ${state}${accent ? " accent" : ""}</title>` +
+    `<rect width="64" height="64" rx="14" fill="${color}" opacity="0.12"/>` +
+    `<circle cx="32" cy="${32 - lift}" r="18" fill="none" stroke="${color}" stroke-width="3"/>` +
+    `<circle cx="26" cy="${27 - lift}" r="2.5" fill="${color}"/>` +
+    `<circle cx="38" cy="${27 - lift}" r="2.5" fill="${color}"/>` +
+    `<path d="M26 ${39 - lift}q6 5 12 0" fill="none" stroke="${color}" stroke-width="2.5" stroke-linecap="round"/>` +
+    beacon + `</svg>\n`;
+}
+
+const AVATAR_MANIFEST = JSON.stringify({
+  custom: true,
+  states: Object.fromEntries(AVATAR_STATES.map((state) => [state, {
+    hold: `/avatar/${state}.svg?v=1`,
+    accent: `/avatar/${state}-accent.svg?v=1`,
+  }])),
+});
 
 const pairCode =
   process.argv[2] ||
@@ -720,17 +775,53 @@ function download(req, res, url) {
   res.end(file.bytes);
 }
 
-const server = http.createServer(async (req, res) => {
+/** Synthetic avatar fixtures: unauthenticated, and only allowlisted sprite names. */
+function avatarManifest(res) {
+  const body = Buffer.from(AVATAR_MANIFEST);
+  res.writeHead(200, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": body.length,
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+  });
+  res.end(body);
+}
+
+function avatarSprite(res, name) {
+  const match = AVATAR_SPRITE_RE.exec(name);
+  if (match === null) return json(res, 404, { error: "not_found" });
+  const body = Buffer.from(avatarSvg(match[1], match[2] !== undefined));
+  res.writeHead(200, {
+    "content-type": "image/svg+xml; charset=utf-8",
+    "content-length": body.length,
+    "content-security-policy": "sandbox",
+    "x-content-type-options": "nosniff",
+    "cache-control": "public, max-age=31536000, immutable",
+  });
+  res.end(body);
+}
+
+async function handleRequest(req, res) {
   const url = new URL(req.url, "http://localhost");
   try {
     if (url.pathname === "/v1/pair" && req.method === "POST") return await pair(req, res);
     if (url.pathname === "/v1/upload" && req.method === "POST") return await upload(req, res);
     if (url.pathname.startsWith("/v1/files/") && req.method === "GET") return download(req, res, url);
+    // The avatar routes are unauthenticated like the gateway's own, and the sprite name is
+    // the only thing that is looked up: there is no filesystem route here.
+    if (NATIVE_FIXTURE && req.method === "GET" && url.pathname === "/avatar/manifest.json") {
+      return avatarManifest(res);
+    }
+    if (NATIVE_FIXTURE && req.method === "GET" && url.pathname.startsWith("/avatar/")) {
+      return avatarSprite(res, url.pathname.slice("/avatar/".length));
+    }
   } catch (err) {
     console.error("request failed", err?.message ?? "unknown");
   }
   res.writeHead(404).end();
-});
+}
+
+const server = tls === null ? http.createServer(handleRequest) : https.createServer(tls, handleRequest);
 
 // -- WebSocket: the stream ---------------------------------------------------
 
@@ -1361,7 +1452,15 @@ if (BACKLOG > 0) {
 }
 
 server.listen(PORT, "127.0.0.1", () => {
-  console.log(`mock gateway on http://127.0.0.1:${PORT} (pair code ${pairCode})`);
-  if (!PUSH) console.log("push: disabled (NO_PUSH=1)");
+  // PORT=0 means an ephemeral port, so the bound port is the only usable one.
+  const { port } = server.address();
+  const origin = `${tls === null ? "http" : "https"}://127.0.0.1:${port}`;
+  console.log(`mock gateway on ${origin} (pair code ${pairCode})`);
+  if (tls !== null) console.log("tls: supplied certificate pair");
+  if (NATIVE_FIXTURE) console.log("native fixture: synthetic avatar routes enabled");
+  if (process.env.STARTUP_JSON === "1") {
+    console.log(`${STARTUP_PREFIX} ${JSON.stringify({ origin, port, pairCode, tls: tls !== null, push: PUSH })}`);
+  }
+  if (!PUSH) console.log(`push: disabled (${process.env.NO_PUSH === "1" ? "NO_PUSH=1" : "tls fixture"})`);
   if (!VOICE) console.log("voice: disabled (NO_VOICE=1)");
 });
