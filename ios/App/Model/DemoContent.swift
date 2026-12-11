@@ -103,7 +103,7 @@ enum DemoContent {
             .message(CompanionMessage(
                 id: "m-export-reply",
                 role: .assistant,
-                text: "Got it — that's the demo export. This visual shell shows file metadata but doesn't open attachments yet.",
+                text: "I’ve got the sample export. Would you like a summary of what changed?",
                 sentAt: at(11, 6)
             )),
             .question(OwnerQuestion(

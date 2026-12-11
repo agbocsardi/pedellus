@@ -55,6 +55,10 @@ struct ChatView: View {
                     Color.clear
                         .frame(height: 20)
                         .id(bottomID)
+                        .onScrollVisibilityChange(threshold: 0.1) { visible in
+                            isPinned = visible
+                            showJumpToLatest = !visible
+                        }
                 }
                 .padding(.horizontal, Layout.gutter)
                 .padding(.top, 8)
@@ -62,12 +66,6 @@ struct ChatView: View {
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.contentSize.height + geometry.contentInsets.bottom - (geometry.contentOffset.y + geometry.containerSize.height) <= 4
-            } action: { _, atBottom in
-                isPinned = atBottom
-                showJumpToLatest = !atBottom
-            }
             .onChange(of: TimelineKey(
                 threadID: model.selectedThreadID,
                 itemCount: model.selectedThread.items.count,

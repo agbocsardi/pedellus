@@ -59,7 +59,7 @@ final class AppModel {
     }
 
     var connectionSubtitle: String {
-        session == .demo ? "Demo · local only" : "Not connected"
+        session == .demo ? "Local only" : "Not connected"
     }
 
     var avatarState: AvatarState {

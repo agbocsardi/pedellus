@@ -32,11 +32,11 @@ struct PairingView: View {
                             .font(Typography.eyebrow)
                             .tracking(1.3)
                             .foregroundStyle(palette.secondaryInk)
-                        Text("Hello, Pedellus.")
+                        Text("Welcome to Pedellus")
                             .font(Typography.pairingTitle)
                             .foregroundStyle(palette.ink)
                             .textSelection(.enabled)
-                        Text("Pair this app with your own private gateway, and your tools and conversations stay under your control.")
+                        Text("Connect to your private gateway to pick up your conversations on this iPhone.")
                             .font(.subheadline)
                             .foregroundStyle(palette.secondaryInk)
                             .fixedSize(horizontal: false, vertical: true)
@@ -132,7 +132,7 @@ struct PairingView: View {
                         Haptics.light()
                         model.enterDemo()
                     } label: {
-                        Label("Explore the design", systemImage: "sparkles")
+                        Label("Try the demo", systemImage: "sparkles")
                             .font(.body.weight(.medium))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
@@ -234,7 +234,7 @@ struct PairingView: View {
         }
 
         notice(
-            "Live pairing isn't wired in this shell yet. Nothing was sent and no credentials were saved. Choose Explore the design to preview the local demo.",
+            "Live pairing isn't wired in this shell yet. Nothing was sent and no credentials were saved. Choose Try the demo to preview the local demo.",
             tone: .information
         )
     }
