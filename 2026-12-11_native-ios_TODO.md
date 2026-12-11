@@ -8,7 +8,8 @@
 - [ ] Independent Luna transport review; fix findings before integrating.
 - [ ] Native app: design system, avatar, pairing, chat, threads, composer, settings.
 - [ ] Independent Luna app review; fix findings before integrating.
-- [ ] Build and run on an isolated simulator; check light/dark and accessibility basics.
+- [ ] Parent only: build/run checks serially on one simulator; light/dark and accessibility basics.
+- [x] Tell all six workers: no simulator/device creation, boot or launch; carry rule into reviews.
 - [ ] Document verified build/install steps and remaining functionality honestly.
 - [ ] Owner follow-up: install on iPhone via Xcode or AltStore Classic; verify refresh.
 - [ ] Full parity inventory: `docs/NATIVE_IOS_PARITY.md` (owner-expanded scope).
@@ -35,3 +36,6 @@
   explicitly requesting parallel subagents. Foundation and visual shell run in
   parallel; isolated avatar/media/voice modules follow, then reviewed wiring.
   The initial chat milestone is no longer the final scope.
+- Owner requires one-device-at-a-time runtime testing, parent only. All six
+  workers were steered to forbid simulator spawning/launching (including implicit
+  test boots). Initial `simctl list devices booted` showed no booted devices.

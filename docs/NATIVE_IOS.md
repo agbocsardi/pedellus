@@ -11,6 +11,13 @@ Use a free Apple ID initially. One app target; no APNs, App Groups, shared
 Keychain groups, extensions, iCloud or background-execution promises. Do not
 change the production gateway or connect to it during development.
 
+**Device budget:** only the parent agent runs simulator/device checks, on **one
+simulator at a time**. Implementation and review subagents must not create,
+clone, boot or launch devices or Simulator.app, including test commands that
+implicitly boot a simulator. Generic simulator builds, SDK typechecking and
+host-side tests are allowed. Parent serializes all runtime checks and shuts down
+its test device when done; leave unrelated user devices alone.
+
 The normative contract remains `pwa/protocol/v2.md` / `v2.ts`, backed by
 `docs/APP.md`. The old `pwa/docs/native-ios/ARCHITECTURE.md` is historical:
 its route names, authentication sketch and proposed relay are not implemented
