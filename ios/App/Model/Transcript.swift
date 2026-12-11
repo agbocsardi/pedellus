@@ -45,7 +45,7 @@ enum Transcript {
         let viewMark = try await store.viewMark(thread: id) ?? 0
         let sharedRead = try await store.readCursor(thread: id) ?? 0
 
-        let reactions = reactions(in: events)
+        let metadata = try await store.transcriptMetadata(thread: id)
         let sends = Dictionary(outbox.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
 
         var rows: [(cursor: Int64, item: ConversationItem)] = []
@@ -62,7 +62,7 @@ enum Transcript {
                 rows.append((stored.cursor, .notice(ConversationNotice(id: stored.id, text: stored.text))))
             case .user, .assistant:
                 if stored.role == .user, let key = stored.key { echoedKeys.insert(key) }
-                let row = message(stored, sentAt: sentAt, sends: sends, reactions: reactions)
+                let row = message(stored, sentAt: sentAt, sends: sends, reactions: metadata.reactions)
                 rows.append((stored.cursor, .message(row)))
             }
         }
@@ -97,7 +97,7 @@ enum Transcript {
             archiveReason: thread.archivedReason,
             badge: thread.badge,
             origin: thread.origin,
-            latestCursor: contentCursor(in: events),
+            latestCursor: metadata.latest,
             viewMark: viewMark,
             sharedRead: sharedRead
         )
@@ -190,35 +190,6 @@ enum Transcript {
             label: label,
             isQuiet: event.reason == .idle
         ))
-    }
-
-    /// The latest reaction per message, from events arriving oldest first. A
-    /// cleared reaction removes the badge, and an older event can never shadow a
-    /// newer one.
-    private static func reactions(in events: [DurableEvent]) -> [String: String] {
-        var latest: [String: String] = [:]
-        for event in events {
-            guard case .reaction(let reaction) = event else { continue }
-            latest[reaction.message] = reaction.emoji
-        }
-        return latest
-    }
-
-    /// The newest cursor that adds content to the thread: messages, dividers,
-    /// questions and thread details. Settled and reaction events only change a
-    /// row's state, and a `read` event is the owner's own position, so none of
-    /// them can make the thread unread.
-    private static func contentCursor(in events: [DurableEvent]) -> Int64 {
-        var latest: Int64 = 0
-        for event in events {
-            switch event {
-            case .message, .divider, .question, .thread:
-                latest = max(latest, event.cursor)
-            case .settled, .reaction, .read:
-                continue
-            }
-        }
-        return latest
     }
 
     // -- Times -----------------------------------------------------------------------------
