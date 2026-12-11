@@ -198,9 +198,8 @@ do {
         _ = try boundary.validated(request)
     }
     checkThrows("a header with a newline is refused") {
-        var request = try boundary.authenticatedRequest(path: uploadPath)
-        request.setValue("value\r\nInjected: 1", forHTTPHeaderField: "X-Test")
-        _ = try boundary.validated(request)
+        // URLRequest itself can discard invalid values before validation.
+        try MediaRequestBoundary.validateHeaders(["X-Test": "value\r\nInjected: 1"])
     }
 } catch {
     failures += 1

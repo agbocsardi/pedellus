@@ -172,6 +172,7 @@ xcrun swiftc -o /tmp/media-host-checks \
   ios/Features/Media/Core/MediaRequestBoundary.swift \
   ios/Features/Media/Core/MediaSessionDelegates.swift \
   ios/Features/Media/Artifacts/ArtifactPolicy.swift \
+  ios/Features/Media/Staging/StagedMediaStore.swift \
   ios/Features/Media/Staging/PickedMedia.swift \
   ios/Features/Media/Upload/MediaUploader.swift \
   ios/Features/Media/HostChecks/main.swift \
@@ -198,9 +199,6 @@ requests and never contacts a gateway.
 * The artifact card shows a static preview tile, not a live mini-render of the document;
   the full-screen viewer is the sandboxed renderer. Live in-chat preview can be wired
   later with the same `artifactData` + `ArtifactWebView` pieces.
-* `PhotosPickerItem.loadTransferable(Data.self)` reads a picked item into memory before
-  the 20 MiB bound can be applied (the bound is enforced immediately after). Very large
-  photo-library videos are better refused by the app's own picker configuration.
 * Offline upload queue persistence, outbox retries and the send/attachment handoff are
   app/Core wiring; this folder only provides the per-pick upload state machine and its
   accepted-id ownership rules.

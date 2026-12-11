@@ -76,14 +76,18 @@ public struct MediaRequestBoundary: Sendable {
             throw MediaError.untrustedRequest
         }
         if let headers = request.allHTTPHeaderFields {
-            for (name, value) in headers {
-                guard !name.isEmpty,
-                      name.rangeOfCharacter(from: .controlCharacters) == nil,
-                      value.rangeOfCharacter(from: .newlines) == nil
-                else { throw MediaError.untrustedRequest }
-            }
+            try Self.validateHeaders(headers)
         }
         return request
+    }
+
+    static func validateHeaders(_ headers: [String: String]) throws {
+        for (name, value) in headers {
+            guard !name.isEmpty,
+                  name.rangeOfCharacter(from: .controlCharacters) == nil,
+                  value.rangeOfCharacter(from: .newlines) == nil
+            else { throw MediaError.untrustedRequest }
+        }
     }
 
     /// Ask the app's factory for an authenticated request and validate it.

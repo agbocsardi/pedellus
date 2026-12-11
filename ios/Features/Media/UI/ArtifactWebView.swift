@@ -54,6 +54,7 @@ public struct ArtifactWebView: UIViewRepresentable {
     public func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
+        configuration.dataDetectorTypes = []
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         if let ruleList {
@@ -67,7 +68,6 @@ public struct ArtifactWebView: UIViewRepresentable {
         webView.scrollView.backgroundColor = backgroundColor
         webView.allowsBackForwardNavigationGestures = false
         webView.allowsLinkPreview = false
-        webView.dataDetectorTypes = []
         webView.isInspectable = false
         context.coordinator.loadedHTML = html
         webView.loadHTMLString(html, baseURL: nil)
@@ -87,7 +87,7 @@ public struct ArtifactWebView: UIViewRepresentable {
         public func webView(
             _ webView: WKWebView,
             decidePolicyFor navigationAction: WKNavigationAction,
-            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+            decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
         ) {
             let allowed = ArtifactPolicy.allowsNavigation(
                 to: navigationAction.request.url,
@@ -99,7 +99,7 @@ public struct ArtifactWebView: UIViewRepresentable {
         public func webView(
             _ webView: WKWebView,
             decidePolicyFor navigationResponse: WKNavigationResponse,
-            decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+            decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void
         ) {
             let allowed = ArtifactPolicy.allowsResponse(
                 url: navigationResponse.response.url,
@@ -139,7 +139,7 @@ public struct ArtifactWebView: UIViewRepresentable {
             _ webView: WKWebView,
             runJavaScriptAlertPanelWithMessage message: String,
             initiatedByFrame frame: WKFrameInfo,
-            completionHandler: @escaping () -> Void
+            completionHandler: @escaping @MainActor @Sendable () -> Void
         ) {
             completionHandler()
         }
@@ -148,7 +148,7 @@ public struct ArtifactWebView: UIViewRepresentable {
             _ webView: WKWebView,
             runJavaScriptConfirmPanelWithMessage message: String,
             initiatedByFrame frame: WKFrameInfo,
-            completionHandler: @escaping (Bool) -> Void
+            completionHandler: @escaping @MainActor @Sendable (Bool) -> Void
         ) {
             completionHandler(false)
         }
@@ -158,7 +158,7 @@ public struct ArtifactWebView: UIViewRepresentable {
             runJavaScriptTextInputPanelWithPrompt prompt: String,
             defaultText: String?,
             initiatedByFrame frame: WKFrameInfo,
-            completionHandler: @escaping (String?) -> Void
+            completionHandler: @escaping @MainActor @Sendable (String?) -> Void
         ) {
             completionHandler(nil)
         }
@@ -167,7 +167,7 @@ public struct ArtifactWebView: UIViewRepresentable {
             _ webView: WKWebView,
             runOpenPanelWith parameters: WKOpenPanelParameters,
             initiatedByFrame frame: WKFrameInfo,
-            completionHandler: @escaping ([URL]?) -> Void
+            completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void
         ) {
             completionHandler(nil)
         }

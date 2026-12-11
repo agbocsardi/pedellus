@@ -1,8 +1,24 @@
+import CoreTransferable
 import Foundation
 import PhotosUI
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+
+private struct PhotoTransfer: Transferable {
+    let data: Data
+    let type: UTType?
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image) { file in
+            let handle = try FileHandle(forReadingFrom: file.file)
+            defer { try? handle.close() }
+            let limit = MediaLimits.standard.uploadBytes
+            let data = try handle.read(upToCount: limit + 1) ?? Data()
+            return PhotoTransfer(data: data, type: UTType(filenameExtension: file.file.pathExtension))
+        }
+    }
+}
 
 /// Turns the platform's picker results into `PickedMedia` bytes while the source is
 /// still reachable. Every helper enforces the upload bound before anything is staged.
@@ -17,16 +33,18 @@ public enum MediaPickers {
         _ item: PhotosPickerItem,
         limits: MediaLimits = .standard
     ) async throws -> PickedMedia {
-        let type = item.supportedContentTypes.first
-        let mimeType = type?.preferredMIMEType ?? "application/octet-stream"
-        let data: Data?
+        let transfer: PhotoTransfer?
         do {
-            data = try await item.loadTransferable(type: Data.self)
+            transfer = try await item.loadTransferable(type: PhotoTransfer.self)
         } catch {
             throw MediaError.unreadableData
         }
-        guard let data, !data.isEmpty else { throw MediaError.unreadableData }
-        guard data.count <= limits.uploadBytes else { throw MediaError.fileTooLarge(limit: limits.uploadBytes) }
+        guard let transfer, !transfer.data.isEmpty else { throw MediaError.unreadableData }
+        let data = transfer.data
+        let limit = min(limits.uploadBytes, MediaLimits.standard.uploadBytes)
+        guard data.count <= limit else { throw MediaError.fileTooLarge(limit: limit) }
+        let type = transfer.type ?? item.supportedContentTypes.first
+        let mimeType = type?.preferredMIMEType ?? "application/octet-stream"
         let ext = type?.preferredFilenameExtension ?? MediaName.fileExtension(for: mimeType)
         let name = "Photo.\(ext)"
         return PickedMedia(name: name, mimeType: mimeType, data: data)
