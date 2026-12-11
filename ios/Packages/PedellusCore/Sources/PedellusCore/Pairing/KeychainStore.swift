@@ -100,11 +100,15 @@ struct SystemKeychain: KeychainBackend {
     }
 
     func write(service: String, account: String, data: Data) throws {
-        // Replace, so the accessibility and synchronizable attributes always apply.
-        try delete(service: service, account: account)
-        var attributes = baseQuery(service: service, account: account)
-        attributes[kSecValueData] = data
-        attributes[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let query = baseQuery(service: service, account: account)
+        let values: [CFString: Any] = [
+            kSecValueData: data,
+            kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let updated = SecItemUpdate(query as CFDictionary, values as CFDictionary)
+        if updated == errSecSuccess { return }
+        guard updated == errSecItemNotFound else { throw PairingError.keychain(updated) }
+        var attributes = query.merging(values) { _, value in value }
         attributes[kSecAttrSynchronizable] = false
         let status = SecItemAdd(attributes as CFDictionary, nil)
         guard status == errSecSuccess else { throw PairingError.keychain(status) }

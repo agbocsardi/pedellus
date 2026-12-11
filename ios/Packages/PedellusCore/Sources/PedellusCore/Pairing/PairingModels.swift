@@ -90,7 +90,7 @@ public struct GatewayOrigin: Sendable, Hashable, CustomStringConvertible {
     }
 
     /// The pairing endpoint on this origin.
-    public var pairURL: URL? { URL(string: "v1/pair", relativeTo: url) }
+    public var pairURL: URL? { URL(string: "v1/pair", relativeTo: url)?.absoluteURL }
 
     public var description: String {
         if let port { return "https://\(host):\(port)/" }

@@ -35,7 +35,7 @@ private func expectInvalid(_ request: ClientRequest, _ field: String) {
      "text":"hello","at":"2026-12-11T10:00:00Z","key":"k1","omitted":3,
      "attachments":[{"id":"f_aaaaaaaaaaaaaaaaaaaaaa","name":"a.png","type":"image/png","size":10,
                      "kind":"image","preview":{"width":640,"height":480}}],
-     "steps":[{"id":"s1","tool":"read","state":"done","startedAt":"t0","endedAt":"t1"}],
+     "steps":[{"id":"s1","tool":"read","state":"done","startedAt":"2026-12-11T09:59:58Z","endedAt":"2026-12-11T09:59:59.112Z"}],
      "part":{"i":0,"n":2},"unknownField":"dropped"}
     """#)
     guard case .message(let text) = message else {
@@ -51,7 +51,7 @@ private func expectInvalid(_ request: ClientRequest, _ field: String) {
     #expect(text.attachments?.first?.preview == PixelSize(width: 640, height: 480))
     #expect(text.attachments?.first?.kind == .image)
     #expect(text.steps?.first?.state == .done)
-    #expect(text.wireObject["unknownField"] == nil)
+    #expect(message.wireObject["unknownField"] == nil)
 
     let settled = try durable(#"""
     {"type":"event","event":"settled","cursor":8,"thread":"main","key":"k1","outcome":"failed","reason":"rate_limit"}

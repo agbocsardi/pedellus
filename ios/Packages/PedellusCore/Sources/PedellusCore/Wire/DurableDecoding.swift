@@ -114,6 +114,16 @@ extension AttachmentInfo {
 }
 
 extension ActivityStep {
+    private static func timestamp(_ value: String?) -> String? {
+        guard let value else { return nil }
+        for fractional in [false, true] {
+            if (try? Date.ISO8601FormatStyle(includingFractionalSeconds: fractional).parse(value)) != nil {
+                return value
+            }
+        }
+        return nil
+    }
+
     /// Well-formed steps, bounded; anything malformed is dropped.
     public static func parseList(_ raw: Any?) -> [ActivityStep] {
         guard let items = Field.array(raw) else { return [] }
@@ -122,13 +132,13 @@ extension ActivityStep {
                   let id = Field.id(fields["id"]),
                   let tool = Field.id(fields["tool"]),
                   let stateText = fields.string("state"), let state = State(rawValue: stateText),
-                  let startedAt = fields.string("startedAt") else { return nil }
+                  let startedAt = timestamp(fields.string("startedAt")) else { return nil }
             return ActivityStep(
                 id: Wire.truncate(id, utf16: Wire.Limit.activityStepIdChars),
                 tool: Wire.truncate(tool, utf16: Wire.Limit.activityToolChars),
                 state: state,
                 startedAt: startedAt,
-                endedAt: fields.string("endedAt")
+                endedAt: timestamp(fields.string("endedAt"))
             )
         }
     }
@@ -194,7 +204,7 @@ extension DurableEvent {
         case "reaction":
             guard let message = Field.id(raw["message"]), raw.string("by") == "owner" else { return nil }
             let emoji: String?
-            if raw["emoji"] == nil || raw["emoji"] is NSNull {
+            if raw["emoji"] is NSNull {
                 emoji = nil
             } else if let text = raw.string("emoji"), Wire.isReaction(text) {
                 emoji = text
