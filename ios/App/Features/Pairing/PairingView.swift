@@ -101,18 +101,27 @@ struct PairingView: View {
                         .stroke(palette.border, lineWidth: 1)
                 )
                 .shadow(color: palette.shadow, radius: 18, x: 0, y: 8)
+                .disabled(model.isPairing)
 
                 VStack(spacing: 10) {
                     Button(action: connect) {
-                        Text("Connect securely")
-                            .font(.body.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                            .foregroundStyle(palette.accentInk)
-                            .background(Capsule().fill(palette.accent))
+                        HStack(spacing: 8) {
+                            if model.isPairing {
+                                ProgressView()
+                                    .tint(palette.accentInk)
+                            }
+                            Text(model.isPairing ? "Connecting…" : "Connect securely")
+                                .font(.body.weight(.semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .foregroundStyle(palette.accentInk)
+                        .background(Capsule().fill(palette.accent))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityHint("Explains that live pairing is not wired in this shell yet")
+                    .disabled(model.isPairing)
+                    .accessibilityLabel(model.isPairing ? "Connecting to gateway" : "Connect securely")
+                    .accessibilityHint("Pairs this iPhone with your gateway over HTTPS.")
 
                     if let notice = model.pairingNotice {
                         Text(notice.text)
@@ -147,6 +156,7 @@ struct PairingView: View {
                             )
                     }
                     .buttonStyle(.plain)
+                    .disabled(model.isPairing)
 
                     Text("A completely local demo. No gateway is contacted and no credentials are saved.")
                         .font(.caption2)
@@ -198,50 +208,10 @@ struct PairingView: View {
     }
 
     private func connect() {
+        guard !model.isPairing else { return }
         focusedField = nil
-        model.pairingNotice = nil
-
-        let address = model.gatewayAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-        let device = model.deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if address.isEmpty {
-            notice("Enter your gateway's HTTPS address.", tone: .error)
-            return
-        }
-
-        guard
-            let url = URL(string: address),
-            url.scheme?.lowercased() == "https",
-            let host = url.host,
-            !host.isEmpty,
-            url.user == nil,
-            url.query == nil,
-            url.fragment == nil,
-            url.path.isEmpty || url.path == "/"
-        else {
-            notice("Use a private HTTPS address with no path, query or sign-in details.", tone: .error)
-            return
-        }
-
-        if model.pairingCode.count != 8 {
-            notice("The pairing code is eight characters. Run pedellus app pair on your gateway.", tone: .error)
-            return
-        }
-
-        if device.isEmpty {
-            notice("Give this iPhone a device name.", tone: .error)
-            return
-        }
-
-        notice(
-            "Live pairing isn't wired in this shell yet. Nothing was sent and no credentials were saved. Choose Try the demo to preview the local demo.",
-            tone: .information
-        )
-    }
-
-    private func notice(_ text: String, tone: AppModel.PairingNotice.Tone) {
-        model.setPairingNotice(text, tone: tone)
-        if tone == .error { Haptics.warning() }
+        Haptics.light()
+        Task { await model.pair() }
     }
 }
 

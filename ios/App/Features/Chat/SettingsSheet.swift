@@ -6,6 +6,7 @@ struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var confirmReturn = false
+    @State private var confirmUnpair = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -50,25 +51,16 @@ struct SettingsSheet: View {
                     )
                     .accessibilityElement(children: .combine)
 
-                    Text("Demo messages stay in memory on this device. Nothing is sent to a gateway, and no credentials are stored.")
+                    Text(storageNote)
                         .font(.caption)
                         .foregroundStyle(palette.secondaryInk)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    Button {
-                        confirmReturn = true
-                    } label: {
-                        Text("Return to pairing")
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(palette.destructive)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .stroke(palette.destructive.opacity(0.4), lineWidth: 1)
-                            )
+                    if model.session == .live {
+                        unpairButton
+                    } else {
+                        returnToPairingButton
                     }
-                    .buttonStyle(.plain)
                 }
                 .padding(.bottom, 16)
             }
@@ -98,15 +90,83 @@ struct SettingsSheet: View {
                     : "This closes the local demo. Nothing was connected to a gateway."
             )
         }
+        .confirmationDialog(
+            "Unpair this iPhone?",
+            isPresented: $confirmUnpair,
+            titleVisibility: .visible
+        ) {
+            Button("Unpair this iPhone", role: .destructive) {
+                Haptics.warning()
+                dismiss()
+                Task { await model.unpair() }
+            }
+            Button("Keep it paired", role: .cancel) {}
+        } message: {
+            Text(
+                model.hasDrafts
+                    ? "This removes the device credential and deletes this iPhone's local message store, including drafts that were never sent. Your gateway keeps its own history. You can pair again at any time."
+                    : "This removes the device credential and deletes this iPhone's local message store. Your gateway keeps its own history. You can pair again at any time."
+            )
+        }
+    }
+
+    private var storageNote: String {
+        if model.session == .live {
+            return "Messages and drafts for this pairing are stored only on this iPhone. The device token is kept in the Keychain and is never shown here."
+        }
+        return "Demo messages stay in memory on this device. Nothing is sent to a gateway, and no credentials are stored."
+    }
+
+    private var unpairButton: some View {
+        Button {
+            confirmUnpair = true
+        } label: {
+            Text("Unpair this iPhone")
+                .font(.body.weight(.medium))
+                .foregroundStyle(palette.destructive)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(palette.destructive.opacity(0.4), lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Removes this iPhone's device credential and local messages. Works offline.")
+    }
+
+    private var returnToPairingButton: some View {
+        Button {
+            confirmReturn = true
+        } label: {
+            Text("Return to pairing")
+                .font(.body.weight(.medium))
+                .foregroundStyle(palette.destructive)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(palette.destructive.opacity(0.4), lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
     }
 
     private var infoCard: some View {
         VStack(spacing: 0) {
-            SettingsRow(label: "Gateway", value: "Demo · no gateway connected")
-            rowDivider
-            SettingsRow(label: "Device", value: "This iPhone · demo")
-            rowDivider
-            SettingsRow(label: "Connection", value: "Local only")
+            if model.session == .live, let credential = model.credential {
+                SettingsRow(label: "Gateway", value: credential.origin.description)
+                rowDivider
+                SettingsRow(label: "Device", value: credential.label)
+                rowDivider
+                SettingsRow(label: "Connection", value: model.connectionSubtitle)
+            } else {
+                SettingsRow(label: "Gateway", value: "Demo · no gateway connected")
+                rowDivider
+                SettingsRow(label: "Device", value: "This iPhone · demo")
+                rowDivider
+                SettingsRow(label: "Connection", value: "Local only")
+            }
             rowDivider
             SettingsRow(label: "Appearance", value: "Follows system")
         }
