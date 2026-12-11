@@ -1,0 +1,68 @@
+import SwiftUI
+
+struct ComposerView: View {
+    let threadID: String
+    let onSend: () -> Void
+
+    @Environment(AppModel.self) private var model
+    @Environment(\.palette) private var palette
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let draft = Binding(
+            get: { model.draft(for: threadID) },
+            set: { model.updateDraft($0, for: threadID) }
+        )
+        let canSend = !model.draft(for: threadID)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .isEmpty
+
+        HStack(alignment: .bottom, spacing: 6) {
+            TextField("Message \(model.agentName)…", text: draft, axis: .vertical)
+                .lineLimit(1...5)
+                .font(Typography.prose)
+                .foregroundStyle(palette.ink)
+                .tint(palette.accent)
+                .focused($focused)
+                .submitLabel(.return)
+                .accessibilityLabel("Message")
+                .padding(.leading, 12)
+                .padding(.trailing, 2)
+                .padding(.vertical, 10)
+
+            Button {
+                guard canSend else { return }
+                onSend()
+            } label: {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(canSend ? palette.accentInk : palette.secondaryInk)
+                    .frame(width: 36, height: 36)
+                    .background(Circle().fill(canSend ? palette.accent : palette.muted))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSend)
+            .accessibilityLabel("Send message")
+        }
+        .padding(.trailing, 4)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(palette.card)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .stroke(
+                    focused ? palette.focusedComposerBorder : palette.border,
+                    lineWidth: 0.5
+                )
+        )
+        .shadow(color: palette.shadow, radius: 14, x: 0, y: 6)
+        .padding(.horizontal, Layout.gutter)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .background(palette.background)
+    }
+}
