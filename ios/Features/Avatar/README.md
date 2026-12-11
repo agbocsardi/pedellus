@@ -116,7 +116,7 @@ storage is `nil`, `httpCookieAcceptPolicy == .never`,
 and `requestCachePolicy == .reloadIgnoringLocalCacheData`, sends
 `Cache-Control: no-store`, sets no `Cookie`/`Authorization`, and refuses every
 redirect in a task delegate (the redirect target is never requested). Responses
-are downloaded to a temporary file and read only under the cache byte bounds. No
+are streamed with a byte limit and cancelled on overflow. No
 ambient cookies, no paired device token, no production connection.
 
 SVG sprites are rendered in a `WKWebView` with content JavaScript off, an empty
@@ -210,10 +210,6 @@ contacted.
 - **No cache freshness check**: a cached manifest is used as-is for first paint
   until the app calls `refresh()`; there is no TTL, timestamp or conditional
   request, matching the PWA's one-shot fetch with `no-store`.
-- **Response bounding is post-download**: bodies are downloaded to a temporary
-  file and read only within the byte bounds; a hostile gateway could still make
-  the device write an oversized temporary file before it is discarded. The
-  gateway is the owner's own server.
 - **Not wired into the app**: the app target, project file, `PedellusCore` and
   the rest of the shell belong to other workers; this folder only exposes the API
   above.

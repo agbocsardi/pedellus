@@ -88,9 +88,10 @@ public struct CustomAvatarView<Fallback: View>: View {
         accent: AvatarSpriteArtwork?
     ) -> some View {
         ZStack {
-            drawing(hold)
-            if let accent {
-                drawing(accent)
+            drawing(hold, target: sprite.hold)
+                .opacity(accent != nil && accentVisible ? 0 : 1)
+            if let accent, let target = sprite.accent {
+                drawing(accent, target: target)
                     .opacity(accentVisible ? 1 : 0)
             }
         }
@@ -101,7 +102,7 @@ public struct CustomAvatarView<Fallback: View>: View {
     }
 
     @ViewBuilder
-    private func drawing(_ artwork: AvatarSpriteArtwork) -> some View {
+    private func drawing(_ artwork: AvatarSpriteArtwork, target: AvatarSpriteTarget) -> some View {
         switch artwork.content {
         case .raster(let image):
             Image(uiImage: image)
@@ -109,7 +110,11 @@ public struct CustomAvatarView<Fallback: View>: View {
                 .interpolation(.high)
                 .scaledToFit()
         case .vector(let source):
-            AvatarSVGView(svg: source, onFailure: { [loader] in loader?.report(.svgRenderFailed) })
+            AvatarSVGView(svg: source, onFailure: {
+                failed.insert(target)
+                loader?.report(.svgRenderFailed)
+            })
+                .id(target)
                 .aspectRatio(1, contentMode: .fit)
         }
     }

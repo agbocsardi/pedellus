@@ -40,20 +40,18 @@ struct AvatarHTTPClient: Sendable {
         (configuration.copy() as? URLSessionConfiguration) ?? configuration
     }
 
-    /// Downloads to a temporary file and reads it only when it is within bounds,
-    /// so an oversized body cannot be buffered in memory.
     func data(for request: URLRequest, maxBytes: Int) async throws -> Data {
-        let (fileURL, response) = try await session.download(for: request)
-        defer { try? FileManager.default.removeItem(at: fileURL) }
+        let (bytes, response) = try await session.bytes(for: request)
+        defer { bytes.task.cancel() }
         guard let http = response as? HTTPURLResponse else { throw AvatarHTTPError.transport }
         guard (200...299).contains(http.statusCode) else { throw AvatarHTTPError.status }
-        let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
-        guard let size = (attributes?[.size] as? NSNumber)?.intValue, size > 0 else {
-            throw AvatarHTTPError.transport
+        guard response.expectedContentLength <= maxBytes else { throw AvatarHTTPError.tooLarge }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < maxBytes else { throw AvatarHTTPError.tooLarge }
+            data.append(byte)
         }
-        guard size <= maxBytes else { throw AvatarHTTPError.tooLarge }
-        let data = try Data(contentsOf: fileURL)
-        guard !data.isEmpty, data.count <= maxBytes else { throw AvatarHTTPError.tooLarge }
+        guard !data.isEmpty else { throw AvatarHTTPError.transport }
         return data
     }
 }
