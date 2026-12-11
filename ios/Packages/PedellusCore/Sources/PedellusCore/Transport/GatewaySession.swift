@@ -92,6 +92,7 @@ public struct SessionPolicy: Sendable {
 public final class GatewaySession {
     /// The connection state, for the header subtitle and for gating owner controls.
     public private(set) var state: ConnectionState = .idle
+    public private(set) var threadVersions: [ThreadId: Int] = [:]
     /// The current `hello` result: identity, advertised commands, presets, uploads, voice.
     public private(set) var hello: HelloResult?
 
@@ -638,6 +639,7 @@ public final class GatewaySession {
         }
         guard run == runID else { return }
         lastStoredCursor = outcome.checkpoint
+        for thread in Set(events.map(\.thread)) { threadVersions[thread, default: 0] &+= 1 }
         onDurable?(events, outcome)
         await sendAck(run: run)
     }

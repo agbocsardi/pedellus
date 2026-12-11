@@ -1,16 +1,51 @@
 import SwiftUI
 
 struct ConversationRow: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.palette) private var palette
     let item: ConversationItem
 
     var body: some View {
         switch item {
         case .message(let message):
-            if message.role == .owner {
-                OwnerMessageRow(message: message)
-            } else {
-                AssistantMessageRow(message: message)
+            VStack(alignment: message.role == .owner ? .trailing : .leading, spacing: 4) {
+                if let info = message.durable, !info.steps.isEmpty || info.omittedSteps != nil {
+                    ToolSteps(steps: info.steps, omitted: info.omittedSteps)
+                }
+                if message.role == .owner {
+                    OwnerMessageRow(message: message)
+                } else if !message.text.isEmpty {
+                    AssistantMessageRow(message: message)
+                }
+                if !message.files.isEmpty {
+                    if let media = model.mediaComposer {
+                        MediaMessageAttachments(services: media.services, attachments: message.files)
+                    } else {
+                        ForEach(message.files, id: \.id) { file in
+                            Label(file.name, systemImage: "paperclip").font(.footnote)
+                        }
+                    }
+                }
+                if let reason = message.failureReason {
+                    let explanation = switch reason {
+                    case .quota: "Model quota exhausted."
+                    case .auth: "The model provider needs sign-in."
+                    case .rateLimit: "The model provider is busy. Try again later."
+                    case .model: "The model couldn’t complete the request."
+                    }
+                    Text(explanation).font(.footnote).foregroundStyle(palette.destructive)
+                }
+                if let info = message.durable {
+                    if info.complete {
+                        MessageActions(thread: model.selectedThreadID, message: message)
+                    } else {
+                        Text("Received \(info.receivedParts) of \(info.partCount) parts")
+                            .font(.footnote).foregroundStyle(palette.secondaryInk)
+                    }
+                }
             }
+        case .liveQuestion(let event):
+            LiveQuestionRow(event: event)
         case .notice(let notice):
             NoticeRow(notice: notice)
         case .divider(let divider):

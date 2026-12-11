@@ -9,6 +9,9 @@ struct ChatView: View {
     @State private var isPinned = true
     @State private var showJumpToLatest = false
 
+    @State private var readingPositions: [String: String] = [:]
+    @State private var restoringThread: String?
+
     private let bottomID = "timeline-bottom"
 
     var body: some View {
@@ -52,19 +55,33 @@ struct ChatView: View {
                             .frame(maxWidth: .infinity, alignment: .center)
                     }
 
+                    if model.session == .live {
+                        LiveTail(thread: model.selectedThreadID)
+                    }
                     Color.clear
                         .frame(height: 20)
                         .id(bottomID)
                         .onScrollVisibilityChange(threshold: 0.1) { visible in
+                            guard restoringThread == nil else { return }
+                            if visible { readingPositions[model.selectedThreadID] = nil }
                             isPinned = visible
                             showJumpToLatest = !visible
+                            if visible { markVisible() }
                         }
                 }
+                .scrollTargetLayout()
                 .padding(.horizontal, Layout.gutter)
                 .padding(.top, 8)
 
             }
             .defaultScrollAnchor(.bottom)
+            .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.1) { ids in
+                guard restoringThread == nil, !ids.contains(bottomID), !ids.isEmpty else { return }
+                let visible = Set(ids)
+                if let first = model.selectedThread.items.first(where: { visible.contains($0.id) }) {
+                    readingPositions[model.selectedThreadID] = first.id
+                }
+            }
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: TimelineKey(
                 threadID: model.selectedThreadID,
@@ -72,11 +89,19 @@ struct ChatView: View {
                 latest: model.selectedThread.items.last
             )) { previous, current in
                 if previous.threadID != current.threadID {
-                    isPinned = true
-                    showJumpToLatest = false
+                    let saved = readingPositions[current.threadID]
+                    let anchor = saved.flatMap { id in
+                        model.selectedThread.items.contains { $0.id == id } ? id : nil
+                    }
+                    restoringThread = current.threadID
+                    isPinned = anchor == nil
+                    showJumpToLatest = !isPinned
                     Task { @MainActor in
                         await Task.yield()
-                        proxy.scrollTo(bottomID, anchor: .bottom)
+                        guard model.selectedThreadID == current.threadID else { return }
+                        proxy.scrollTo(anchor ?? bottomID, anchor: anchor == nil ? .bottom : .top)
+                        restoringThread = nil
+                        if isPinned { markVisible() }
                     }
                 } else if current.latest != previous.latest || current.itemCount > previous.itemCount {
                     if isPinned {
@@ -85,6 +110,12 @@ struct ChatView: View {
                         showJumpToLatest = true
                     }
                 }
+            }
+            .onChange(of: model.previews[model.selectedThreadID]?.text) {
+                if isPinned { scrollToBottom(proxy) }
+            }
+            .onChange(of: model.selectedThread.latestCursor) {
+                if isPinned { markVisible() }
             }
             .onAppear {
                 proxy.scrollTo(bottomID, anchor: .bottom)
@@ -113,16 +144,39 @@ struct ChatView: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
-                    ComposerView(threadID: model.selectedThreadID) {
-                        guard model.sendDraft() else { return }
-                        Haptics.light()
-                        isPinned = true
-                        showJumpToLatest = false
-                        scrollToBottom(proxy)
+                    if let notice = model.liveNotice, model.session == .live {
+                        HStack {
+                            Text(notice).font(.footnote)
+                            Spacer()
+                            Button { model.liveNotice = nil } label: {
+                                Image(systemName: "xmark").frame(width: 44, height: 44)
+                            }
+                            .accessibilityLabel("Dismiss notice")
+                        }
+                        .padding(.horizontal)
+                        .background(palette.card)
+                    }
+                    if model.session == .live && (model.selectedThread.isArchived || !model.liveStatus.allowsConnection) {
+                        Text(model.selectedThread.isArchived ? "Archived · Read only" : model.liveSubtitle)
+                            .font(.callout).padding()
+                    } else {
+                        ComposerView(threadID: model.selectedThreadID) {
+                            guard model.sendDraft() else { return }
+                            Haptics.light()
+                            isPinned = true
+                            showJumpToLatest = false
+                            scrollToBottom(proxy)
+                        }
+                        .disabled(model.sendingThreads.contains(model.selectedThreadID))
                     }
                 }
             }
         }
+    }
+
+    private func markVisible() {
+        guard model.session == .live else { return }
+        model.markRead(thread: model.selectedThreadID)
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy) {

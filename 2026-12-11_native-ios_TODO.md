@@ -4,8 +4,8 @@
 - [x] Record design and tight implementation scopes in `docs/NATIVE_IOS.md`.
 - [x] Core: protocol, safe pairing/Keychain, transactional event store and outbox.
 - [x] Independent Luna core review; fix findings before integrating.
-- [ ] Foreground WebSocket: replay, ack fences, reconnect, outbox, controls.
-- [ ] Independent Luna transport review; fix findings before integrating.
+- [x] Foreground WebSocket: replay, ack fences, reconnect, outbox, controls.
+- [x] Independent Luna transport review; fix findings before integrating.
 - [ ] Native app: design system, avatar, pairing, chat, threads, composer, settings.
 - [ ] Independent Luna app review; fix findings before integrating.
 - [ ] Parent only: build/run checks serially on one simulator; light/dark and accessibility basics.
@@ -75,3 +75,8 @@
 - Remaining integration needs the live session and transcript. Provide a
   pairing-specific directory at composer creation, render committed files,
   and call didEnqueue(thread:uploadIDs:) only after the durable enqueue.
+- Merged reviewed foreground transport, pairing lifecycle and transcript. Fixed
+  sparse replay fencing, pending request handoff, safe pairing replacement and
+  durable reaction/read projection. All 40 core tests and 20 wire fixtures passed.
+  Chat now has live row adapters, tasks, receipt handling and per-thread reading
+  positions. End-to-end app validation still needs the session adapter.

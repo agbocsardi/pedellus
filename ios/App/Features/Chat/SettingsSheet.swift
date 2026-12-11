@@ -6,6 +6,7 @@ struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var confirmReturn = false
+    @State private var showTasks = false
     @State private var confirmUnpair = false
 
     var body: some View {
@@ -25,6 +26,13 @@ struct SettingsSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     infoCard
+                    if model.session == .live {
+                        Button { showTasks = true } label: {
+                            Label("Tasks in this thread", systemImage: "checklist")
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        }
+                        .sheet(isPresented: $showTasks) { ThreadTasks(thread: model.selectedThreadID) }
+                    }
 
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: "bell.slash")
