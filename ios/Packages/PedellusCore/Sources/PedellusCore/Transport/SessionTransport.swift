@@ -52,6 +52,7 @@ public struct URLSessionSessionTransport: SessionTransport {
         configuration.httpCookieAcceptPolicy = .never
         configuration.httpShouldSetCookies = false
         configuration.urlCache = nil
+        configuration.urlCredentialStorage = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.waitsForConnectivity = false
         let recorder = SessionCloseRecorder()
@@ -74,6 +75,15 @@ final class SessionCloseRecorder: NSObject, URLSessionWebSocketDelegate, @unchec
 
     private let lock = NSLock()
     private var code: Int?
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
 
     var closeCode: Int? {
         lock.lock()
@@ -150,7 +160,7 @@ final class URLSessionSessionChannel: SessionChannel, @unchecked Sendable {
         finished = true
         lock.unlock()
         guard !already else { return }
-        task.cancel(with: URLSessionWebSocketTask.CloseCode(rawValue: code) ?? .normal, reason: nil)
+        task.cancel(with: URLSessionWebSocketTask.CloseCode(rawValue: code) ?? .normalClosure, reason: nil)
         session.invalidateAndCancel()
     }
 }

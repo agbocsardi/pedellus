@@ -82,9 +82,7 @@ private final class SchedulerSwitch: SessionScheduler, @unchecked Sendable {
     }
 
     func sleep(for duration: Duration) async throws {
-        lock.lock()
-        let fires = duration <= limit
-        lock.unlock()
+        let fires = lock.withLock { duration <= limit }
         guard fires else {
             try await Task.sleep(for: .seconds(86_400))
             return
@@ -121,11 +119,12 @@ private final class FakeChannel: SessionChannel, @unchecked Sendable {
     private var code: Int?
 
     func send(_ frame: Data) async throws {
-        lock.lock()
-        let waiter = sentWaiter
-        if waiter == nil { sentFrames.append(frame) }
-        sentWaiter = nil
-        lock.unlock()
+        let waiter = lock.withLock {
+            let waiter = sentWaiter
+            if waiter == nil { sentFrames.append(frame) }
+            sentWaiter = nil
+            return waiter
+        }
         waiter?.resume(returning: frame)
     }
 
@@ -144,11 +143,12 @@ private final class FakeChannel: SessionChannel, @unchecked Sendable {
     }
 
     func close(code: Int) async {
-        lock.lock()
-        self.code = code
-        let waiter = inboxWaiter
-        inboxWaiter = nil
-        lock.unlock()
+        let waiter = lock.withLock {
+            self.code = code
+            let waiter = inboxWaiter
+            inboxWaiter = nil
+            return waiter
+        }
         waiter?.resume(throwing: SessionClosed(code: code))
     }
 
@@ -201,13 +201,14 @@ private final class FakeTransport: SessionTransport, @unchecked Sendable {
 
     func connect(_ request: URLRequest) async throws -> any SessionChannel {
         let channel = FakeChannel()
-        lock.lock()
-        connections += 1
-        self.request = request
-        let waiter = self.waiter
-        if waiter == nil { channels.append(channel) }
-        self.waiter = nil
-        lock.unlock()
+        let waiter = lock.withLock {
+            connections += 1
+            self.request = request
+            let waiter = self.waiter
+            if waiter == nil { channels.append(channel) }
+            self.waiter = nil
+            return waiter
+        }
         waiter?.resume(returning: channel)
         return channel
     }
@@ -364,11 +365,11 @@ private final class SessionHarness {
     let channel = try await withDeadline { await transport.nextChannel() }
     let hello = try await h.nextFrame(channel)
 
-    channel.deliver(helloReply(hello["id"] as? String ?? "", head: 3))
+    channel.deliver(helloReply(hello["id"] as? String ?? "", head: 9))
     channel.deliver(message(cursor: 1, text: "one", id: "m1"))
     // A durable kind this build does not know: never stored, never acked past.
-    channel.deliver(unknownDurable(cursor: 2))
-    channel.deliver(message(cursor: 3, text: "three", id: "m3"))
+    channel.deliver(unknownDurable(cursor: 7))
+    channel.deliver(message(cursor: 9, text: "three", id: "m3"))
     channel.deliver(status())
 
     let ack = try await h.nextFrame(channel)

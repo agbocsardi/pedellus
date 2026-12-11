@@ -120,6 +120,7 @@ public final class GatewaySession {
     private var requestCounter = 0
     private var pending: [String: PendingRequest] = [:]
     private var helloRequestID: String?
+    private var helloTimeout: Task<Void, Never>?
     private var receiveTask: Task<Void, Never>?
     private var pingTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
@@ -135,7 +136,7 @@ public final class GatewaySession {
     private var helloCursor: Int64?
     private var replayHead: Int64?
     private var replayWrites: [DurableEvent] = []
-    /// Highest cursor an ack may name: one below the lowest refused event of this socket.
+    /// First refused cursor. A checkpoint must name a stored event strictly below it.
     private var floor: Int64?
     private var ackFrozen = false
     /// Highest cursor this session knows is stored; the base of every safe checkpoint.
@@ -317,7 +318,9 @@ public final class GatewaySession {
             return
         }
         let resume = (try? await store.checkpoint()) ?? 0
-        lastStoredCursor = max(lastStoredCursor, resume)
+        guard run == runID, !stopped else { return }
+        lastStoredCursor = resume
+        ackedCursor = 0
 
         do {
             let opened = try await transport.connect(request)
@@ -328,7 +331,7 @@ public final class GatewaySession {
             channel = opened
             receiveLoop(run: run, channel: opened)
             pingLoop(run: run)
-            beginHello(cursor: resume > 0 ? resume : nil)
+            requestHello(cursor: resume > 0 ? resume : nil)
         } catch {
             guard run == runID, !stopped else { return }
             setState(.offline)
@@ -364,11 +367,21 @@ public final class GatewaySession {
         setState(.replaying)
         let request = ClientRequest.hello(id: nextRequestID(), cursor: cursor)
         helloRequestID = request.id
+        helloTimeout?.cancel()
+        let run = runID
+        let scheduler = self.scheduler
+        let deadline = policy.requestTimeout
+        helloTimeout = Task { @MainActor [weak self] in
+            do { try await scheduler.sleep(for: deadline) } catch { return }
+            guard let self, self.runID == run, self.helloRequestID == request.id else { return }
+            self.dropStream()
+        }
         // The write is fire-and-forget: its reply is handled inline by the receive loop, so no
         // replayed event can overtake the state the reply establishes.
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.runID == run else { return }
             if await self.writeFrame(request) { return }
+            guard self.runID == run else { return }
             self.helloRequestID = nil
         }
     }
@@ -383,7 +396,7 @@ public final class GatewaySession {
             dropStream()
             return
         }
-        guard case .ok(.hello(let result)) = reply else {
+        guard case .ok(_, .hello(let result)) = reply else {
             // A refused `hello` (or a reply with no hello body): reconnect with backoff.
             dropStream()
             return
@@ -473,10 +486,11 @@ public final class GatewaySession {
     private func handle(_ data: Data, run: Int) async {
         guard run == runID else { return }
         if data.count > policy.serverFrameBytes {
-            // Not parsed and not stored, but never a reason to drop the stream: reconnecting would
-            // only replay it again. It may have been durable, so acks stop here.
-            ackFrozen = true
-            if replaying { replayCount += 1 }
+            // The client cannot safely interpret this frame. Keep the last safe checkpoint.
+            stopped = true
+            let closing = detach()
+            Task { await closing?.close(code: 1009) }
+            setState(.updateRequired)
             return
         }
         guard let object = try? JSON.object(data) else {
@@ -491,6 +505,7 @@ public final class GatewaySession {
             // `hello` is handled inline: the replay that follows it must see its state already set.
             if id == helloRequestID {
                 helloRequestID = nil
+                helloTimeout?.cancel()
                 handleHelloResponse(object)
                 return
             }
@@ -543,7 +558,7 @@ public final class GatewaySession {
             if replaying, let refused = refusal.cursor { countReplay(cursor: refused) }
             if let refused = refusal.cursor {
                 // Never written and never acked past: the gateway keeps it for an upgraded client.
-                floor = min(floor ?? (refused - 1), refused - 1)
+                floor = min(floor ?? refused, refused)
             } else {
                 ackFrozen = true
             }
@@ -580,10 +595,9 @@ public final class GatewaySession {
 
     /// Fetch the shared thread list, then accept owner work.
     private func finishOpen(run: Int) async {
-        // No deadline: a stream that dies here resolves the request as unknown and the close path
-        // reconnects; a healthy gateway answers, like it does for the PWA.
+        guard run == runID, !stopped else { return }
         let outcome = await sendRequest(
-            ClientRequest.threads(id: nextRequestID(), query: nil), timeout: nil
+            ClientRequest.threads(id: nextRequestID(), query: nil), timeout: policy.requestTimeout
         )
         guard run == runID, !stopped else { return }
         switch outcome {
@@ -594,7 +608,7 @@ public final class GatewaySession {
             // A reply arrived, so the stream works; the shared list is unavailable for now.
             break
         case .notSent, .unknown:
-            // No reply: the close path owns what happens next.
+            dropStream()
             return
         }
         attempt = 0
@@ -607,9 +621,11 @@ public final class GatewaySession {
     /// Store durable events and advance the checkpoint in the same transaction, then ack.
     private func commit(_ events: [DurableEvent], run: Int) async {
         guard !events.isEmpty else { return }
-        let highest = events.map(\.cursor).max() ?? lastStoredCursor
         // A checkpoint only follows a cursor this store holds, and never one past a refused event.
-        let safe = min(max(lastStoredCursor, highest), floor ?? Int64.max)
+        let safe = ackFrozen ? lastStoredCursor : events.reduce(lastStoredCursor) { cursor, event in
+            guard event.cursor < (floor ?? Int64.max) else { return cursor }
+            return max(cursor, event.cursor)
+        }
         let outcome: CommitOutcome
         do {
             outcome = try await store.commit(events, safeCheckpoint: safe > 0 ? safe : nil)
@@ -620,7 +636,8 @@ public final class GatewaySession {
             ackFrozen = true
             return
         }
-        lastStoredCursor = max(lastStoredCursor, outcome.stored.max() ?? 0)
+        guard run == runID else { return }
+        lastStoredCursor = outcome.checkpoint
         onDurable?(events, outcome)
         await sendAck(run: run)
     }
@@ -635,7 +652,7 @@ public final class GatewaySession {
     /// Ack exactly what this store committed, and never past a refused event.
     private func sendAck(run: Int) async {
         guard run == runID, replayComplete, !ackFrozen, channel != nil else { return }
-        let safe = min(lastStoredCursor, floor ?? Int64.max)
+        let safe = lastStoredCursor
         guard safe > ackedCursor, Wire.isCursor(safe) else { return }
         guard await writeFrame(ClientRequest.ack(id: nextRequestID(), cursor: safe)) else { return }
         ackedCursor = safe
@@ -654,8 +671,7 @@ public final class GatewaySession {
             // Never handed to a socket: the row stays queued for the next open stream.
             return
         case .ok(.send):
-            // Durably admitted. The durable owner echo (same key) moves the row to `admitted`.
-            _ = try? await store.markSendSent(key: row.key)
+            _ = try? await store.markSendAdmitted(key: row.key)
         case .failed:
             // The gateway refused it outright: final, never resent under its key. A row already
             // ended by a durable event is left alone.
@@ -689,6 +705,7 @@ public final class GatewaySession {
     /// The peer (or the network) ended the stream.
     private func closed(run: Int, code: Int?) {
         guard run == runID else { return }
+        runID &+= 1
         clearSocketState()
         switch code ?? 0 {
         case Wire.Close.unauthorized:
@@ -722,6 +739,8 @@ public final class GatewaySession {
         receiveTask = nil
         pingTask?.cancel()
         pingTask = nil
+        helloTimeout?.cancel()
+        helloTimeout = nil
         helloRequestID = nil
         replaying = false
         replayComplete = false
@@ -757,7 +776,7 @@ public final class GatewaySession {
         guard channel != nil else { return .notSent }
         guard let data = try? request.encoded() else { return .notSent }
         let id = request.id
-        guard pending[id] == nil else { return .notSent }
+        guard pending[id] == nil, id != helloRequestID else { return .notSent }
         return await withCheckedContinuation { continuation in
             let entry = PendingRequest(op: request.op, continuation: continuation)
             pending[id] = entry
@@ -769,15 +788,13 @@ public final class GatewaySession {
 
     /// Hand one encoded request to the open socket, then arm its deadline.
     private func handOff(_ entry: PendingRequest, id: String, data: Data, timeout: Duration?) async {
-        guard pending[id] === entry, let channel = self.channel else {
-            resolve(id, outcome: .notSent)
-            return
-        }
+        guard pending[id] === entry, let channel = self.channel else { return }
+        entry.handedOff = true
         do {
             try await channel.send(data)
         } catch {
-            // Nothing was handed to the socket.
-            resolve(id, outcome: .notSent)
+            guard pending[id] === entry else { return }
+            resolve(id, outcome: .unknown(.streamClosed))
             dropStream()
             return
         }
@@ -796,12 +813,13 @@ public final class GatewaySession {
 
     /// Fire-and-forget (acks): written, no reply awaited, no pending registration.
     private func writeFrame(_ request: ClientRequest) async -> Bool {
+        let run = runID
         guard let channel = self.channel, let data = try? request.encoded() else { return false }
         do {
             try await channel.send(data)
-            return true
+            return run == runID
         } catch {
-            dropStream()
+            if run == runID { dropStream() }
             return false
         }
     }
@@ -819,7 +837,7 @@ public final class GatewaySession {
         for entry in entries.values {
             entry.deadline?.cancel()
             entry.deadline = nil
-            entry.continuation.resume(returning: .unknown(.streamClosed))
+            entry.continuation.resume(returning: entry.handedOff ? .unknown(.streamClosed) : .notSent)
         }
     }
 }
@@ -829,6 +847,7 @@ public final class GatewaySession {
 @MainActor
 private final class PendingRequest {
     let op: ClientOp
+    var handedOff = false
     var deadline: Task<Void, Never>?
     let continuation: CheckedContinuation<RequestOutcome, Never>
 

@@ -125,10 +125,9 @@ upload id yields `nil`. The voice socket's own protocol is `../../../docs/VOICE.
   transaction as the events it covers (`DurableStore.commit(_:safeCheckpoint:)`);
   a failed write freezes acks.
 - Refusals fence acks: a malformed durable event, or a durable kind this build
-  does not know, is never stored and never acked past (`floor` = its cursor − 1).
-  An oversized server frame (above `serverFrameBytes`) is skipped and freezes
-  acks. Both fences live for one socket: a reconnect replays from the checkpoint,
-  re-refuses the same events and re-fences them there.
+  does not know, blocks checkpoints at and beyond its cursor. A session can
+  still commit later events. A reconnect replays from the safe checkpoint.
+  Oversized frames stop the session with an update-required state.
 - 25 s ping, 10 s probe timeout, 1 s → 30 s jittered reconnect backoff, and the
   44xx close reactions above.
 - The device cookie is a request header on an ephemeral `URLSession` with no

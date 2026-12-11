@@ -146,6 +146,15 @@ public actor DurableStore {
         }
     }
 
+    func markSendAdmitted(key: String) throws {
+        try write {
+            try db.run(
+                "UPDATE outbox SET state = 'admitted' WHERE send_key = ? AND state IN ('queued', 'sent')",
+                [.text(key)]
+            )
+        }
+    }
+
     public func deleteSend(key: String) throws {
         guard Wire.validId(key) else { throw StoreError.invalidArgument("key") }
         try write {
@@ -159,7 +168,7 @@ public actor DurableStore {
         guard Wire.validId(key) else { throw StoreError.invalidArgument("key") }
         try write {
             try db.run(
-                "UPDATE outbox SET state = 'failed' WHERE send_key = ? AND state IN ('queued', 'sent', 'admitted')",
+                "UPDATE outbox SET state = 'failed' WHERE send_key = ? AND state IN ('queued', 'sent')",
                 [.text(key)]
             )
         }
