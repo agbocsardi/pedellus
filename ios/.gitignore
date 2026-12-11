@@ -1,0 +1,14 @@
+# XcodeGen output (project.yml is the source of truth)
+*.xcodeproj/
+*.xcworkspace/
+
+# Xcode build output and per-user state
+build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+
+# Swift package build output (ios/Packages is built independently)
+.build/
+.swiftpm/
+Package.resolved
