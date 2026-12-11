@@ -49,6 +49,16 @@ identity, but use native safe areas, keyboard physics, sheets and accessibility.
   it must be visibly labelled, never pretend a send reached a gateway, and cannot
   obtain credentials or connect to production.
 
+## Scope update — full parity (2026-12-11)
+
+The owner explicitly requested **full feature parity with the PWA**, exact PWA
+colors, the configured custom avatar, and parallel implementation. The first
+milestone below is an integration checkpoint, not the final delivery scope.
+`NATIVE_IOS_PARITY.md` is the acceptance inventory. Custom avatars, complete
+thread/cards/tasks/media/call interactions and Markdown fidelity are required
+work, not optional stretch goals. Background push is the explicit platform gap:
+Web Push cannot be ported to a native app on free provisioning unchanged.
+
 ## Architecture for the first milestone
 
 `ios/project.yml` is the XcodeGen source of truth; build through `ios/scripts/`.
@@ -101,7 +111,7 @@ specific; a successful build is not evidence that interaction polish is finished
   durable reactions, activity details, task controls and model-confirmation UI.
 - Uploads and native file/image/audio viewers, voice notes, sandboxed artifacts.
 - Realtime voice calls with bounded playback, echo cancellation and barge-in.
-- Custom avatar manifests, QR pairing, iPad layout, App Intents and optional
+- QR pairing, iPad enhancements beyond PWA parity, App Intents and optional
   extensions only after verifying free provisioning capabilities.
 - Native push needs separate gateway support plus appropriate provisioning;
   no ntfy relay or APNs is silently installed as part of this app.

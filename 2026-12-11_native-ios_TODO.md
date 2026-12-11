@@ -11,7 +11,14 @@
 - [ ] Build and run on an isolated simulator; check light/dark and accessibility basics.
 - [ ] Document verified build/install steps and remaining functionality honestly.
 - [ ] Owner follow-up: install on iPhone via Xcode or AltStore Classic; verify refresh.
-- [ ] Later: full thread operations/cards/tasks/reactions, media, calls, native integrations.
+- [ ] Full parity inventory: `docs/NATIVE_IOS_PARITY.md` (owner-expanded scope).
+- [ ] Exact PWA custom-avatar loading/rendering, all states and safe cache.
+- [ ] Full thread operations/forks/search/reads, cards/tasks/reactions/model controls.
+- [ ] Media uploads/picks/private viewers/artifact sandbox/voice-note recording.
+- [ ] Realtime native voice calls, admission/setup confirmations and audio lifecycle.
+- [ ] Wire all independently reviewed modules into live app; verify parity inventory.
+- [ ] Document free-ID notification gap; no implicit relay or paid entitlement.
+- [ ] Optional beyond-parity native integrations only after provisioning checks.
 
 ## Session log
 
@@ -24,3 +31,7 @@
 - Replaced historical blanket parity claims with the current protocol contract;
   no production connections, entitlement assumptions or implicit notification setup.
 - No linked vault note found; private notes were not created or copied into Git.
+- Owner expanded scope to full PWA feature parity, exact colors and custom avatar,
+  explicitly requesting parallel subagents. Foundation and visual shell run in
+  parallel; isolated avatar/media/voice modules follow, then reviewed wiring.
+  The initial chat milestone is no longer the final scope.
