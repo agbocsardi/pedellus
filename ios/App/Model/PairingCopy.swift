@@ -11,10 +11,10 @@ enum PairingCopy {
     static let invalidCode = "The pairing code is eight characters. Run pedellus app pair on your gateway."
     static let invalidDeviceName = "Give this iPhone a name of 1–40 characters."
     static let genericFailure = "Pairing couldn't be completed. Check the address and code, then try again."
-    static let credentialUnreadable = "This iPhone's saved pairing couldn't be read. Pair again to reconnect."
-    static let storeUnavailable = "The local message store couldn't be opened, so this pairing wasn't kept. Try again."
+    static let credentialUnreadable = "This iPhone's saved pairing couldn't be read. Unlock your iPhone and retry."
+    static let storeUnavailable = "The local message store couldn’t open. Check available storage and retry."
     static let keychainUnavailable = "The device credential couldn't be saved in the iPhone's Keychain. Nothing was kept."
-    static let keychainRemovalFailed = "This iPhone is unpaired, but its saved credential couldn't be removed from the Keychain. It may reconnect on the next launch."
+    static let keychainRemovalFailed = "This iPhone is still paired. Keychain couldn’t remove the credential. Please retry."
 
     /// The fixed explanation for one pairing failure.
     static func message(for error: PairingError) -> String {

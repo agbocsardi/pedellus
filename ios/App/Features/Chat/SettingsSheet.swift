@@ -57,6 +57,9 @@ struct SettingsSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                     if model.session == .live {
+                        if let notice = model.pairingNotice {
+                            Text(notice.text).foregroundStyle(palette.destructive)
+                        }
                         unpairButton
                     } else {
                         returnToPairingButton
@@ -97,7 +100,6 @@ struct SettingsSheet: View {
         ) {
             Button("Unpair this iPhone", role: .destructive) {
                 Haptics.warning()
-                dismiss()
                 Task { await model.unpair() }
             }
             Button("Keep it paired", role: .cancel) {}

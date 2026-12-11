@@ -19,7 +19,7 @@ struct RootView: View {
         .environment(\.palette, palette)
         .tint(palette.accent)
         .background(palette.background.ignoresSafeArea())
-        .task { model.activate() }
+        .task { if scenePhase == .active { model.activate() } }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:

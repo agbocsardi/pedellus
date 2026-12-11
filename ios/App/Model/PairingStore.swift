@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import PedellusCore
 
 enum PairingStoreFailure: Error, Equatable, Sendable {
     case unavailable
@@ -16,23 +17,23 @@ enum PairingStore {
     private static let rootFolder = "PedellusStores"
     private static let databaseFile = "store.sqlite"
 
-    /// The database path for this credential. `fresh` removes every other store
-    /// first, so a re-pair starts empty; restoring keeps what the credential owns.
-    static func databasePath(for credential: PairCredential, fresh: Bool) throws -> String {
-        let root = try rootDirectory()
-        let manager = FileManager.default
-        let directory = root.appendingPathComponent(namespace(for: credential), isDirectory: true)
+    static func directory(for credential: PairCredential) throws -> URL {
+        try rootDirectory().appendingPathComponent(namespace(for: credential), isDirectory: true)
+    }
 
-        if fresh {
-            removeOtherStores(manager: manager, root: root, keeping: directory.lastPathComponent)
-            try? manager.removeItem(at: directory)
-        }
+    /// Keep the previous pairing intact until Keychain replacement succeeds.
+    static func databasePath(for credential: PairCredential) throws -> String {
+        var directory = try directory(for: credential)
+        let manager = FileManager.default
         try manager.createDirectory(
             at: directory,
             withIntermediateDirectories: true,
             attributes: directoryAttributes()
         )
         try? manager.setAttributes(directoryAttributes(), ofItemAtPath: directory.path)
+        var attributes = URLResourceValues()
+        attributes.isExcludedFromBackup = true
+        try directory.setResourceValues(attributes)
         return directory.appendingPathComponent(databaseFile, isDirectory: false).path
     }
 
@@ -69,7 +70,10 @@ enum PairingStore {
         return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func removeOtherStores(manager: FileManager, root: URL, keeping name: String) {
+    static func keepOnly(_ credential: PairCredential) {
+        guard let root = try? rootDirectory() else { return }
+        let name = namespace(for: credential)
+        let manager = FileManager.default
         guard let entries = try? manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
         for entry in entries where entry.lastPathComponent != name {
             try? manager.removeItem(at: entry)

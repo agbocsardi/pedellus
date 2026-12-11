@@ -64,6 +64,7 @@ final class AppModel {
     var deviceName = "iPhone"
     var pairingNotice: PairingNotice?
     private(set) var isPairing = false
+    private(set) var canRetryRestore = false
 
     init(startInDemo: Bool = ProcessInfo.processInfo.arguments.contains("-demo")) {
         if startInDemo {
@@ -155,7 +156,7 @@ final class AppModel {
     /// in flight is refused, and a result that arrives after the interface moved on
     /// is discarded without being saved.
     func pair() async {
-        guard !isPairing else { return }
+        guard session == .pairing, !isPairing else { return }
         pairingNotice = nil
 
         let address = gatewayAddress.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -218,12 +219,14 @@ final class AppModel {
         guard attempt == pairingAttempt, session == .pairing, !Task.isCancelled else { return }
 
         let durable: DurableStore
+        let directory = try? PairingStore.directory(for: paired)
+        let created = directory.map { !FileManager.default.fileExists(atPath: $0.path) } ?? false
         do {
-            let path = try PairingStore.databasePath(for: paired, fresh: true)
+            let path = try PairingStore.databasePath(for: paired)
             durable = try DurableStore(path: path)
             PairingStore.protectDatabaseFiles(at: path)
         } catch {
-            PairingStore.removeAll()
+            if created, let directory { try? FileManager.default.removeItem(at: directory) }
             setPairingNotice(PairingCopy.storeUnavailable, tone: .error)
             Haptics.warning()
             return
@@ -233,12 +236,14 @@ final class AppModel {
             try KeychainCredentialStore().save(paired)
         } catch {
             await durable.close()
-            PairingStore.removeAll()
+            if created, let directory { try? FileManager.default.removeItem(at: directory) }
             setPairingNotice(PairingCopy.keychainUnavailable, tone: .error)
             Haptics.warning()
             return
         }
 
+        PairingStore.keepOnly(paired)
+        canRetryRestore = false
         credential = paired
         store = durable
         pairingCode = ""
@@ -253,25 +258,18 @@ final class AppModel {
     /// local, so it works offline, and it is only reached after an explicit
     /// confirmation that names the unsent drafts it discards.
     func unpair() async {
-        stopLiveIfNeeded()
-        if let store {
-            await store.close()
-        }
-        store = nil
-
-        let originText = credential?.origin.description ?? gatewayAddress
-        var removedCredential = true
+        guard session == .live else { return }
         do {
             try KeychainCredentialStore().delete()
         } catch {
-            removedCredential = false
+            setPairingNotice(PairingCopy.keychainRemovalFailed, tone: .error)
+            Haptics.warning()
+            return
         }
-        // Keep the isolated store when its credential is still in the Keychain, so
-        // a failed removal never leaves a live-looking credential without history.
-        if removedCredential {
-            PairingStore.removeAll()
-        }
-
+        let originText = credential?.origin.description ?? gatewayAddress
+        stopLiveIfNeeded()
+        let previousStore = store
+        store = nil
         credential = nil
         avatarLoader = nil
         threads = []
@@ -284,15 +282,9 @@ final class AppModel {
         liveSubtitle = LiveStatus.idle.subtitle
         liveAvatarState = .idle
 
-        if removedCredential {
-            setPairingNotice(
-                "Unpaired. Local messages, drafts and the device credential are gone from this iPhone.",
-                tone: .information
-            )
-        } else {
-            setPairingNotice(PairingCopy.keychainRemovalFailed, tone: .error)
-            Haptics.warning()
-        }
+        PairingStore.removeAll()
+        setPairingNotice("Unpaired. Local messages and drafts have been removed.", tone: .information)
+        await previousStore?.close()
     }
 
     // MARK: Scene lifecycle
@@ -387,36 +379,37 @@ final class AppModel {
 
     // MARK: Live session plumbing
 
-    /// Restores the one saved pairing at launch (never with `-demo`). A credential
-    /// that cannot be read or whose store cannot be opened is removed rather than
-    /// restored into a half-working session, and the owner is told why.
-    private func restoreSavedPairing() {
+    func restoreSavedPairing() {
+        guard session == .pairing, !isPairing else { return }
+        canRetryRestore = false
         let keychain = KeychainCredentialStore()
         let saved: PairCredential
         do {
             guard let loaded = try keychain.load() else { return }
             saved = loaded
         } catch {
-            try? keychain.delete()
+            canRetryRestore = true
             setPairingNotice(PairingCopy.credentialUnreadable, tone: .error)
             return
         }
 
         let durable: DurableStore
         do {
-            let path = try PairingStore.databasePath(for: saved, fresh: false)
+            let path = try PairingStore.databasePath(for: saved)
             durable = try DurableStore(path: path)
             PairingStore.protectDatabaseFiles(at: path)
         } catch {
-            try? keychain.delete()
+            canRetryRestore = true
             setPairingNotice(PairingCopy.storeUnavailable, tone: .error)
             return
         }
 
+        pairingCode = ""
         credential = saved
         store = durable
         adoptLiveSession()
         startLiveIfNeeded()
+        refreshAvatarSoon()
     }
 
     /// Live rows never inherit the demo's sample conversations.

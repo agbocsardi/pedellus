@@ -123,6 +123,10 @@ struct PairingView: View {
                     .accessibilityLabel(model.isPairing ? "Connecting to gateway" : "Connect securely")
                     .accessibilityHint("Pairs this iPhone with your gateway over HTTPS.")
 
+                    if model.canRetryRestore {
+                        Button("Retry saved pairing") { model.restoreSavedPairing() }
+                            .disabled(model.isPairing)
+                    }
                     if let notice = model.pairingNotice {
                         Text(notice.text)
                             .font(.footnote)
