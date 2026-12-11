@@ -5,14 +5,36 @@ scope, design direction and implementation slices are in
 `../docs/NATIVE_IOS.md`; the wire contract is `../pwa/protocol/v2.md` /
 `../pwa/protocol/v2.ts`, backed by `../docs/APP.md`.
 
-This slice (1) is the foundation only: a local Swift package with wire parsing,
-transactional storage and pairing. It has no WebSocket transport, no uploads and
-no SwiftUI app yet, and it never talks to a running gateway by itself.
+## Build and try the app
+
+Use Xcode with the iOS 26 SDK or newer and XcodeGen. From the repository root
+run `ios/scripts/build-simulator.sh` to generate the project and compile it.
+Open `ios/Pedellus.xcodeproj`, select the Pedellus scheme and an iPhone
+simulator, then run. **Try the demo** uses local sample conversations. The
+`-demo` launch argument goes directly to that mode.
+
+For direct installation select the connected iPhone and choose your Personal
+Team under Signing & Capabilities. Use a unique bundle identifier if needed.
+Keep signing changes local. Regenerating the project replaces manual settings.
+
+For AltStore Classic, run `ios/scripts/build-ipa.sh` on the Mac. It builds
+Release for iPhone, checks the platform, and packages the app under Payload in
+`ios/build/Pedellus.ipa`. This file is unsigned. Transfer it to Files on the
+phone and import it in AltStore Classic for signing. See the [installation
+notes](../docs/NATIVE_IOS.md#free-account-installation) for refresh limits.
+A successful archive check does not verify signing or installation.
+
+See [design status](DESIGN_STATUS.md), the [acceptance inventory](../docs/NATIVE_IOS_PARITY.md)
+and [isolated HTTPS fixture](scripts/native-mock.md) for verification scope.
+Use the PWA for Web Push. The native target has no APNs entitlement.
 
 ## Layout
 
 ```
 ios/
+  App/                            SwiftUI screens, theme and presentation model
+  Features/                       avatar, conversation, media and voice modules
+  project.yml                     XcodeGen project definition
   Packages/PedellusCore/          local Swift package (iOS 26 / macOS for swift test)
     Sources/PedellusCore/
       Wire/                       v2 models, validators, decoding, request encoding
@@ -130,7 +152,9 @@ credential. There is no automatic migration between credentials.
 ## Tests
 
 ```sh
-ios/scripts/test-core.sh          # swift test, host only, no simulator
+ios/scripts/test-core.sh -j 2
+ios/scripts/check-protocol-fixtures.sh
+node ios/scripts/native-mock.mjs --self-check
 ```
 
 The tests cover malformed/unknown durable handling and field bounds, speech-tag
@@ -139,15 +163,8 @@ behaviour (including the refused-middle-cursor relaunch case and retention), and
 the pairing boundaries (origin validation, cookie extraction, redirect refusal,
 redacted credentials, keychain round-trip through a test backend).
 
-## Known limits in this slice
+## Test boundaries
 
-- No WebSocket transport, replay/ack loop, ping, reconnect or outbox draining;
-  those arrive with slice 2. `ClientRequest`/`WireDecoder`/`DurableStore` are the
-  intended building blocks.
-- No uploads, push subscription, voice, tasks UI or file previews; their request
-  ops and reply models exist, but no client code calls them.
-- `tasks`/`threads` replies are decoded but not cached; tasks are fetched per
-  request in the contract.
 - The keychain is exercised through an in-memory backend in tests; the real
   keychain item is not written by the test suite (it needs the app's
   entitlement/identity).

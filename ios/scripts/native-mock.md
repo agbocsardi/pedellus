@@ -17,12 +17,7 @@ What it does:
 - prints **one machine-readable JSON line on stdout** (mock chatter goes to
   stderr as `[mock] …`).
 
-```json
-{"event":"native-fixture","origin":"https://127.0.0.1:53421","port":53421,
- "pairCode":"NATVFX42","caCertPath":"/var/folders/…/server-cert.pem",
- "serverKeyPath":"/var/folders/…/server-key.pem","childPid":1234,
- "tempDir":"/var/folders/…/pedellus-native-mock-xxxxx"}
-```
+Use the returned origin, pairing code and CA certificate path for this run only.
 
 Prerequisites (repository install, never a global one):
 
@@ -71,9 +66,8 @@ It generates and uses its own certificate (no trust store, no simulator), then:
 
 ## Status and gaps
 
-- **Not run in this worktree:** source-only change, so `--self-check`, the serve
-  mode and a simulator run are the parent's to execute. No phone, signing,
-  AltStore or free-provisioning claim is made here.
+- The host self-check passed for avatar, pairing, hello, replay and resume.
+  This exercises the fixture independently of the Swift client.
 - SVG fixtures only: no PNG/WebP avatar sprite, so the app's PNG path is not
   covered by this fixture.
 - The mock still sets its cookie without `Secure` (unchanged plain-HTTP

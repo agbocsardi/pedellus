@@ -56,3 +56,8 @@
   Avatar passed 158 checks. Media host checks and feature SDK typechecks passed.
   The combined target now includes the modules and shared robot icon. Live
   transport, wiring, runtime testing and parity acceptance remain separate.
+- Combined simulator and unsigned Release iPhone builds passed. Added and ran
+  IPA packaging with archive validation. The loopback HTTPS fixture passed its
+  host self-check. Verified light/dark, larger text, local draft switching,
+  send and jump-button visibility on one iPhone 17 simulator. Restored light
+  appearance and default text size. Physical signing and refresh are unverified.
