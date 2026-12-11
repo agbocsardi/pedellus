@@ -61,3 +61,17 @@
   host self-check. Verified light/dark, larger text, local draft switching,
   send and jump-button visibility on one iPhone 17 simulator. Restored light
   appearance and default text size. Physical signing and refresh are unverified.
+
+### 2026-12-12
+
+- Merged reviewed Markdown and media composer. The app builds with attachment
+  controls gated on the live gateway's upload capability. Fixed stale imports,
+  send ownership, permission cancellation and draft storage races. A temporary
+  host check confirmed a pending import survived an older save, only the
+  original pairing restored the pick, and expired picks disappeared.
+- The media implementation worker reported running swiftc -parse despite the
+  source-only rule. Subsequent briefs explicitly forbid parsing too. No worker
+  device use reported.
+- Remaining integration needs the live session and transcript. Provide a
+  pairing-specific directory at composer creation, render committed files,
+  and call didEnqueue(thread:uploadIDs:) only after the durable enqueue.

@@ -19,6 +19,8 @@ final class AppModel {
     var threads: [CompanionThread]
     var selectedThreadID: String
     var searchQuery = ""
+    var mediaComposer: MediaComposer?
+    var uploadsAvailable = false
 
     struct PairingNotice: Equatable, Sendable {
         enum Tone: Equatable, Sendable {

@@ -112,12 +112,14 @@ struct ChatView: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                ComposerView(threadID: model.selectedThreadID) {
-                    guard model.sendDraft() else { return }
-                    Haptics.light()
-                    isPinned = true
-                    showJumpToLatest = false
-                    scrollToBottom(proxy)
+                VStack(spacing: 0) {
+                    ComposerView(threadID: model.selectedThreadID) {
+                        guard model.sendDraft() else { return }
+                        Haptics.light()
+                        isPinned = true
+                        showJumpToLatest = false
+                        scrollToBottom(proxy)
+                    }
                 }
             }
         }

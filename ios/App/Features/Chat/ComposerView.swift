@@ -13,39 +13,51 @@ struct ComposerView: View {
             get: { model.draft(for: threadID) },
             set: { model.updateDraft($0, for: threadID) }
         )
-        let canSend = !model.draft(for: threadID)
+        let media = model.uploadsAvailable ? model.mediaComposer : nil
+        let canSend = media?.hasPicks(thread: threadID) == true || !model.draft(for: threadID)
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .isEmpty
 
-        HStack(alignment: .bottom, spacing: 6) {
-            TextField("Message \(model.agentName)…", text: draft, axis: .vertical)
-                .lineLimit(1...5)
-                .font(Typography.prose)
-                .foregroundStyle(palette.ink)
-                .tint(palette.accent)
-                .focused($focused)
-                .submitLabel(.return)
-                .accessibilityLabel("Message")
-                .padding(.leading, 12)
-                .padding(.trailing, 2)
-                .padding(.vertical, 10)
-
-            Button {
-                guard canSend else { return }
-                onSend()
-            } label: {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(canSend ? palette.accentInk : palette.secondaryInk)
-                    .frame(width: 36, height: 36)
-                    .background(Circle().fill(canSend ? palette.accent : palette.muted))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            .accessibilityLabel("Send message")
+        if let media {
+            MediaDraftStrip(composer: media, thread: threadID)
+                .background(palette.background)
         }
+        HStack(alignment: .bottom, spacing: 2) {
+            if let media {
+                MediaAddButton(composer: media, thread: threadID)
+                    .id(threadID)
+            }
+            if media?.recording?.thread != threadID {
+                TextField("Message \(model.agentName)…", text: draft, axis: .vertical)
+                    .lineLimit(1...5)
+                    .font(Typography.prose)
+                    .foregroundStyle(palette.ink)
+                    .tint(palette.accent)
+                    .focused($focused)
+                    .submitLabel(.return)
+                    .accessibilityLabel("Message")
+                    .padding(.leading, media == nil ? 12 : 2)
+                    .padding(.trailing, 2)
+                    .padding(.vertical, 10)
+
+                Button {
+                    guard canSend else { return }
+                    onSend()
+                } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(canSend ? palette.accentInk : palette.secondaryInk)
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(canSend ? palette.accent : palette.muted))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .accessibilityLabel("Send message")
+            }
+        }
+        .padding(.leading, media == nil ? 0 : 4)
         .padding(.trailing, 4)
         .padding(.vertical, 4)
         .background(
