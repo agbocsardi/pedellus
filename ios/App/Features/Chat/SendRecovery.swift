@@ -9,9 +9,6 @@ import PedellusCore
 /// unknown outcome, so it is never requeued; a spent one is never retried with files the
 /// gateway already consumed.
 ///
-/// Both controls are held back while the thread's turn is running (the PWA's `canRetry =
-/// writable && !running`) and in an archived thread, which is read-only: there the row is
-/// honestly held until the thread is restored rather than offering an action that cannot work.
 struct SendRecovery: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var palette
@@ -49,22 +46,19 @@ struct SendRecovery: View {
                 }
                 HStack(spacing: 16) {
                     if !spentFiles {
-                        action("Retry", enabled: !archived) {
+                        action("Retry", enabled: !archived && !running) {
                             _ = await model.retryFailedSend(message, key: key)
                         }
                         .accessibilityHint(archived
                             ? "This thread is archived, so the message cannot be retried yet."
                             : "Sends this message again with a new key.")
                     }
-                    action("Discard", enabled: !archived) {
+                    action("Discard", enabled: true) {
                         _ = await model.discardFailedSend(key: key)
                     }
-                    .accessibilityHint(archived
-                        ? "This thread is archived, so the failed message stays on this device."
-                        : "Removes this failed message from this device.")
+                    .accessibilityHint("Removes this failed message from this device.")
                 }
-                .disabled(busy || running || archived)
-                .opacity(running || archived ? 0.45 : 1)
+                .disabled(busy)
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.trailing, 4)
@@ -139,7 +133,7 @@ extension AppModel {
     /// Discard one refused send from this device's outbox.
     @discardableResult
     func discardFailedSend(key: String) async -> Bool {
-        guard session == .live, let gateway, !threadIsArchived(selectedThreadID) else { return false }
+        guard session == .live, let gateway else { return false }
         do {
             let outcome = try await gateway.discardFailedSend(key: key)
             scheduleProjection(full: false, threads: [selectedThreadID])
