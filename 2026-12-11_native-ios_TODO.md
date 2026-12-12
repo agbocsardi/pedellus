@@ -6,11 +6,11 @@
 - [x] Independent Luna core review; fix findings before integrating.
 - [x] Foreground WebSocket: replay, ack fences, reconnect, outbox, controls.
 - [x] Independent Luna transport review; fix findings before integrating.
-- [ ] Native app: design system, avatar, pairing, chat, threads, composer, settings.
-- [ ] Independent Luna app review; fix findings before integrating.
-- [ ] Parent only: build/run checks serially on one simulator; light/dark and accessibility basics.
+- [x] Native app: design system, avatar, pairing, chat, threads, composer, settings.
+- [x] Independent Luna app review; fix findings before integrating.
+- [x] Parent only: build/run checks serially on one simulator; light/dark and accessibility basics.
 - [x] Tell all six workers: no simulator/device creation, boot or launch; carry rule into reviews.
-- [ ] Document verified build/install steps and remaining functionality honestly.
+- [x] Document verified build/install steps and remaining functionality honestly.
 - [ ] Owner follow-up: install on iPhone via Xcode or AltStore Classic; verify refresh.
 - [x] Full parity inventory: `docs/NATIVE_IOS_PARITY.md` (owner-expanded scope).
 - [ ] Exact PWA custom-avatar loading/rendering, all states and safe cache.

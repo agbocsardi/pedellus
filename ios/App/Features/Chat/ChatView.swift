@@ -34,7 +34,10 @@ struct ChatView: View {
         .onChange(of: model.controlContext, initial: true) { model.syncControls() }
         .onChange(of: model.call?.callThread) { model.selectCallThread() }
         .onChange(of: model.threads.map(\.id)) { model.selectCallThread() }
-        .sheet(isPresented: $model.showCommands, onDismiss: { model.controls.cancelConfirmation() }) {
+        .sheet(isPresented: $model.showCommands, onDismiss: {
+            model.controls.cancelConfirmation()
+            model.controls.showingModels = false
+        }) {
             OwnerCommandSheet(controls: model.controls) { fill in
                 model.updateDraft(fill, for: model.selectedThreadID)
             }

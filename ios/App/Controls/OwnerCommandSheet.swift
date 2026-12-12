@@ -37,14 +37,22 @@ struct OwnerCommandSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
+            if !controls.presets.isEmpty {
+                Picker("Controls", selection: Binding(
+                    get: { controls.showingModels }, set: { controls.showingModels = $0; query = "" }
+                )) {
+                    Text("Commands").tag(false)
+                    Text("Model").tag(true)
+                }
+                .pickerStyle(.segmented)
+            }
             searchField
             if let receipt = controls.receipt {
                 receiptBand(receipt)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    commandsSection
-                    modelSection
+                    if controls.showingModels { modelSection } else { commandsSection }
                     if let status = statusMessage {
                         help(status)
                     }
@@ -86,7 +94,7 @@ struct OwnerCommandSheet: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            Text("Commands")
+            Text(controls.showingModels ? "Model" : "Commands")
                 .font(Typography.sheetTitle)
                 .foregroundStyle(palette.ink)
                 .accessibilityAddTraits(.isHeader)
@@ -103,11 +111,11 @@ struct OwnerCommandSheet: View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(palette.secondaryInk)
-            TextField("Search commands", text: $query)
+            TextField(controls.showingModels ? "Search models" : "Search commands", text: $query)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.done)
-                .accessibilityLabel("Search commands")
+                .accessibilityLabel(controls.showingModels ? "Search models" : "Search commands")
             if !query.isEmpty {
                 Button {
                     query = ""
@@ -321,6 +329,11 @@ struct OwnerCommandSheet: View {
     // MARK: - Actions
 
     private func act(_ command: CommandInfo) {
+        if command.name == "model", !controls.presets.isEmpty {
+            query = ""
+            controls.showingModels = true
+            return
+        }
         switch controls.run(command) {
         case .needsArguments(let fill):
             onFillComposer(fill)
@@ -377,7 +390,10 @@ struct OwnerCommandSheet: View {
         if controls.commands.isEmpty, controls.presets.isEmpty {
             return "This gateway has not advertised any commands."
         }
-        if filteredCommands.isEmpty, filteredPresets.isEmpty, !trimmedQuery.isEmpty {
+        if controls.showingModels {
+            return filteredPresets.isEmpty ? "No matching models." : nil
+        }
+        if filteredCommands.isEmpty, !trimmedQuery.isEmpty {
             return "No commands match “\(trimmedQuery)”."
         }
         return nil

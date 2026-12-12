@@ -38,6 +38,7 @@ extension AppModel {
             return true
         }
         syncControls()
+        controls.showingModels = false
         switch controls.submit(text) {
         case .notACommand: return false
         case .browse, .confirming, .sent:

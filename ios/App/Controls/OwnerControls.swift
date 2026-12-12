@@ -201,6 +201,7 @@ final class OwnerControls {
     private(set) var thread: ThreadId = Wire.mainThread
 
     /// The stream is open.
+    var showingModels = false
     var isOnline = false
     /// The thread accepts writes: this device may write, and it is not archived.
     var isWritable = false
@@ -424,6 +425,16 @@ final class OwnerControls {
             let text = "Unknown command /\(name)."
             receipt = Receipt(text: text, tone: .refused)
             return .refused(text)
+        }
+        if name == "model", !presets.isEmpty {
+            showingModels = true
+            guard let args else { return .browse }
+            guard let preset = presets.first(where: { $0.name == args }) else {
+                return .refused("Choose a model listed by this gateway.")
+            }
+            guard canSelectPreset else { return .refused(threadProblem?.message ?? Refusal.busy.message) }
+            select(preset)
+            return .sent
         }
         switch run(command, args: args) {
         case .needsArguments(let fill): return .needsArguments(fill)

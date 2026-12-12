@@ -73,7 +73,7 @@ appropriate isolated verification. Never connect to the production gateway.
 
 ## Platform difference: notifications
 
-- [ ] Explain honestly in app/docs: existing Web Push is PWA-only; native app with
+- [x] Explain honestly in app/docs: existing Web Push is PWA-only; native app with
   this free Apple ID has no APNs background wake-up. No pretending parity here.
 - [ ] Foreground replay and unread state still correct; suspension loses no durable
   history. No relay installed or paid entitlements enabled without owner approval.
