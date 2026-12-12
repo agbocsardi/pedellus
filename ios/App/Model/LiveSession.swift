@@ -18,7 +18,8 @@ extension AppModel {
         guard session == .live, let credential else { return }
         prepareLiveMedia(for: credential)
         restoreCachedHello()
-        let identity = "\(credential.origin.description)\u{0}\(credential.label)"
+        guard let store else { return }
+        let identity = ObjectIdentifier(store)
         if let existing = gateway, live.gatewayIdentity == identity {
             installLiveCallbacks(on: existing)
             refreshLive()
@@ -27,7 +28,6 @@ extension AppModel {
         }
         // This session belonged to another pairing or store: nothing of it may answer again.
         releaseGateway()
-        guard let store else { return }
         let created = GatewaySession(credential: credential, store: store)
         installLiveCallbacks(on: created)
         live.gatewayIdentity = identity
@@ -160,7 +160,7 @@ extension AppModel {
         guard let store else { return }
         Task { @MainActor [weak self] in
             guard let cached = try? await store.cachedHello() else { return }
-            guard let self, self.gateway?.hello == nil else { return }
+            guard let self, self.store === store, self.gateway?.hello == nil else { return }
             if let agent = cached.agent { self.agentName = agent }
             self.uploadsAvailable = cached.uploads
             if cached.uploads { self.prepareLiveMedia(for: self.credential) }

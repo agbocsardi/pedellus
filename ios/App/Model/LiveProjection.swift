@@ -113,14 +113,7 @@ extension AppModel {
     func persistLiveDraft(_ text: String, thread: String) {
         guard session == .live, let store, Wire.validThreadId(thread) else { return }
 
-        if LiveState.callbackShaped(text) {
-            guard !live.callbackDraftsCleared.contains(thread) else { return }
-            live.callbackDraftsCleared.insert(thread)
-            // Nothing from the earlier draft may linger behind a line that was never saved.
-            Task { @MainActor in try? await store.clearDraft(thread: thread) }
-            return
-        }
-        live.callbackDraftsCleared.remove(thread)
+        let text = LiveState.callbackShaped(text) ? "" : text
 
         live.draftVersions[thread, default: 0] += 1
         let version = live.draftVersions[thread] ?? 0

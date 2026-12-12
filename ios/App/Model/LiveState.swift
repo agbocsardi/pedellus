@@ -22,7 +22,7 @@ final class LiveState {
     // MARK: Session identity and media
 
     /// The pairing the session was built for (`origin` and device label; never the token).
-    var gatewayIdentity: String?
+    var gatewayIdentity: ObjectIdentifier?
     /// The pairing directory the media composer was built for.
     var pairingDirectory: URL?
 
@@ -39,7 +39,6 @@ final class LiveState {
     /// a counter that restarted could let a stale write look current.
     var draftVersions: [String: Int] = [:]
     /// Threads whose persisted draft was already cleared for pasted callback text.
-    var callbackDraftsCleared: Set<String> = []
     /// One expiry task per live MCP login offer.
     var loginTasks: [String: Task<Void, Never>] = [:]
 
@@ -63,7 +62,6 @@ final class LiveState {
         sharedRead.removeAll()
         pairingDirectory = nil
         gatewayIdentity = nil
-        callbackDraftsCleared.removeAll()
     }
 
     func cancelLogin(_ thread: String) {
