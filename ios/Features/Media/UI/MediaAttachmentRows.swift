@@ -123,6 +123,7 @@ public struct MediaAttachmentList: View {
             MediaArtifactCard(
                 file: file,
                 palette: palette,
+                fetcher: fetcher,
                 onOpen: {
                     if let onOpenArtifact {
                         onOpenArtifact(file)

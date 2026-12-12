@@ -2,40 +2,43 @@ import SwiftUI
 import UIKit
 import WebKit
 
-/// An artifact in the chat: a still tile (never an interactive frame inside a bubble),
-/// the two real actions, and the size the gateway announced.
+/// An artifact in the chat: the sandboxed artifact's inline preview, the two real actions,
+/// and the size the gateway announced.
+///
+/// The preview is the same inert document the full-screen viewer loads, drawn in the tile's
+/// fixed box and torn down when the card leaves the screen (see
+/// `MediaArtifactInlinePreview`). Nothing in it is interactive: Open and Preview are the
+/// only ways out of the bubble.
 @MainActor
 public struct MediaArtifactCard: View {
     public let file: MediaFileInfo
     public let palette: MediaPalette
+    public let fetcher: MediaFileFetcher
     public let onOpen: () -> Void
     /// "Preview" downloads the original (after the agent's artifact bytes) for Quick Look
     /// and the share sheet; it never renders it as a live frame.
     public let onPreview: () -> Void
 
-    public init(file: MediaFileInfo, palette: MediaPalette, onOpen: @escaping () -> Void, onPreview: @escaping () -> Void) {
+    public init(
+        file: MediaFileInfo,
+        palette: MediaPalette,
+        fetcher: MediaFileFetcher,
+        onOpen: @escaping () -> Void,
+        onPreview: @escaping () -> Void
+    ) {
         self.file = file
         self.palette = palette
+        self.fetcher = fetcher
         self.onOpen = onOpen
         self.onPreview = onPreview
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ZStack {
-                palette.muted
-                VStack(spacing: 4) {
-                    Image(systemName: "doc.richtext")
-                        .font(.system(size: 26, weight: .regular))
-                    Text("Artifact")
-                        .font(.system(size: 12))
-                }
-                .foregroundStyle(palette.mutedForeground)
-                .accessibilityHidden(true)
-            }
-            .frame(height: 168)
-            .frame(maxWidth: .infinity)
-            .clipped()
+            MediaArtifactInlinePreview(file: file, fetcher: fetcher, palette: palette)
+                .frame(height: 168)
+                .frame(maxWidth: .infinity)
+                .clipped()
 
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(file.displayName)
@@ -210,14 +213,9 @@ public struct MediaArtifactViewer: View {
         guard html == nil, error == nil else { return }
         do {
             if ruleList == nil {
-                ruleList = await ArtifactContentRules.compile()
+                ruleList = await ArtifactSandbox.rules()
             }
-            let fetched = try await fetcher.artifactData(file.id)
-            html = try ArtifactPolicy.document(
-                data: fetched.data,
-                contentType: fetched.contentType ?? file.mimeType,
-                fileName: file.displayName
-            )
+            html = try await ArtifactSandbox.document(for: file, fetcher: fetcher)
         } catch let mediaError as MediaError {
             error = mediaError
         } catch {
