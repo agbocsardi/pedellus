@@ -235,6 +235,31 @@ public final class GatewaySession {
         return row
     }
 
+    /// Retry one refused owner send: a fresh queued row under a new key, drained like any send.
+    ///
+    /// Only `.failed` is retried. A row written with no reply (`.sent`) is an unknown outcome
+    /// and is never requeued, and an admitted or settled row already has the thread's own
+    /// record: both return `.stale` with nothing written. The new row keeps the old text and
+    /// upload ids, and the owner's draft and picks are left exactly as they are, so a retry
+    /// never clears what was typed after the failure.
+    ///
+    /// The row is durable before this returns; the send continues on the open stream, or waits
+    /// for the next one, exactly like `enqueue`.
+    public func retryFailedSend(key: String) async throws -> SendRecoveryOutcome {
+        guard let failed = try await store.send(key: key), failed.state == .failed else { return .stale }
+        guard await canWrite(thread: failed.thread) else { throw GatewaySessionError.readOnly }
+        let outcome = try await store.retrySend(key: key, newKey: Self.newSendKey())
+        guard case .queued(let row) = outcome else { return outcome }
+        Task { @MainActor [weak self] in await self?.drainOutbox(thread: row.thread) }
+        return outcome
+    }
+
+    /// Discard one refused owner send from this device. `.stale` when the row is gone or is not
+    /// `.failed`: an uncertain or delivered send is not this device's to drop.
+    public func discardFailedSend(key: String) async throws -> SendRecoveryOutcome {
+        try await store.discardSend(key: key)
+    }
+
     /// Send every queued and uncertain send of this device, or of one thread, with its own key.
     ///
     /// Only `queued` (never written) and `sent` (written, outcome unknown) rows are sent. A

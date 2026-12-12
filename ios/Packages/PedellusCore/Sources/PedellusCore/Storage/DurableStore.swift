@@ -1,5 +1,17 @@
 import Foundation
 
+/// What one recovery attempt changed in the outbox. Recovery only ever touches a `failed`
+/// row, so every other state (and a row an earlier attempt already recovered) comes back
+/// `.stale` with nothing written: a stale tap is a no-op, never a store failure.
+public enum SendRecoveryOutcome: Sendable, Equatable {
+    /// A failed row was replaced by this fresh queued row under its new key (retry).
+    case queued(StoredSend)
+    /// A failed row was deleted (discard).
+    case discarded
+    /// Nothing was written: no such row, or it is not `failed`.
+    case stale
+}
+
 /// Transactional local storage for one paired device: durable events keyed by cursor,
 /// materialised projections, the persistent send outbox, per-thread drafts, and the
 /// resume checkpoint. One actor owns the connection, so every read sees a committed
@@ -171,6 +183,57 @@ public actor DurableStore {
                 "UPDATE outbox SET state = 'failed' WHERE send_key = ? AND state IN ('queued', 'sent')",
                 [.text(key)]
             )
+        }
+    }
+
+    /// Retry one refused send: replace it with a fresh queued row under a new idempotency key,
+    /// atomically, so the two rows never both exist.
+    ///
+    /// Only a row still `failed` is replaced, because refusal is the one send outcome the gateway
+    /// provably never acted on. A row written with no reply is an unknown outcome and is never
+    /// requeued under a new key, and an admitted or settled row is already the thread's own
+    /// record; both return `.stale` and write nothing.
+    ///
+    /// The new row keeps the old text and upload ids: a refused send never reached admission, so
+    /// the gateway has not consumed those files. The owner's draft and composer picks are not
+    /// this method's to touch, so a retry never clears what was typed since the failure.
+    public func retrySend(
+        key: String, newKey: String,
+        createdAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) throws -> SendRecoveryOutcome {
+        guard Wire.validId(key), Wire.validId(newKey), key != newKey else {
+            throw StoreError.invalidArgument("key")
+        }
+        return try write { () -> SendRecoveryOutcome in
+            guard let failed = try loadSend(key), failed.state == .failed else { return .stale }
+            try db.run(
+                """
+                INSERT OR IGNORE INTO outbox(send_key, thread, text, state, created_at, attachments, failure_reason)
+                VALUES(?, ?, ?, ?, ?, ?, NULL)
+                """,
+                [.text(newKey), .text(failed.thread), .text(failed.text),
+                 .text(StoredSend.State.queued.rawValue), .int(createdAt),
+                 Self.sqlText(failed.attachments.map { Self.encodeStringArray($0) })]
+            )
+            // The newest key already names another send: that row is that send's, so this retry
+            // changes nothing rather than overwriting it.
+            guard db.changes > 0 else { return .stale }
+            try db.run("DELETE FROM outbox WHERE send_key = ? AND state = 'failed'", [.text(key)])
+            guard let retried = try loadSend(newKey) else { return .stale }
+            return .queued(retried)
+        }
+    }
+
+    /// Discard one refused send from this device.
+    ///
+    /// Failed-only for the same reason as `retrySend(key:newKey:createdAt:)`: an uncertain or
+    /// delivered row is not this device's to drop here. Any other state (or a row already gone)
+    /// returns `.stale` and writes nothing.
+    public func discardSend(key: String) throws -> SendRecoveryOutcome {
+        guard Wire.validId(key) else { throw StoreError.invalidArgument("key") }
+        return try write { () -> SendRecoveryOutcome in
+            try db.run("DELETE FROM outbox WHERE send_key = ? AND state = 'failed'", [.text(key)])
+            return db.changes > 0 ? .discarded : .stale
         }
     }
 

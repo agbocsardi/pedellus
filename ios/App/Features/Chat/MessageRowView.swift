@@ -14,6 +14,10 @@ struct ConversationRow: View {
                 }
                 if message.role == .owner {
                     OwnerMessageRow(message: message)
+                    // A refused send takes its own Retry / Discard line under the bubble.
+                    if SendRecovery.applies(to: message) {
+                        SendRecovery(message: message)
+                    }
                 } else if !message.text.isEmpty {
                     AssistantMessageRow(message: message)
                 }
