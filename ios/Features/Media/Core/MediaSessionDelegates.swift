@@ -43,7 +43,7 @@ public struct MediaTransferResponse: Sendable {
 
 /// Session delegate for one `POST /v1/upload`: byte progress, bounded response
 /// accumulation and a resume-once continuation per task.
-public final class MediaUploadSessionDelegate: MediaSessionDelegate, @unchecked Sendable {
+public final class MediaUploadSessionDelegate: MediaSessionDelegate, URLSessionDataDelegate, @unchecked Sendable {
     /// The most response bytes kept for validation; the gateway's answers are tiny.
     public static let responseBudget = 64 * 1024
 
@@ -155,7 +155,7 @@ public struct DownloadResult: Sendable, Equatable {
 /// Session delegate for one bounded `GET /v1/files/...`: streams to a file it owns,
 /// cancels the moment the answer exceeds the caller's limit, and refuses non-200
 /// statuses before any body byte is written.
-public final class MediaDownloadSessionDelegate: MediaSessionDelegate, @unchecked Sendable {
+public final class MediaDownloadSessionDelegate: MediaSessionDelegate, URLSessionDataDelegate, @unchecked Sendable {
     private struct Entry {
         let handle: FileHandle
         let limit: Int

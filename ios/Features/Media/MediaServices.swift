@@ -11,10 +11,10 @@ public final class MediaServices {
     public let images: MediaImageLoader
     public let recorder: VoiceNoteRecorder
 
-    public init(boundary: MediaRequestBoundary, limits: MediaLimits = .standard) throws {
-        let staged = try StagedMediaStore(limits: limits)
+    public init(boundary: MediaRequestBoundary, limits: MediaLimits = .standard, directory: URL? = nil) throws {
+        let staged = try StagedMediaStore(limits: limits, directory: directory)
         let uploader = MediaUploader(boundary: boundary, limits: limits)
-        let files = MediaFileFetcher(boundary: boundary, limits: limits)
+        let files = MediaFileFetcher(boundary: boundary, limits: limits, directory: directory)
         self.staged = staged
         self.uploader = uploader
         self.files = files

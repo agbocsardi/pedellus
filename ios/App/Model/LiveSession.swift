@@ -290,7 +290,7 @@ extension AppModel {
             let boundary = try MediaRequestBoundary(origin: credential.origin.url) { path in
                 liveMediaRequest(path: path, credential: credential)
             }
-            let services = try MediaServices(boundary: boundary)
+            let services = try MediaServices(boundary: boundary, directory: directory)
             mediaComposer = MediaComposer(services: services, pairingDirectory: directory)
         } catch {
             // No trusted boundary means no uploads: the shell keeps them unavailable, and

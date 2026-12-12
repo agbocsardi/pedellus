@@ -8,6 +8,8 @@ struct ChatView: View {
     @State private var showSettings = false
     @State private var isPinned = true
     @State private var showJumpToLatest = false
+    @State private var position = ScrollPosition(edge: .bottom)
+    @State private var userScrolling = false
 
     @State private var readingPositions: [String: String] = [:]
     @State private var restoringThread: String?
@@ -84,6 +86,7 @@ struct ChatView: View {
                         .id(bottomID)
                         .onScrollVisibilityChange(threshold: 0.1) { visible in
                             guard restoringThread == nil else { return }
+                            guard visible || userScrolling else { return }
                             if visible { readingPositions[model.selectedThreadID] = nil }
                             isPinned = visible
                             showJumpToLatest = !visible
@@ -96,6 +99,17 @@ struct ChatView: View {
 
             }
             .defaultScrollAnchor(.bottom)
+            .scrollPosition($position)
+            .onScrollPhaseChange { _, phase in
+                userScrolling = phase == .interacting || phase == .decelerating || phase == .tracking
+            }
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentSize.height + geometry.contentInsets.bottom - geometry.containerSize.height
+            } action: { _, _ in
+                if isPinned && !userScrolling && restoringThread == nil {
+                    position.scrollTo(edge: .bottom)
+                }
+            }
             .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.1) { ids in
                 guard restoringThread == nil, !ids.contains(bottomID), !ids.isEmpty else { return }
                 let visible = Set(ids)
@@ -126,27 +140,27 @@ struct ChatView: View {
                     }
                 } else if current.latest != previous.latest || current.itemCount > previous.itemCount {
                     if isPinned {
-                        scrollToBottom(proxy)
+                        position.scrollTo(edge: .bottom)
                     } else {
                         showJumpToLatest = true
                     }
                 }
             }
             .onChange(of: model.previews[model.selectedThreadID]?.text) {
-                if isPinned { scrollToBottom(proxy) }
+                if isPinned { position.scrollTo(edge: .bottom) }
             }
             .onChange(of: model.selectedThread.latestCursor) {
                 if isPinned { markVisible() }
             }
             .onAppear {
-                proxy.scrollTo(bottomID, anchor: .bottom)
+                position.scrollTo(edge: .bottom)
             }
             .overlay(alignment: .bottom) {
                 if showJumpToLatest {
                     Button {
                         isPinned = true
                         showJumpToLatest = false
-                        scrollToBottom(proxy)
+                        position.scrollTo(edge: .bottom)
                     } label: {
                         Label("Latest", systemImage: "arrow.down")
                             .font(.caption.weight(.semibold))
@@ -186,7 +200,7 @@ struct ChatView: View {
                             if model.session == .demo { Haptics.light() }
                             isPinned = true
                             showJumpToLatest = false
-                            scrollToBottom(proxy)
+                            position.scrollTo(edge: .bottom)
                         }
                         .disabled(model.sendingThreads.contains(model.selectedThreadID))
                     }
@@ -200,9 +214,6 @@ struct ChatView: View {
         model.markRead(thread: model.selectedThreadID)
     }
 
-    private func scrollToBottom(_ proxy: ScrollViewProxy) {
-        proxy.scrollTo(bottomID, anchor: .bottom)
-    }
 }
 
 private struct TimelineKey: Equatable {

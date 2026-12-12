@@ -25,6 +25,11 @@ struct ComposerView: View {
         HStack(alignment: .bottom, spacing: 2) {
             if let media {
                 MediaAddButton(composer: media, thread: threadID)
+                {
+                    guard model.selectedThreadID == threadID, media.hasPicks(thread: threadID),
+                          model.mediaComposer === media, model.liveStatus.allowsConnection else { return }
+                    onSend()
+                }
                     .id(threadID)
             }
             if media?.recording?.thread != threadID {
