@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ChatHeader: View {
+    @Environment(AppModel.self) private var model
     let title: String
     let subtitle: String
     let avatarState: AvatarState
@@ -40,11 +41,24 @@ struct ChatHeader: View {
                 label: "Threads",
                 action: onThreads
             )
-            HeaderIconButton(
-                systemName: "gearshape",
-                label: "Settings",
-                action: onSettings
-            )
+            if showsDemoBadge {
+                HeaderIconButton(systemName: "gearshape", label: "Settings", action: onSettings)
+            } else {
+                Menu {
+                    if model.gateway?.hello?.voice == true {
+                        Button("Voice call", systemImage: "phone") { model.beginCall() }
+                            .disabled(!model.canControlThread || model.mediaComposer?.recording != nil)
+                    }
+                    Button("Commands and model", systemImage: "terminal") { model.showCommands = true }
+                    Divider()
+                    Button("Settings", systemImage: "gearshape", action: onSettings)
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.title2).foregroundStyle(palette.ink)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Conversation actions")
+            }
         }
         .padding(.horizontal, Layout.gutter)
         .padding(.vertical, 8)

@@ -28,8 +28,13 @@ public enum CallForkPoint: Sendable, Equatable {
     /// ignored here.
     public static func of(_ events: some Sequence<DurableEvent>) -> CallForkPoint {
         var tracker = CallForkTracker()
-        for event in events { tracker.accept(event) }
-        return tracker.forkPoint
+        var source: ThreadId?
+        for event in events {
+            if let source, event.thread != source { return .noAnswerAfterNewContext }
+            source = event.thread
+            tracker.accept(event)
+        }
+        return source.map(tracker.forkPoint) ?? .plainThread
     }
 }
 

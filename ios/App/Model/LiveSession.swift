@@ -41,6 +41,9 @@ extension AppModel {
     /// left claiming to be live. Durable state stays exactly where the last commit put it,
     /// and a terminal end keeps its own honest caption.
     func stopLive() {
+        closeCall()
+        controls.disconnected()
+        showCommands = false
         let stopping = gateway
         releaseGatewayCallbacks(stopping)
         stopping?.stop()
@@ -64,6 +67,9 @@ extension AppModel {
         session.onHello = { [weak self] hello in
             self?.applyLiveHello(hello)
         }
+        session.onOutboxChange = { [weak self] thread in
+            self?.scheduleProjection(full: false, threads: [thread])
+        }
         session.onDurable = { [weak self] events, _ in
             self?.absorbLiveEvents(events)
         }
@@ -77,6 +83,7 @@ extension AppModel {
 
     private func releaseGatewayCallbacks(_ session: GatewaySession?) {
         session?.onHello = nil
+        session?.onOutboxChange = nil
         session?.onDurable = nil
         session?.onEphemeral = nil
         session?.onStateChange = nil
@@ -112,6 +119,8 @@ extension AppModel {
                 await self?.sharePendingReads()
             }
         case .offline:
+            controls.disconnected()
+            models.removeAll()
             setLiveStatus(.offline)
             // Nothing from a closed stream can still be shown as current, and a one-time
             // login URL does not outlive the stream that offered it.
@@ -141,6 +150,7 @@ extension AppModel {
     /// A `hello` reply arrived: every ephemeral value from the previous stream is stale, and
     /// the advertised identity and capabilities are what this shell may show from now on.
     private func applyLiveHello(_ hello: HelloResult) {
+        controls.apply(hello)
         previews.removeAll()
         statuses.removeAll()
         activities.removeAll()
@@ -174,6 +184,7 @@ extension AppModel {
     private func absorbLiveEvents(_ events: [DurableEvent]) {
         var stale: Set<String> = []
         for event in events {
+            if call?.isActive == true { call?.accept(event) }
             stale.insert(event.thread)
             switch event {
             case .read(let read):
@@ -215,6 +226,8 @@ extension AppModel {
         case .activity(let activity):
             activities[activity.thread] = activity
         case .model(let model):
+            controls.accept(model)
+            call?.accept(model)
             // A request-less snapshot of the same preset must not erase the request id a
             // switch is still waiting to see confirmed.
             let previous = models[model.thread]

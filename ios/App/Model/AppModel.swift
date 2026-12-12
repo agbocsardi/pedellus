@@ -33,6 +33,11 @@ final class AppModel {
 
     /// The one started foreground stream. Owned by the live wiring; `nil` until this iPhone
     /// has a pairing to run.
+    var call: CallCoordinator?
+    var showCommands = false
+    @ObservationIgnored lazy var controls = OwnerControls { [weak self] request in
+        await self?.acceptedBody(request)
+    }
     var gateway: GatewaySession?
     /// The full-so-far text of a thread's running turn, from a non-durable `preview` event.
     /// Memory only: it is never written to the store and never replayed.
@@ -142,7 +147,11 @@ final class AppModel {
     }
 
     var avatarState: AvatarState {
-        session == .live ? liveAvatarState : .idle
+        guard session == .live else { return .idle }
+        if liveStatus == .online, let state = statuses[selectedThreadID]?.state {
+            return AvatarState(rawValue: state.rawValue) ?? .idle
+        }
+        return liveAvatarState
     }
 
     var hasDrafts: Bool {
@@ -398,7 +407,7 @@ final class AppModel {
         case .demo:
             return sendDemoDraft()
         case .live:
-            return sendLiveDraft()
+            return handleCommand() ? false : sendLiveDraft()
         }
     }
 

@@ -40,6 +40,15 @@ struct ComposerView: View {
                     .padding(.trailing, 2)
                     .padding(.vertical, 10)
 
+                if !canSend && model.session == .live && model.controls.isRunning && model.controls.stopCommand != nil {
+                    Button {
+                        if model.controls.requestStop() { model.showCommands = true }
+                    } label: {
+                        Image(systemName: "stop.circle.fill").font(.title)
+                            .foregroundStyle(palette.accent).frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Stop current turn")
+                } else {
                 Button {
                     guard canSend else { return }
                     onSend()
@@ -55,6 +64,7 @@ struct ComposerView: View {
                 .buttonStyle(.plain)
                 .disabled(!canSend)
                 .accessibilityLabel("Send message")
+                }
             }
         }
         .padding(.leading, media == nil ? 0 : 4)

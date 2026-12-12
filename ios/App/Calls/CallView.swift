@@ -33,9 +33,7 @@ public struct CallView<Avatar: View>: View {
                 avatar
             }
         } else if coordinator.isActive {
-            CallSetupView(coordinator: coordinator, agentName: agentName, onClose: onClose) {
-                avatar
-            }
+            CallSetupView(coordinator: coordinator, agentName: agentName, onClose: onClose, avatar: avatar)
         } else {
             // The host is closing the cover: never a dead "Connecting…" while it
             // animates away.

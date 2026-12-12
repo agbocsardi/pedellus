@@ -135,6 +135,8 @@ public final class CallCoordinator {
     @ObservationIgnored private var modelWait:
         (thread: ThreadId, preset: String, request: String, race: CallRace<ConfirmOutcome>)?
     @ObservationIgnored private var history = CallForkTracker()
+    @ObservationIgnored private var expectedModelRequest: String?
+    @ObservationIgnored private var earlyConfirmation: ModelEvent?
     @ObservationIgnored private var backgroundObserver: NSObjectProtocol?
     @ObservationIgnored private var idleTimerWasDisabled: Bool?
 
@@ -253,6 +255,10 @@ public final class CallCoordinator {
     /// One durable event, as the host recovers it from replay or receives it live.
     /// Only a thread's answers, owner echoes and New context dividers are kept, and
     /// only for the fork point a later call from that thread needs.
+    func restoreHistory(_ events: [DurableEvent]) {
+        for event in events { accept(event) }
+    }
+
     public func accept(_ event: DurableEvent) {
         history.accept(event)
     }
@@ -261,6 +267,10 @@ public final class CallCoordinator {
     /// control request id confirms a preset: a snapshot, or another device's event,
     /// never does, even when it names the same preset.
     public func accept(_ event: ModelEvent) {
+        if let expectedModelRequest, event.request == expectedModelRequest, modelWait == nil {
+            earlyConfirmation = event
+            return
+        }
         guard let wait = modelWait else { return }
         guard event.thread == wait.thread,
               event.request == wait.request,
@@ -334,6 +344,8 @@ public final class CallCoordinator {
             // controls repeat those, so only a name no other client coins can make
             // the applied push below ours alone (the PWA does the same).
             let requestID = "v" + Self.randomToken()
+            expectedModelRequest = requestID
+            defer { expectedModelRequest = nil; earlyConfirmation = nil }
             let control = ClientRequest.control(
                 id: requestID, command: "model", args: preset, thread: created
             )
@@ -466,6 +478,8 @@ public final class CallCoordinator {
         request: String,
         within timeout: Duration
     ) async -> ConfirmOutcome {
+        if let earlyConfirmation, earlyConfirmation.thread == thread,
+           earlyConfirmation.preset == preset, earlyConfirmation.request == request { return .confirmed }
         let race = CallRace<ConfirmOutcome>()
         modelWait = (thread, preset, request, race)
         stepWait = .confirmation(race)
@@ -480,7 +494,7 @@ public final class CallCoordinator {
         return outcome
     }
 
-    private var canProceed: Bool { isActive && !setupEnded }
+    private var canProceed: Bool { isActive && !setupEnded && !Task.isCancelled }
 
     /// Where this call forks, from the host's own point when it supplied one and
     /// from the accepted durable events otherwise. A point for another thread is

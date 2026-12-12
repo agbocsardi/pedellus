@@ -15,6 +15,7 @@ struct ChatView: View {
     private let bottomID = "timeline-bottom"
 
     var body: some View {
+        @Bindable var model = model
         VStack(spacing: 0) {
             ChatHeader(
                 title: model.selectedThread.isMain ? model.agentName : model.selectedThread.title,
@@ -30,6 +31,23 @@ struct ChatView: View {
             timeline
         }
         .background(palette.background)
+        .onChange(of: model.controlContext, initial: true) { model.syncControls() }
+        .onChange(of: model.call?.callThread) { model.selectCallThread() }
+        .onChange(of: model.threads.map(\.id)) { model.selectCallThread() }
+        .sheet(isPresented: $model.showCommands, onDismiss: { model.controls.cancelConfirmation() }) {
+            OwnerCommandSheet(controls: model.controls) { fill in
+                model.updateDraft(fill, for: model.selectedThreadID)
+            }
+        }
+        .fullScreenCover(isPresented: Binding(get: { model.call?.isActive == true },
+                                              set: { if !$0 { model.closeCall() } })) {
+            if let call = model.call {
+                CallView(coordinator: call, agentName: model.agentName, onClose: model.closeCall) {
+                    AvatarView(state: call.phase == .preparing ? .thinking : model.avatarState)
+                }
+                .interactiveDismissDisabled()
+            }
+        }
         .sheet(isPresented: $showThreads) {
             ThreadsSheet()
         }
@@ -162,7 +180,7 @@ struct ChatView: View {
                     } else {
                         ComposerView(threadID: model.selectedThreadID) {
                             guard model.sendDraft() else { return }
-                            Haptics.light()
+                            if model.session == .demo { Haptics.light() }
                             isPinned = true
                             showJumpToLatest = false
                             scrollToBottom(proxy)

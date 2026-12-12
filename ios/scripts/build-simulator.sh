@@ -22,5 +22,4 @@ xcodebuild \
   -scheme Pedellus \
   -configuration Debug \
   -destination "generic/platform=iOS Simulator" \
-  CODE_SIGNING_ALLOWED=NO \
   build

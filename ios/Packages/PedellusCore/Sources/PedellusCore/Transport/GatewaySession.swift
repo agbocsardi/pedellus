@@ -101,6 +101,7 @@ public final class GatewaySession {
     public var onHello: ((HelloResult) -> Void)?
     /// Durable events were committed in one store transaction. `outcome.outboxUpdates` carries
     /// the send rows this commit moved (admitted by the owner echo, or terminal by `settled`).
+    public var onOutboxChange: ((ThreadId) -> Void)?
     public var onDurable: (([DurableEvent], CommitOutcome) -> Void)?
     /// One well-formed ephemeral event (`preview`/`status`/`activity`/`model`/`login`). Never
     /// persisted, and never a substitute for the durable event that follows.
@@ -663,6 +664,7 @@ public final class GatewaySession {
     // MARK: - Outbox rows
 
     private func sendOutboxRow(_ row: StoredSend) async {
+        defer { onOutboxChange?(row.thread) }
         let request = ClientRequest.send(
             id: nextRequestID(), key: row.key, text: row.text, thread: row.thread,
             attachments: row.attachments

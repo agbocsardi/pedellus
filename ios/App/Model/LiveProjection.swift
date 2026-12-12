@@ -60,12 +60,7 @@ extension AppModel {
         for info in targets {
             guard !Task.isCancelled, session == .live, live.generation == generation else { return }
             do {
-                var row = try await Transcript.load(store: store, thread: info)
-                // The composer's text is the owner's live edit; an older stored copy must
-                // never replace it while this pass runs.
-                if let existing = rows.first(where: { $0.id == info.id }) {
-                    row.draft = existing.draft
-                }
+                let row = try await Transcript.load(store: store, thread: info)
                 if let index = rows.firstIndex(where: { $0.id == info.id }) {
                     rows[index] = row
                 } else {
@@ -79,6 +74,12 @@ extension AppModel {
         }
 
         guard !Task.isCancelled, live.generation == generation else { return }
+        for index in rows.indices {
+            if let current = threads.first(where: { $0.id == rows[index].id }) {
+                rows[index].draft = current.draft
+                rows[index].viewMark = max(current.viewMark, rows[index].viewMark)
+            }
+        }
         rows.sort(by: Self.threadOrder)
         threads = rows
         if !threads.contains(where: { $0.id == selectedThreadID }), let first = threads.first {
@@ -99,7 +100,6 @@ extension AppModel {
         guard session == .live else { return }
         mediaComposer?.threadDidChange(to: threadID)
         scheduleProjection(full: false, threads: [threadID])
-        markRead(thread: threadID)
     }
 
     // MARK: Drafts
@@ -151,7 +151,7 @@ extension AppModel {
 
     /// Offer every mark this device holds above what the gateway confirmed, once per open
     /// stream: reads made offline are exactly what a reconnect syncs.
-    private func sharePendingReads() async {
+    func sharePendingReads() async {
         guard session == .live, gateway?.state == .open else { return }
         for row in threads where row.viewMark > (live.sharedRead[row.id] ?? 0) {
             await shareRead(thread: row.id, upTo: row.viewMark)
