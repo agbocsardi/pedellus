@@ -361,6 +361,7 @@ final class OwnerControls {
     /// the parent presents the sheet (or its own alert bound to `confirmation`).
     @discardableResult
     func requestStop() -> Bool {
+        guard confirmation == nil else { return false }
         guard let stop = stopCommand else {
             receipt = Receipt(
                 text: "This gateway does not offer stopping from the app.",
@@ -369,7 +370,7 @@ final class OwnerControls {
             return false
         }
         if let reason = refusal(for: stop) {
-            receipt = Receipt(text: reason.message, tone: reason == .notRunning ? .unknown : .refused)
+            receipt = Receipt(text: reason.message, tone: .refused)
             return false
         }
         confirmation = Confirmation(command: stop, args: nil)
@@ -380,6 +381,7 @@ final class OwnerControls {
     /// or `nil` when it was picked from the sheet.
     @discardableResult
     func run(_ command: CommandInfo, args: String? = nil) -> Outcome {
+        guard confirmation == nil else { return .confirming }
         guard let advertised = commands.first(where: { $0.name == command.name }) else {
             let text = "This gateway does not offer /\(command.name)."
             receipt = Receipt(text: text, tone: .refused)
