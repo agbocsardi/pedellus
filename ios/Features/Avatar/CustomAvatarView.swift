@@ -16,6 +16,7 @@ public struct CustomAvatarView<Fallback: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var artwork: [AvatarSpriteTarget: AvatarSpriteArtwork] = [:]
     @State private var failed: Set<AvatarSpriteTarget> = []
+    @State private var painted: Set<AvatarSpriteTarget> = []
     @State private var accentVisible = false
 
     public init(
@@ -33,6 +34,14 @@ public struct CustomAvatarView<Fallback: View>: View {
         Group {
             if let sprite, let hold = artwork[sprite.hold], isUsable(sprite) {
                 frames(sprite: sprite, hold: hold, accent: accentArtwork(for: sprite))
+                    // A freshly mounted web view is transparent until it paints, which
+                    // is what showed a blank avatar on launch, on a call and on every
+                    // state change. The caller's robot covers the frame until the hold
+                    // reports its first painted document, drawn over the same bounds so
+                    // the reveal changes no layout.
+                    .overlay {
+                        if !isRevealed(sprite) { fallback }
+                    }
             } else {
                 fallback
             }
@@ -57,6 +66,27 @@ public struct CustomAvatarView<Fallback: View>: View {
         return artwork[accent]
     }
 
+    /// A raster is on screen as soon as its data is decoded; a vector only counts
+    /// once its web view has reported a painted document.
+    private func isPainted(_ artwork: AvatarSpriteArtwork, target: AvatarSpriteTarget) -> Bool {
+        switch artwork.content {
+        case .raster: return true
+        case .vector: return painted.contains(target)
+        }
+    }
+
+    private func isRevealed(_ sprite: AvatarSprite?) -> Bool {
+        guard let sprite, isUsable(sprite), let hold = artwork[sprite.hold] else { return false }
+        return isPainted(hold, target: sprite.hold)
+    }
+
+    /// The accent may swap in only after it has painted; until then the hold keeps
+    /// drawing, so a state change never flashes the empty accent frame.
+    private func isAccentReady(_ sprite: AvatarSprite) -> Bool {
+        guard let accent = sprite.accent, let art = accentArtwork(for: sprite) else { return false }
+        return isPainted(art, target: accent)
+    }
+
     // MARK: Loading
 
     private func loadSprite() async {
@@ -66,6 +96,9 @@ public struct CustomAvatarView<Fallback: View>: View {
 
         for target in targets where artwork[target] == nil && !failed.contains(target) {
             guard let data = await loader.spriteData(for: target) else {
+                // A cancelled task (state change, teardown) is not a failed sprite.
+                // Recording it as one would poison every later load of this target.
+                guard !Task.isCancelled else { return }
                 failed.insert(target)
                 continue
             }
@@ -87,17 +120,18 @@ public struct CustomAvatarView<Fallback: View>: View {
         hold: AvatarSpriteArtwork,
         accent: AvatarSpriteArtwork?
     ) -> some View {
+        let accentReady = isAccentReady(sprite)
         ZStack {
             drawing(hold, target: sprite.hold)
-                .opacity(accent != nil && accentVisible ? 0 : 1)
+                .opacity(accentReady && accentVisible ? 0 : 1)
             if let accent, let target = sprite.accent {
                 drawing(accent, target: target)
-                    .opacity(accentVisible ? 1 : 0)
+                    .opacity(accentReady && accentVisible ? 1 : 0)
             }
         }
         .accessibilityHidden(true)
-        .task(id: cadenceKey(sprite: sprite, hasAccent: accent != nil)) {
-            await runCadence(hasAccent: accent != nil)
+        .task(id: cadenceKey(sprite: sprite, hasAccent: accentReady)) {
+            await runCadence(hasAccent: accentReady)
         }
     }
 
@@ -110,10 +144,16 @@ public struct CustomAvatarView<Fallback: View>: View {
                 .interpolation(.high)
                 .scaledToFit()
         case .vector(let source):
-            AvatarSVGView(svg: source, onFailure: {
-                failed.insert(target)
-                loader?.report(.svgRenderFailed)
-            })
+            AvatarSVGView(
+                svg: source,
+                onFailure: {
+                    failed.insert(target)
+                    loader?.report(.svgRenderFailed)
+                },
+                onPaint: { isPainted in
+                    if isPainted { painted.insert(target) } else { painted.remove(target) }
+                }
+            )
                 .id(target)
                 .aspectRatio(1, contentMode: .fit)
         }

@@ -8,9 +8,20 @@ import WebKit
 struct AvatarSVGView: UIViewRepresentable {
     let svg: Data
     let onFailure: (() -> Void)?
+    let onPaint: ((Bool) -> Void)?
+
+    /// `onPaint` reports both ends of a load: `false` when this instance starts a
+    /// fresh document (the web view is blank again until it paints), `true` once
+    /// that document has committed a composite. A caller can therefore keep its own
+    /// placeholder up instead of showing the transparent first paint.
+    init(svg: Data, onFailure: (() -> Void)? = nil, onPaint: ((Bool) -> Void)? = nil) {
+        self.svg = svg
+        self.onFailure = onFailure
+        self.onPaint = onPaint
+    }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(svg: svg, onFailure: onFailure)
+        Coordinator(svg: svg, onFailure: onFailure, onPaint: onPaint)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -33,8 +44,14 @@ struct AvatarSVGView: UIViewRepresentable {
         webView.scrollView.bounces = false
         webView.scrollView.backgroundColor = .clear
         webView.scrollView.contentInsetAdjustmentBehavior = .never
+        // Decorative: the caller already carries the avatar's meaning.
+        webView.isAccessibilityElement = false
+        webView.accessibilityElementsHidden = true
+        webView.scrollView.isAccessibilityElement = false
+        webView.scrollView.accessibilityElementsHidden = true
         if #available(iOS 16.4, *) { webView.isInspectable = false }
 
+        context.coordinator.loadStarted()
         load(into: webView)
         return webView
     }
@@ -43,6 +60,7 @@ struct AvatarSVGView: UIViewRepresentable {
         guard context.coordinator.loadedSVG != svg else { return }
         context.coordinator.loadedSVG = svg
         context.coordinator.didReportFailure = false
+        context.coordinator.loadStarted()
         load(into: webView)
     }
 
@@ -63,11 +81,23 @@ struct AvatarSVGView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate {
         var loadedSVG: Data?
         var didReportFailure = false
+        private var didConfirmPaint = false
         private let onFailure: (() -> Void)?
+        private let onPaint: ((Bool) -> Void)?
 
-        init(svg: Data, onFailure: (() -> Void)?) {
+        init(svg: Data, onFailure: (() -> Void)?, onPaint: ((Bool) -> Void)?) {
             self.loadedSVG = svg
             self.onFailure = onFailure
+            self.onPaint = onPaint
+        }
+
+        /// Announced off the current view update, because the caller stores it in
+        /// view state. It is scheduled before any `didFinish` of this load, so a
+        /// placeholder reappears before the new, still blank frame could be seen.
+        func loadStarted() {
+            didConfirmPaint = false
+            let paint = onPaint
+            Task { @MainActor in paint?(false) }
         }
 
         /// Only the injected document may load. `baseURL: nil` means there is no
@@ -79,6 +109,16 @@ struct AvatarSVGView: UIViewRepresentable {
         ) async -> WKNavigationActionPolicy {
             guard let url = navigationAction.request.url else { return .allow }
             return url.scheme?.lowercased() == "about" ? .allow : .cancel
+        }
+
+        /// `didFinish` is WebKit's last observable document signal without script,
+        /// and it precedes the composite of this load. One main-actor turn later the
+        /// already-committed render tree is on screen, so the caller may reveal it.
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard !didConfirmPaint else { return }
+            didConfirmPaint = true
+            let paint = onPaint
+            Task { @MainActor in paint?(true) }
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
