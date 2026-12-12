@@ -55,7 +55,9 @@ extension AppModel {
         } else {
             // The upload and the enqueue both take a moment; the shell shows one honest
             // pending row from the outbox in the meantime.
+            let generation = live.generation
             Task { @MainActor [weak self] in
+                guard self?.isSameLiveSend(generation) == true else { return }
                 await self?.performLiveSend(text: text, thread: thread, picks: picks)
             }
         }
@@ -70,7 +72,7 @@ extension AppModel {
     /// files are still missing. Every failure keeps the draft and the picks where they are.
     private func performLiveSend(text: String, thread: String, picks: [MediaPick]) async {
         let generation = live.generation
-        defer { sendingThreads.remove(thread) }
+        defer { if isSameLiveSend(generation) { sendingThreads.remove(thread) } }
 
         var uploadIDs: [String] = []
         if !picks.isEmpty {
@@ -78,9 +80,14 @@ extension AppModel {
                 setLiveNotice("Files are not available on this device right now.")
                 return
             }
+            guard liveStatus == .online else {
+                await freezeLiveSend(text: text, thread: thread, picks: picks)
+                return
+            }
             do {
                 uploadIDs = try await composer.uploadIDs(thread: thread)
             } catch let error as MediaError {
+                guard isSameLiveSend(generation) else { return }
                 // Nothing reached the gateway, so this becomes one frozen send: the exact
                 // text and the picks the composer already holds, under one key. A refusal
                 // (a file the gateway will not take) stays a pick instead: retrying it would
@@ -92,6 +99,7 @@ extension AppModel {
                 }
                 return
             } catch {
+                guard isSameLiveSend(generation) else { return }
                 setLiveNotice("The attached file could not be uploaded.")
                 return
             }
@@ -107,6 +115,7 @@ extension AppModel {
                 text: text, thread: thread, attachments: uploadIDs.isEmpty ? nil : uploadIDs
             )
         } catch let error as GatewaySessionError {
+            guard isSameLiveSend(generation) else { return }
             setLiveNotice(
                 error == .readOnly
                     ? "This thread is archived, so it is read-only."
@@ -114,6 +123,7 @@ extension AppModel {
             )
             return
         } catch {
+            guard isSameLiveSend(generation) else { return }
             setLiveNotice("The message could not be saved on this device, so nothing was sent.")
             return
         }
@@ -139,12 +149,14 @@ extension AppModel {
             setLiveNotice("Too many messages are already waiting to send. Cancel one first.")
             return
         }
-        guard await queueLiveSend(text: text, thread: thread, picks: picks) else {
+        let composer = mediaComposer
+        let saved = await queueLiveSend(text: text, thread: thread, picks: picks)
+        guard session == .live, composer === mediaComposer else { return }
+        guard saved else {
             setLiveNotice("This message could not be saved on this device, so it was not sent.")
             return
         }
         clearLiveDraft(thread: thread, ifStill: text)
-        setLiveNotice("Queued. It will send when this iPhone can reach the gateway again.")
     }
 
     // MARK: Pasted callback
@@ -155,14 +167,16 @@ extension AppModel {
     /// app keeps it out of the durable outbox entirely. Nothing is retried on an unknown
     /// outcome: an authorization code is used once, and the gateway's notice is the receipt.
     private func sendLiveCallback(_ text: String, thread: String) {
+        let generation = live.generation
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer { self.sendingThreads.remove(thread) }
+            guard let self, self.isSameLiveSend(generation) else { return }
+            defer { if self.isSameLiveSend(generation) { self.sendingThreads.remove(thread) } }
             guard let gateway = self.gateway else { return }
             let request = ClientRequest.send(
                 id: newLiveRequestID(), key: newLiveSendKey(), text: text, thread: thread, attachments: nil
             )
             let outcome = await gateway.request(request)
+            guard self.isSameLiveSend(generation) else { return }
             switch outcome {
             case .ok:
                 self.clearLiveDraft(thread: thread, ifStill: text)

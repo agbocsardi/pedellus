@@ -23,6 +23,15 @@ struct ThreadLiveHooks: ViewModifier {
                 guard model.liveStatus == .online else { return }
                 await center.resume(model)
             }
+            .task(id: model.liveStatus) {
+                guard model.liveStatus == .online else { return }
+                await model.resumeQueuedMediaSends()
+            }
+            .onChange(of: model.threads.filter(\.isArchived).map(\.id)) { old, new in
+                if !Set(old).isSubset(of: new) {
+                    Task { await model.resumeQueuedMediaSends() }
+                }
+            }
             .onChange(of: center.pendingFollow) {
                 if let created = center.takeFollow(model) { model.selectThread(created) }
             }

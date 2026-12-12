@@ -108,7 +108,10 @@ struct SettingsSheet: View {
         ) {
             Button("Unpair this iPhone", role: .destructive) {
                 Haptics.warning()
-                Task { await model.unpair() }
+                Task {
+                    await model.unpair()
+                    if model.session == .pairing { dismiss() }
+                }
             }
             Button("Keep it paired", role: .cancel) {}
         } message: {

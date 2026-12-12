@@ -8,13 +8,10 @@ import WebKit
 struct AvatarSVGView: UIViewRepresentable {
     let svg: Data
     let onFailure: (() -> Void)?
-    let onPaint: ((Bool) -> Void)?
+    let onPaint: ((UIImage) -> Void)?
 
-    /// `onPaint` reports both ends of a load: `false` when this instance starts a
-    /// fresh document (the web view is blank again until it paints), `true` once
-    /// that document has committed a composite. A caller can therefore keep its own
-    /// placeholder up instead of showing the transparent first paint.
-    init(svg: Data, onFailure: (() -> Void)? = nil, onPaint: ((Bool) -> Void)? = nil) {
+    /// Deliver only a verified, nonempty frame for native display.
+    init(svg: Data, onFailure: (() -> Void)? = nil, onPaint: ((UIImage) -> Void)? = nil) {
         self.svg = svg
         self.onFailure = onFailure
         self.onPaint = onPaint
@@ -83,22 +80,15 @@ struct AvatarSVGView: UIViewRepresentable {
         var didReportFailure = false
         private var didConfirmPaint = false
         private let onFailure: (() -> Void)?
-        private let onPaint: ((Bool) -> Void)?
+        private let onPaint: ((UIImage) -> Void)?
 
-        init(svg: Data, onFailure: (() -> Void)?, onPaint: ((Bool) -> Void)?) {
+        init(svg: Data, onFailure: (() -> Void)?, onPaint: ((UIImage) -> Void)?) {
             self.loadedSVG = svg
             self.onFailure = onFailure
             self.onPaint = onPaint
         }
 
-        /// Announced off the current view update, because the caller stores it in
-        /// view state. It is scheduled before any `didFinish` of this load, so a
-        /// placeholder reappears before the new, still blank frame could be seen.
-        func loadStarted() {
-            didConfirmPaint = false
-            let paint = onPaint
-            Task { @MainActor in paint?(false) }
-        }
+        func loadStarted() { didConfirmPaint = false }
 
         /// Only the injected document may load. `baseURL: nil` means there is no
         /// relative target, and the CSP blocks subresources, so any other URL here
@@ -118,16 +108,16 @@ struct AvatarSVGView: UIViewRepresentable {
             let source = loadedSVG
             let configuration = WKSnapshotConfiguration()
             configuration.afterScreenUpdates = true
-            configuration.snapshotWidth = 32
+            configuration.snapshotWidth = 128
             webView.takeSnapshot(with: configuration) { [weak self, weak webView] image, _ in
                 guard let self, let webView, webView.navigationDelegate === self,
                       self.loadedSVG == source, !self.didReportFailure else { return }
-                guard let rendered = image?.cgImage, Self.hasPixels(rendered) else {
+                guard let image, let rendered = image.cgImage, Self.hasPixels(rendered) else {
                     self.reportFailure()
                     return
                 }
                 self.didConfirmPaint = true
-                self.onPaint?(true)
+                self.onPaint?(image)
             }
         }
 

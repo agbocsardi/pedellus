@@ -156,7 +156,8 @@ final class MediaComposer {
     /// thread's own, so a cancel may not return its files.
     private var queuedCommitting: Set<String> = []
     private var pendingSave: MediaPickIndex?
-    private var saving = false
+    private var saveTask: Task<Bool, Never>?
+    private var freezing = Set<String>()
     private var loadTask: Task<Void, Never>?
     /// Bumped by `clearAll()`: work started for a previous session must not land.
     private var generation = 0
@@ -423,11 +424,11 @@ final class MediaComposer {
     /// files) and stop appearing in the draft strip. Returns false, changing nothing, when
     /// there is no room or no store.
     @discardableResult
-    func queueSend(key: String, thread: String, text: String, localIDs: [String]) -> Bool {
+    func queueSend(key: String, thread: String, text: String, localIDs: [String]) async -> Bool {
         guard !closed, store != nil, Wire.validId(key), Wire.validThreadId(thread),
               canQueueSend, !queued.contains(where: { $0.key == key }),
               text.utf16.count <= Wire.Limit.sendTextChars,
-              !text.isEmpty || !localIDs.isEmpty,
+              !localIDs.isEmpty,
               localIDs.count <= limits.maxAttachments,
               Set(localIDs).count == localIDs.count
         else { return false }
@@ -447,13 +448,20 @@ final class MediaComposer {
             createdAt: Date(), state: .waiting, note: nil
         ))
         if !list.isEmpty { picksByThread[thread] = list }
+        freezing.insert(key)
         scheduleSave()
+        let saved = await saveTask?.value == true
+        freezing.remove(key)
+        guard saved, !closed else {
+            _ = cancelQueued(key: key)
+            return false
+        }
         return true
     }
 
     /// Whether an attempt for this send is running now (the strip's honest "Sending…").
     func isQueuedAttemptRunning(_ key: String) -> Bool {
-        queuedAttempts.contains(key)
+        freezing.contains(key) || queuedAttempts.contains(key)
     }
 
     /// Whether the outbox row for this send is being written: from that moment the message is
@@ -503,7 +511,7 @@ final class MediaComposer {
     func queuedUploadIDs(key: String) async throws -> [String] {
         guard let entry = queued.first(where: { $0.key == key }) else { throw MediaError.cancelled }
         let snapshot = queuedPicks(key: key, thread: entry.thread)
-        guard !snapshot.isEmpty else { return [] }
+        guard !snapshot.isEmpty, snapshot.map(\.localID) == entry.localIDs else { throw MediaError.cancelled }
         if let running = queuedTasks[key] {
             do {
                 return try await running.value
@@ -541,13 +549,14 @@ final class MediaComposer {
     /// exactly as they were. Returns the frozen text, so the caller can put it back into the
     /// draft when nothing newer is typed there.
     func cancelQueued(key: String) -> String? {
+        guard !freezing.contains(key) else { return nil }
         guard let index = queued.firstIndex(where: { $0.key == key }),
               !queuedCommitting.contains(key) else { return nil }
         let entry = queued.remove(at: index)
         queuedAttempts.remove(key)
         queuedTasks.removeValue(forKey: key)?.cancel()
 
-        let owned = queuedPicks(key: key, thread: entry.thread).map(\.localID)
+        let owned = entry.localIDs
         if var list = picksByThread[entry.thread] {
             for position in list.indices where list[position].queueKey == key {
                 list[position].queueKey = nil
@@ -591,7 +600,9 @@ final class MediaComposer {
     }
 
     private func queuedPicks(key: String, thread: String) -> [MediaPick] {
-        allPicks(thread: thread).filter { $0.queueKey == key }
+        guard let entry = queued.first(where: { $0.key == key }) else { return [] }
+        let owned = allPicks(thread: thread).filter { $0.queueKey == key }
+        return entry.localIDs.compactMap { id in owned.first { $0.localID == id } }
     }
 
     private func resolveQueuedUploadIDs(
@@ -1145,22 +1156,21 @@ final class MediaComposer {
             },
             sends: queued
         )
-        guard !saving else { return }
-        saving = true
-        Task { await self.drainSaves() }
+        guard saveTask == nil else { return }
+        saveTask = Task { await self.drainSaves() }
     }
 
-    private func drainSaves() async {
-        guard let store else {
-            saving = false
-            return
-        }
+    private func drainSaves() async -> Bool {
+        defer { saveTask = nil }
+        guard let store else { return false }
+        var saved = false
         while let snapshot = pendingSave {
             pendingSave = nil
-            if !(await store.save(snapshot)), !closed {
+            saved = await store.save(snapshot)
+            if !saved, !closed {
                 notice = "Attachments could not be saved for later. Keep the app open."
             }
         }
-        saving = false
+        return saved
     }
 }

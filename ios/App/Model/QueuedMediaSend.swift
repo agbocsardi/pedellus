@@ -31,9 +31,13 @@ extension AppModel {
         // it reads, never next to it.
         await composer.awaitLoaded()
         guard session == .live, mediaComposer === composer else { return false }
-        guard composer.queueSend(
+        let offline = liveStatus != .online
+        guard await composer.queueSend(
             key: newLiveSendKey(), thread: thread, text: text, localIDs: picks.map(\.localID)
         ) else { return false }
+        if offline && liveStatus == .online {
+            Task { await self.resumeQueuedMediaSends() }
+        }
         Haptics.light()
         return true
     }
@@ -48,7 +52,7 @@ extension AppModel {
     /// so this is the only automatic work they cause; a draft, a pick the owner did not freeze
     /// and a refused send are all left exactly alone.
     func resumeQueuedMediaSends() async {
-        guard session == .live, let composer = mediaComposer, gateway != nil, store != nil else {
+        guard session == .live, liveStatus == .online, let composer = mediaComposer, gateway != nil, store != nil else {
             return
         }
         // The gateway advertised uploads on `hello`: before that a file send would fail for a
@@ -130,8 +134,9 @@ extension AppModel {
         }
         guard composer.queuedSends().contains(where: { $0.key == key }),
               !composer.isQueuedAttemptRunning(key) else { return }
+        let generation = live.generation
         // A read-only thread holds the send exactly as it is, whatever the connection does.
-        guard !threadIsArchived(thread) else {
+        guard await gateway.canWrite(thread: thread), isSameQueuedAttempt(generation, composer) else {
             composer.setQueuedState(key, state: .held, note: "Held until this thread is restored.")
             return
         }
@@ -146,7 +151,6 @@ extension AppModel {
         guard composer.beginQueuedAttempt(key) else { return }
         defer { composer.endQueuedAttempt(key) }
 
-        let generation = live.generation
         var uploadIDs: [String] = []
         do {
             uploadIDs = try await composer.queuedUploadIDs(key: key)
@@ -172,7 +176,7 @@ extension AppModel {
         guard isSameQueuedAttempt(generation, composer),
               let current = composer.queuedSends().first(where: { $0.key == key }) else { return }
         // The thread may have been archived while the files uploaded.
-        guard !threadIsArchived(thread) else {
+        guard await gateway.canWrite(thread: thread), isSameQueuedAttempt(generation, composer) else {
             composer.setQueuedState(key, state: .held, note: "Held until this thread is restored.")
             return
         }

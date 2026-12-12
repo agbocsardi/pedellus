@@ -171,7 +171,7 @@ actor MediaPickStore {
             if let key = pick.queueKey {
                 // A frozen send's files live as long as the send does; anything else is the
                 // composer's own pick and expires on its own schedule.
-                guard keys.contains(key) else { continue }
+                guard keys.contains(key), size == pick.byteCount else { continue }
                 owned[key, default: []].append(Self.verified(pick, size: size))
             } else {
                 guard pick.stagedAt > freeCutoff else { continue }
@@ -185,7 +185,7 @@ actor MediaPickStore {
         var restorable: [StoredQueuedSend] = []
         for send in sends {
             let picks = owned[send.key] ?? []
-            guard picks.count == send.localIDs.count,
+            guard picks.count == send.localIDs.count, picks.allSatisfy({ $0.thread == send.thread }),
                   Set(picks.map(\.localID)) == Set(send.localIDs) else { continue }
             restorable.append(send)
             ordered.append(contentsOf: picks)
@@ -341,7 +341,7 @@ actor MediaPickStore {
     private nonisolated static func isStoredSend(_ send: StoredQueuedSend) -> Bool {
         guard Wire.validId(send.key), Wire.validThreadId(send.thread) else { return false }
         guard send.text.utf16.count <= Wire.Limit.sendTextChars else { return false }
-        guard !send.text.isEmpty || !send.localIDs.isEmpty else { return false }
+        guard !send.localIDs.isEmpty else { return false }
         guard send.localIDs.count <= Wire.Limit.maxAttachments,
               Set(send.localIDs).count == send.localIDs.count,
               send.localIDs.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 200 })

@@ -16,7 +16,6 @@ public struct CustomAvatarView<Fallback: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var artwork: [AvatarSpriteTarget: AvatarSpriteArtwork] = [:]
     @State private var failed: Set<AvatarSpriteTarget> = []
-    @State private var painted: Set<AvatarSpriteTarget> = []
     @State private var accentVisible = false
 
     public init(
@@ -71,7 +70,7 @@ public struct CustomAvatarView<Fallback: View>: View {
     private func isPainted(_ artwork: AvatarSpriteArtwork, target: AvatarSpriteTarget) -> Bool {
         switch artwork.content {
         case .raster: return true
-        case .vector: return painted.contains(target)
+        case .vector: return false
         }
     }
 
@@ -150,11 +149,12 @@ public struct CustomAvatarView<Fallback: View>: View {
                     failed.insert(target)
                     loader?.report(.svgRenderFailed)
                 },
-                onPaint: { isPainted in
-                    if isPainted { painted.insert(target) } else { painted.remove(target) }
+                onPaint: { image in
+                    self.artwork[target] = AvatarSpriteArtwork(content: .raster(image), format: target.format)
                 }
             )
                 .id(target)
+                .opacity(0.001)
                 .aspectRatio(1, contentMode: .fit)
         }
     }

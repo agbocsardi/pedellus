@@ -47,6 +47,7 @@ public struct MediaArtifactInlinePreview: View {
     @State private var rules: WKContentRuleList?
     /// This instance could not show the artifact; the tile keeps its still placeholder.
     @State private var failed = false
+    @State private var visible = false
 
     public init(file: MediaFileInfo, fetcher: MediaFileFetcher, palette: MediaPalette) {
         self.file = file
@@ -71,7 +72,10 @@ public struct MediaArtifactInlinePreview: View {
                 placeholder
             }
         }
-        .task(id: file.id) { await load() }
+        .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+        .task(id: visible ? file.id : nil) {
+            if visible { await load() } else { unload() }
+        }
         .onDisappear { unload() }
     }
 

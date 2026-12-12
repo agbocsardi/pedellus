@@ -25,7 +25,7 @@ struct QueuedMediaStrip: View {
     var body: some View {
         let sends = composer?.queuedSends(thread: thread) ?? []
         if !sends.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
+            let rows = VStack(alignment: .leading, spacing: 6) {
                 ForEach(sends) { send in
                     QueuedMediaRow(
                         send: send,
@@ -35,6 +35,13 @@ struct QueuedMediaStrip: View {
                         onRetry: { Task { _ = await model.retryQueuedMediaSend(key: send.key) } },
                         onCancel: { _ = model.cancelQueuedMediaSend(key: send.key) }
                     )
+                }
+            }
+            Group {
+                if sends.count > 1 {
+                    ScrollView { rows }.frame(maxHeight: 160)
+                } else {
+                    rows
                 }
             }
             .padding(.top, 4)

@@ -12,14 +12,29 @@ struct MarkdownView: View {
     let text: String
 
     private let blocks: [MarkdownBlock]
+    private let needsReader: Bool
+    @State private var reading = false
+    @Environment(\.palette) private var palette
 
     init(text: String) {
         self.text = text
-        self.blocks = MarkdownBlock.parse(text)
+        needsReader = text.utf8.count > 16_384 || text.utf8.lazy.filter { $0 == 10 }.prefix(180).count == 180
+        self.blocks = MarkdownBlock.parse(needsReader ? String(text.prefix(900)) + "…" : text)
     }
 
     var body: some View {
-        MarkdownBlocksView(blocks: blocks, ink: .primary)
+        VStack(alignment: .leading, spacing: 10) {
+            MarkdownBlocksView(blocks: blocks, ink: .primary)
+            if needsReader {
+                Button { reading = true } label: {
+                    Label("Read full answer", systemImage: "book")
+                        .font(.callout.weight(.semibold))
+                        .frame(minHeight: 44)
+                }
+                .tint(palette.accent)
+                .sheet(isPresented: $reading) { AnswerReader(text: text) }
+            }
+        }
             // Only open-web links leave the app; other schemes in a model
             // response stay as inert text. The gateway credential is never part
             // of what the system browser receives.
@@ -140,5 +155,45 @@ private struct MarkdownListView: View {
                 .padding(.leading, CGFloat(min(item.depth, 4)) * 14)
             }
         }
+    }
+}
+
+
+/// Keep very long answers out of the timeline's height estimates. Split parsed
+/// lists into small groups so their numbering and indentation survive lazy layout.
+private struct AnswerReader: View {
+    let text: String
+    @Environment(\.palette) private var palette
+    @Environment(\.dismiss) private var dismiss
+    @State private var blocks: [MarkdownBlock] = []
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(blocks.indices, id: \.self) { index in
+                        MarkdownBlocksView(blocks: [blocks[index]], ink: .primary)
+                    }
+                }
+                .padding(Layout.gutter)
+            }
+            .background(palette.background)
+            .navigationTitle("Full answer")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .task(id: text) {
+                blocks = MarkdownBlock.parse(text).flatMap { block -> [MarkdownBlock] in
+                    guard case .list(let items) = block else { return [block] }
+                    return stride(from: 0, to: items.count, by: 20).map { start in
+                        .list(Array(items[start..<min(start + 20, items.count)]))
+                    }
+                }
+            }
+        }
+        .environment(\.openURL, OpenURLAction { MarkdownInline.isSafeLink($0) ? .systemAction : .handled })
     }
 }
