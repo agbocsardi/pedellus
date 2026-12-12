@@ -54,6 +54,7 @@ extension AppModel {
               hello.voice, mediaComposer?.recording == nil else { return }
         let source = selectedThreadID
         let coordinator = CallCoordinator(
+            store: store,
             send: { [weak self] request in await self?.acceptedBody(request) },
             canWrite: { [weak self] id in
                 guard let self, self.liveStatus == .online, self.store === store,
@@ -63,19 +64,9 @@ extension AppModel {
             voiceRequest: { [weak self] in self?.gateway?.voiceRequest() }
         )
         call = coordinator
-        Task {
-            let history = try? await store.events(thread: source, limit: 2_000)
-            guard call === coordinator else { return }
-            guard let history, selectedThreadID == source, canControlThread else {
-                closeCall()
-                liveNotice = "Couldn’t load the conversation for this call."
-                return
-            }
-            coordinator.restoreHistory(history)
-            coordinator.start(.init(sourceThread: source, sourceWritable: true, voiceAdvertised: true,
-                                    voicePreset: hello.voicePreset,
-                                    openSideThreads: threads.filter { !$0.isMain && !$0.isArchived }.count))
-        }
+        coordinator.start(.init(sourceThread: source, sourceWritable: true, voiceAdvertised: true,
+                                voicePreset: hello.voicePreset,
+                                openSideThreads: threads.filter { !$0.isMain && !$0.isArchived }.count))
     }
 
     func selectCallThread() {

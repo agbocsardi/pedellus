@@ -380,3 +380,22 @@ private func removeStore(_ directory: URL) {
     }
     #expect(divider.reason == .new)
 }
+
+@Test func voiceForkRequiresFreshEchoAfterReset() async throws {
+    let (store, directory) = try makeStore()
+    defer { removeStore(directory) }
+    #expect(try await store.callForkPoint(thread: "main") == .plainThread)
+    _ = try await store.commit([
+        messageEvent(1, id: "before", key: "old"),
+        .divider(.init(cursor: 2, thread: "main", at: "2026-12-11T10:01:00Z", reason: .new)),
+        messageEvent(3, id: "late", role: .assistant, key: "old")
+    ], safeCheckpoint: 3)
+    #expect(try await store.callForkPoint(thread: "main") == .noAnswerAfterNewContext)
+    _ = try await store.commit([
+        messageEvent(4, id: "after", key: "fresh"),
+        messageEvent(5, id: "answer", role: .assistant, key: "fresh"),
+        messageEvent(6, id: "later", role: .assistant, key: "old")
+    ], safeCheckpoint: 6)
+    #expect(try await store.callForkPoint(thread: "main") == .fork(.init(thread: "main", messageId: "answer")))
+    await store.close()
+}

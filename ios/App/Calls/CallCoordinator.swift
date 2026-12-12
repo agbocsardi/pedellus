@@ -55,24 +55,19 @@ public final class CallCoordinator {
         public var voicePreset: String?
         /// Non-main, non-archived threads: the side-thread slots already in use.
         public var openSideThreads: Int
-        /// An optional fork point the host computed itself (e.g. `CallForkPoint.of`
-        /// over its own event log). `nil` uses the events given to `accept(_:)`.
-        public var forkPoint: CallForkPoint?
 
         public init(
             sourceThread: ThreadId,
             sourceWritable: Bool,
             voiceAdvertised: Bool,
             voicePreset: String? = nil,
-            openSideThreads: Int = 0,
-            forkPoint: CallForkPoint? = nil
+            openSideThreads: Int = 0
         ) {
             self.sourceThread = sourceThread
             self.sourceWritable = sourceWritable
             self.voiceAdvertised = voiceAdvertised
             self.voicePreset = voicePreset
             self.openSideThreads = openSideThreads
-            self.forkPoint = forkPoint
         }
     }
 
@@ -134,7 +129,7 @@ public final class CallCoordinator {
     @ObservationIgnored private var stepWait: StepWait?
     @ObservationIgnored private var modelWait:
         (thread: ThreadId, preset: String, request: String, race: CallRace<ConfirmOutcome>)?
-    @ObservationIgnored private var history = CallForkTracker()
+    private let store: DurableStore
     @ObservationIgnored private var expectedModelRequest: String?
     @ObservationIgnored private var earlyConfirmation: ModelEvent?
     @ObservationIgnored private var backgroundObserver: NSObjectProtocol?
@@ -152,10 +147,12 @@ public final class CallCoordinator {
     /// request, or `nil` when it cannot be built; the engine validates and refuses a
     /// request that is not trusted.
     public init(
+        store: DurableStore,
         send: @escaping @MainActor @Sendable (ClientRequest) async -> ResponseBody?,
         canWrite: @escaping @MainActor @Sendable (ThreadId) async -> Bool,
         voiceRequest: @escaping @MainActor @Sendable () -> URLRequest?
     ) {
+        self.store = store
         self.send = send
         self.canWrite = canWrite
         self.voiceRequest = voiceRequest
@@ -250,19 +247,6 @@ public final class CallCoordinator {
         stopObservingBackground()
     }
 
-    // MARK: - Durable input from the host
-
-    /// One durable event, as the host recovers it from replay or receives it live.
-    /// Only a thread's answers, owner echoes and New context dividers are kept, and
-    /// only for the fork point a later call from that thread needs.
-    func restoreHistory(_ events: [DurableEvent]) {
-        for event in events { accept(event) }
-    }
-
-    public func accept(_ event: DurableEvent) {
-        history.accept(event)
-    }
-
     /// One non-durable `model` event. Only the push that carries the call's own
     /// control request id confirms a preset: a snapshot, or another device's event,
     /// never does, even when it names the same preset.
@@ -293,19 +277,21 @@ public final class CallCoordinator {
         // PWA order: the fork point is read once before the microphone prompt, so a
         // thread with no answer after New context never asks for the microphone, and
         // again afterwards, because the surface can move while the prompt is up.
-        if case .refused(let failure) = forkChoice(start) { return endSetup(failure) }
+        if case .refused(let failure) = await forkChoice(start) { return endSetup(failure) }
+        guard canProceed else { return }
         let granted = await VoiceAudioEngine.requestRecordPermission()
         guard canProceed else { return }
         guard granted else { return endSetup(.microphone) }
 
         let fork: ThreadOrigin?
-        switch forkChoice(start) {
+        switch await forkChoice(start) {
         case .refused(let failure):
             return endSetup(failure)
         case .origin(let origin):
             fork = origin
         }
 
+        guard canProceed else { return }
         setupStep = .thread
         let create = ClientRequest.threadCreate(
             id: Self.randomToken(),
@@ -496,16 +482,16 @@ public final class CallCoordinator {
 
     private var canProceed: Bool { isActive && !setupEnded && !Task.isCancelled }
 
-    /// Where this call forks, from the host's own point when it supplied one and
-    /// from the accepted durable events otherwise. A point for another thread is
-    /// refused rather than followed.
     private enum ForkChoice {
         case origin(ThreadOrigin?)
         case refused(VoiceFailure)
     }
 
-    private func forkChoice(_ start: Start) -> ForkChoice {
-        switch start.forkPoint ?? history.forkPoint(start.sourceThread) {
+    private func forkChoice(_ start: Start) async -> ForkChoice {
+        guard let point = try? await store.callForkPoint(thread: start.sourceThread) else {
+            return .refused(.callThread)
+        }
+        switch point {
         case .noAnswerAfterNewContext:
             return .refused(.noForkPoint)
         case .plainThread:

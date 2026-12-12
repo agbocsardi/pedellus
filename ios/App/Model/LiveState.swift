@@ -21,7 +21,7 @@ final class LiveState {
 
     // MARK: Session identity and media
 
-    /// The pairing the session was built for (`origin` and device label; never the token).
+    /// Identity of the durable store owned by the active pairing.
     var gatewayIdentity: ObjectIdentifier?
     /// The pairing directory the media composer was built for.
     var pairingDirectory: URL?
@@ -38,7 +38,6 @@ final class LiveState {
     /// Per-thread draft write order, so a slow write cannot replace newer text. Never reset:
     /// a counter that restarted could let a stale write look current.
     var draftVersions: [String: Int] = [:]
-    /// Threads whose persisted draft was already cleared for pasted callback text.
     /// One expiry task per live MCP login offer.
     var loginTasks: [String: Task<Void, Never>] = [:]
 

@@ -465,6 +465,31 @@ public actor DurableStore {
         return try? WireDecoder.decodeHello(object)
     }
 
+    /// Find a call anchor across all retained history without materializing the transcript.
+    /// After a reset, a delayed answer is eligible only with a matching fresh user echo.
+    public func callForkPoint(thread: ThreadId) throws -> CallForkPoint {
+        guard Wire.validThreadId(thread) else { throw StoreError.invalidArgument("thread") }
+        let reset = try db.scalar(
+            """
+            SELECT cursor FROM durable_events
+            WHERE thread = ? AND event = 'divider' AND json_extract(json, '$.reason') = 'new'
+            ORDER BY cursor DESC LIMIT 1
+            """, [.text(thread)]) { $0.int64(0) }
+        let cutoff = reset ?? 0
+        let answer = try db.scalar(
+            """
+            SELECT a.message_id FROM messages a
+            WHERE a.thread = ? AND a.role = 'assistant' AND a.send_key IS NOT NULL
+              AND a.first_cursor > ? AND (? = 0 OR EXISTS (
+                SELECT 1 FROM messages u WHERE u.thread = a.thread AND u.role = 'user'
+                  AND u.send_key = a.send_key AND u.first_cursor > ?
+              ))
+            ORDER BY a.first_cursor DESC LIMIT 1
+            """, [.text(thread), .int(cutoff), .int(cutoff), .int(cutoff)]) { $0.text(0) }
+        if let answer { return .fork(ThreadOrigin(thread: thread, messageId: answer)) }
+        return reset == nil ? .plainThread : .noAnswerAfterNewContext
+    }
+
     /// The newest `limit` durable events of a thread, oldest first, decoded from storage.
     public func events(thread: ThreadId, limit: Int = 200) throws -> [DurableEvent] {
         guard Wire.validThreadId(thread), limit > 0 else { return [] }
@@ -1001,4 +1026,10 @@ extension PresetInfo {
         if let thinking { object["thinking"] = thinking }
         return object
     }
+}
+
+public enum CallForkPoint: Sendable, Equatable {
+    case plainThread
+    case fork(ThreadOrigin)
+    case noAnswerAfterNewContext
 }

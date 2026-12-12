@@ -184,7 +184,6 @@ extension AppModel {
     private func absorbLiveEvents(_ events: [DurableEvent]) {
         var stale: Set<String> = []
         for event in events {
-            if call?.isActive == true { call?.accept(event) }
             stale.insert(event.thread)
             switch event {
             case .read(let read):
