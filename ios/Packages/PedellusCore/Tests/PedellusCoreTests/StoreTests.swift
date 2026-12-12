@@ -399,3 +399,22 @@ private func removeStore(_ directory: URL) {
     #expect(try await store.callForkPoint(thread: "main") == .fork(.init(thread: "main", messageId: "answer")))
     await store.close()
 }
+
+@Test func retryReplacesOnlyRefusedSendsAndKeepsFiles() async throws {
+    let (store, directory) = try makeStore()
+    defer { removeStore(directory) }
+    let file = "f_" + String(repeating: "a", count: 22)
+    try await store.enqueueSend(key: "first", thread: "main", text: "", attachments: [file])
+    try await store.markSendSent(key: "first")
+    #expect(try await store.retrySend(key: "first", newKey: "second") == .stale)
+    #expect(try await store.discardSend(key: "first") == .stale)
+    try await store.failSend(key: "first")
+    try await store.setDraft(thread: "main", text: "separate draft")
+    _ = try await store.retrySend(key: "first", newKey: "second")
+    #expect(try await store.send(key: "first") == nil)
+    #expect(try await store.send(key: "second")?.attachments == [file])
+    #expect(try await store.draft(thread: "main") == "separate draft")
+    try await store.failSend(key: "second")
+    #expect(try await store.discardSend(key: "second") == .discarded)
+    await store.close()
+}
