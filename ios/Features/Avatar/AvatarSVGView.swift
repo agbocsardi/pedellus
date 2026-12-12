@@ -111,14 +111,33 @@ struct AvatarSVGView: UIViewRepresentable {
             return url.scheme?.lowercased() == "about" ? .allow : .cancel
         }
 
-        /// `didFinish` is WebKit's last observable document signal without script,
-        /// and it precedes the composite of this load. One main-actor turn later the
-        /// already-committed render tree is on screen, so the caller may reveal it.
+        /// Navigation completion alone does not ensure that WebKit has composited the SVG.
+        /// Request a small after-updates render and leave the robot up on failure.
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard !didConfirmPaint else { return }
-            didConfirmPaint = true
-            let paint = onPaint
-            Task { @MainActor in paint?(true) }
+            let source = loadedSVG
+            let configuration = WKSnapshotConfiguration()
+            configuration.afterScreenUpdates = true
+            configuration.snapshotWidth = 32
+            webView.takeSnapshot(with: configuration) { [weak self, weak webView] image, _ in
+                guard let self, let webView, webView.navigationDelegate === self,
+                      self.loadedSVG == source, !self.didReportFailure else { return }
+                guard let rendered = image?.cgImage, Self.hasPixels(rendered) else {
+                    self.reportFailure()
+                    return
+                }
+                self.didConfirmPaint = true
+                self.onPaint?(true)
+            }
+        }
+
+        private static func hasPixels(_ image: CGImage) -> Bool {
+            guard let context = CGContext(data: nil, width: 32, height: 32, bitsPerComponent: 8,
+                                          bytesPerRow: 32, space: nil,
+                                          bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: 32, height: 32))
+            guard let bytes = context.data else { return false }
+            return UnsafeRawBufferPointer(start: bytes, count: 1024).contains { $0 != 0 }
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
