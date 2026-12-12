@@ -135,8 +135,23 @@ final class AppModel {
         }
     }
 
+    var chatSubtitle: String {
+        if gateway?.state == .replaying { return "Catching up…" }
+        guard liveStatus == .online, let status = statuses[selectedThreadID] else {
+            return connectionSubtitle
+        }
+        switch status.state {
+        case .idle: return connectionSubtitle
+        case .thinking: return "Thinking…"
+        case .queued: return "Queued"
+        case .tool: return status.label.map { "Using " + $0 } ?? "Working…"
+        case .error: return "Something went wrong"
+        }
+    }
+
     var avatarState: AvatarState {
         guard session == .live else { return .idle }
+        if gateway?.state == .replaying { return .thinking }
         if liveStatus == .online, let state = statuses[selectedThreadID]?.state {
             return AvatarState(rawValue: state.rawValue) ?? .idle
         }

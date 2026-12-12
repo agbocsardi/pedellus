@@ -133,11 +133,12 @@ struct AvatarSVGView: UIViewRepresentable {
 
         private static func hasPixels(_ image: CGImage) -> Bool {
             guard let context = CGContext(data: nil, width: 32, height: 32, bitsPerComponent: 8,
-                                          bytesPerRow: 32, space: nil,
-                                          bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue) else { return false }
+                                          bytesPerRow: 128, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
             context.draw(image, in: CGRect(x: 0, y: 0, width: 32, height: 32))
             guard let bytes = context.data else { return false }
-            return UnsafeRawBufferPointer(start: bytes, count: 1024).contains { $0 != 0 }
+            let pixels = UnsafeRawBufferPointer(start: bytes, count: 4096)
+            return stride(from: 3, to: pixels.count, by: 4).contains { pixels[$0] != 0 }
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {

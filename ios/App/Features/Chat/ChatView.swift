@@ -24,8 +24,8 @@ struct ChatView: View {
             ChatHeader(
                 title: model.selectedThread.isMain ? model.agentName : model.selectedThread.title,
                 subtitle: model.selectedThread.isMain
-                    ? model.connectionSubtitle
-                    : "\(model.agentName) · \(model.connectionSubtitle)",
+                    ? model.chatSubtitle
+                    : "\(model.agentName) · \(model.chatSubtitle)",
                 avatarState: model.avatarState,
                 showsDemoBadge: model.session == .demo,
                 onThreads: { showThreads = true },
@@ -36,6 +36,9 @@ struct ChatView: View {
         }
         .background(palette.background)
         .threadLiveHooks()
+        .onChange(of: showThreads || showSettings || model.showCommands || model.call != nil) {
+            if isPinned { markVisible() }
+        }
         .onChange(of: model.threadCenter.notice) {
             if !showThreads, let notice = model.threadCenter.notice {
                 model.liveNotice = notice.text
@@ -142,8 +145,8 @@ struct ChatView: View {
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
                 geometry.contentSize.height + geometry.contentInsets.bottom - geometry.containerSize.height
             } action: { _, _ in
-                if isPinned && !userScrolling && restoringThread == nil && model.jumpMessage == nil {
-                    position.scrollTo(edge: .bottom)
+                if isPinned && !userScrolling && restoringThread == nil && model.jumpMessage == nil && model.gateway?.state != .replaying {
+                    position.scrollTo(id: bottomID, anchor: .bottom)
                 }
             }
             .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.1) { ids in
@@ -173,14 +176,14 @@ struct ChatView: View {
                         if let anchor {
                             position.scrollTo(id: anchor, anchor: model.jumpMessage == nil ? .top : .center)
                         } else {
-                            position.scrollTo(edge: .bottom)
+                            position.scrollTo(id: bottomID, anchor: .bottom)
                         }
                         restoringThread = nil
                         if isPinned { markVisible() }
                     }
-                } else if current.latest != previous.latest || current.itemCount > previous.itemCount {
+                } else if model.gateway?.state != .replaying && (current.latest != previous.latest || current.itemCount > previous.itemCount) {
                     if isPinned {
-                        position.scrollTo(edge: .bottom)
+                        position.scrollTo(id: bottomID, anchor: .bottom)
                     } else {
                         showJumpToLatest = true
                     }
@@ -200,8 +203,11 @@ struct ChatView: View {
                 if highlighted == target { highlighted = nil }
                 if !Task.isCancelled { model.jumpMessage = nil }
             }
-            .onChange(of: model.previews[model.selectedThreadID]?.text) {
-                if isPinned { position.scrollTo(edge: .bottom) }
+            .onChange(of: model.gateway?.state) {
+                if model.gateway?.state == .open, isPinned {
+                    position.scrollTo(id: bottomID, anchor: .bottom)
+                    markVisible()
+                }
             }
             .onChange(of: model.selectedThread.latestCursor) {
                 if isPinned { markVisible() }
@@ -212,7 +218,7 @@ struct ChatView: View {
                     Button {
                         isPinned = true
                         showJumpToLatest = false
-                        position.scrollTo(edge: .bottom)
+                        position.scrollTo(id: bottomID, anchor: .bottom)
                     } label: {
                         Label("Latest", systemImage: "arrow.down")
                             .font(.caption.weight(.semibold))
@@ -253,7 +259,7 @@ struct ChatView: View {
                             if model.session == .demo { Haptics.light() }
                             isPinned = true
                             showJumpToLatest = false
-                            position.scrollTo(edge: .bottom)
+                            position.scrollTo(id: bottomID, anchor: .bottom)
                         }
                         .disabled(model.sendingThreads.contains(model.selectedThreadID))
                     }
@@ -263,7 +269,7 @@ struct ChatView: View {
     }
 
     private func markVisible() {
-        guard model.session == .live, !showSettings, !showThreads, !model.showCommands,
+        guard model.session == .live, model.gateway?.state != .replaying, !showSettings, !showThreads, !model.showCommands,
               model.call == nil, model.jumpMessage == nil else { return }
         model.markRead(thread: model.selectedThreadID)
     }

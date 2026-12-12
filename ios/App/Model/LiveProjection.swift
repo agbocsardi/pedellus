@@ -144,7 +144,7 @@ extension AppModel {
         threads[index].viewMark = cursor
         Task { @MainActor [weak self] in
             try? await store.setViewMark(thread: thread, cursor: cursor)
-            guard let self else { return }
+            guard let self, self.store === store else { return }
             await self.shareRead(thread: thread, upTo: cursor)
         }
     }
