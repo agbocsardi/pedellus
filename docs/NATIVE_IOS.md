@@ -139,11 +139,24 @@ specific; a successful build is not evidence that interaction polish is finished
 ## Free-account installation
 
 Simulator builds require no account. For an iPhone, Xcode Personal Team signing
-is the first direct route. AltStore Classic is an alternative for importing an
-IPA and refreshing it through AltServer. Free-account apps expire after seven
-days and Apple limits active sideloaded apps to three. iOS 16+ requires Developer
-Mode. Confirm an actual IPA/import on the owner's phone before claiming support;
-no Apple ID, signing team, profile or signing secret belongs in this repo.
+works directly over USB/Wi-Fi, while **AltStore Classic** (with AltServer on
+macOS and Wi-Fi sync enabled) automates the 7-day signature refresh. Free-account
+apps expire after seven days and Apple limits active sideloaded apps to three
+(including AltStore itself); iOS 16+ requires Developer Mode.
+
+Preferred personal update workflow: publish unsigned Release IPAs to a **private
+tailnet-only AltStore Classic JSON source** using `ios/scripts/publish-altstore.sh`
+and a gitignored `ios/.altstore.local` config (see `ios/README.md`). Keeping the
+static source separate from the Pedellus gateway avoids touching production
+runtime config; bumping `CURRENT_PROJECT_VERSION` (`--bump`) and serving
+versioned IPA filenames with `source.json` set to `no-store` lets AltStore
+detect and install updates in place. Because AltStore Classic appends the
+Personal Team ID to the bundle identifier when signing, avoid keeping a separate
+Xcode-signed copy installed alongside the AltStore copy — once paired, in-place
+AltStore updates preserve Keychain credentials and local SQLite history.
+
+No Apple ID, signing team, profile, personal hostname, host path, or signing
+secret belongs in this repo.
 
 Official references (checked 2026-12-11):
 - [AltStore Classic getting started](https://faq.altstore.io/altstore-classic/your-altstore)

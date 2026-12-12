@@ -19,14 +19,39 @@ Keep signing changes local. Regenerating the project replaces manual settings.
 
 For AltStore Classic, run `ios/scripts/build-ipa.sh` on the Mac. It builds
 Release for iPhone, checks the platform, and packages the app under Payload in
-`ios/build/Pedellus.ipa`. This file is unsigned. Transfer it to Files on the
-phone and import it in AltStore Classic for signing. See the [installation
-notes](../docs/NATIVE_IOS.md#free-account-installation) for refresh limits.
-A successful archive check does not verify signing or installation.
+`ios/build/Pedellus.ipa`. This file is unsigned.
 
-See [design status](DESIGN_STATUS.md), the [acceptance inventory](../docs/NATIVE_IOS_PARITY.md)
-and [isolated HTTPS fixture](scripts/native-mock.md) for verification scope.
-Use the PWA for Web Push. The native target has no APNs entitlement.
+To avoid manual file transfers and duplicate copies (AltStore Classic appends
+your Personal Team ID to the bundle identifier when re-signing), publish to a
+private tailnet-only AltStore Classic JSON source with
+`ios/scripts/publish-altstore.sh`:
+
+1. Host a private static directory over HTTPS on your tailnet (separate from the
+   Pedellus gateway, never public/Funnel) serving `source.json` (`no-store`),
+   `icon.png`, and versioned `Pedellus-<version>-<build>.ipa` files.
+2. Put your local target details in gitignored `ios/.altstore.local` (or export
+   them as environment variables):
+
+   ```sh
+   ALTSTORE_SSH_HOST="your-host"
+   ALTSTORE_REMOTE_DIR="/path/to/altstore-public"
+   ALTSTORE_BASE_URL="https://your-host.tailnet.ts.net:PORT"
+   ```
+
+3. Publish a new build with `./ios/scripts/publish-altstore.sh --bump --notes "Summary"`
+   (or `--skip-build` to publish an existing `ios/build/Pedellus.ipa`). The
+   script reads bundle ID, versions, `MinimumOSVersion`, privacy usage strings,
+   and exact byte size directly from the packaged `Info.plist`, writes
+   `source.json` atomically, and prunes older IPAs.
+4. Add `<ALTSTORE_BASE_URL>/source.json` once in **AltStore → Sources → +**.
+   Subsequent publishes appear as in-place updates in **AltStore → My Apps**
+   without losing pairing or local history.
+
+See [design status](DESIGN_STATUS.md), the [acceptance inventory](../docs/NATIVE_IOS_PARITY.md),
+the [isolated HTTPS fixture](scripts/native-mock.md), and the
+[installation notes](../docs/NATIVE_IOS.md#free-account-installation) for
+verification scope and free-account refresh limits. Use the PWA for Web Push;
+the native target has no APNs entitlement.
 
 ## Layout
 
@@ -44,6 +69,8 @@ ios/
     Tests/PedellusCoreTests/      small regression tests for the integrity boundaries
     TRANSPORT.md                  exact GatewaySession API for the app model
   scripts/test-core.sh            swift test (host, no simulator)
+  scripts/build-ipa.sh            unsigned Release iPhone IPA for AltStore Classic
+  scripts/publish-altstore.sh     publish IPA + source.json to a private AltStore source
 ```
 
 The package builds and tests on macOS through `scripts/test-core.sh`; it needs no

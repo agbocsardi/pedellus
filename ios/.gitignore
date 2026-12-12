@@ -12,3 +12,7 @@ xcuserdata/
 .build/
 .swiftpm/
 Package.resolved
+
+# Local AltStore publishing target (host, remote path, tailnet URL)
+.altstore.local
+.DS_Store
