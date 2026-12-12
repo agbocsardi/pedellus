@@ -95,6 +95,7 @@ public struct MediaArtifactInlinePreview: View {
             rules = list
             document = html
         } catch {
+            guard !Task.isCancelled else { return }
             failed = true
         }
     }
@@ -102,6 +103,7 @@ public struct MediaArtifactInlinePreview: View {
     /// Leaving the screen drops the document and its frame; scrolling back in fetches again
     /// rather than keeping an artifact's script context alive out of view.
     private func unload() {
+        failed = false
         document = nil
         rules = nil
     }
