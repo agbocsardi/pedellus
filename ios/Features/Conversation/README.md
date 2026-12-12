@@ -2,16 +2,7 @@
 
 Reusable SwiftUI views for the conversation-level PWA features, plus the small
 presentation models they draw. They belong to the app target and are compiled
-from these files directly: no package, no Xcode project, no dependency on
-`PedellusCore` (which is still being built).
-
-Owned by this folder, nothing outside it is touched: `ios/App`, the core package,
-project/avatar/media/voice features, the TODO list and the gateway.
-
-Implemented: owner question cards, ephemeral MCP login cards, message reactions,
-turn activity disclosure, and the Tasks sheet. Nothing here talks to a gateway:
-the app owns the connection, the wire decoding and the durable event log, and
-maps its own types onto the models below.
+directly. The app maps PedellusCore events to their presentation models.
 
 ## Files
 
@@ -207,13 +198,11 @@ ConversationTasksSheet(
   login URL policy (https, loopback HTTP, other hosts, file/javascript schemes),
   and URL redaction in `description`/`debugDescription`.
 
-## Unverified
+## Simulator coverage
 
-No simulator, device, boot or install was run (parent-owned runtime testing), so
-the rendered UI is checked by source review and typechecking only. Not verified
-at runtime: layout at large Dynamic Type sizes, light/dark appearance, the
-reaction popover on compact widths, sheet detents, VoiceOver reading order,
-confirmation-dialog behaviour, and the expiry sleep after backgrounding.
+The fixture exercised a question and its durable answer, a reaction that
+survived relaunch, expanded tool activity and confirmed task cancellation.
+VoiceOver order and expiry across suspension still need dedicated checks.
 
 Known small deviations from the PWA, chosen to stay native and honest:
 

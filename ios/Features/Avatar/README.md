@@ -182,23 +182,15 @@ paths reported while safe entries survive, sprite cache hits without a request,
 forged foreign-origin targets refused before any request, 404s, oversized sprite
 bodies, single-flight sprite fetches, bounded diagnostics, and the cadence table.
 
-Not run here (parent owns runtime testing, one device at a time): no simulator or
-device was created, booted or launched; no visual/Reduce Motion/Dynamic Type pass
-in a running app; no real gateway, production or owner-configured URL was
-contacted.
+The paired simulator displayed custom SVG frames from the isolated fixture.
+The app renders SVGs in temporary, isolated WebKit views. It checks an
+after-updates snapshot for visible pixels, then uses that image for native
+hold/accent switching. The robot stays visible while the hold loads. PNG
+and WebP use ImageIO. Reduced Motion holds the base frame. Actual raster
+art and the system Reduce Motion toggle still need a visual pass.
 
-## Known gaps and deliberate deviations
+## Remaining differences
 
-- **Sprite while loading**: the native view draws the caller's robot until the
-  hold bytes arrive, then swaps to the custom sprite. The PWA paints an empty
-  slot instead. This avoids a blank avatar but is a visible difference on a cold,
-  uncached manifest.
-- **Hero/robot art is not here**: no built-in robot, palette or sizing decisions
-  live in this folder; the caller owns them per `docs/NATIVE_IOS_DESIGN.md`.
-- **SVG needs WebKit**: each SVG sprite is its own `WKWebView` (hold and accent),
-  created per state change and torn down with the view. PNG/WebP use ImageIO with
-  no web content. Sprites are not rasterised to `UIImage`; there is no snapshot
-  cache, so a long-lived view keeps at most two web contents.
 - **Strictness beyond the PWA**: percent-escaped, fragment-bearing, control
   character and non-ASCII sprite paths are refused, and a state entry with a
   non-string `hold` is skipped. The gateway never emits such names, so no real
@@ -210,6 +202,3 @@ contacted.
 - **No cache freshness check**: a cached manifest is used as-is for first paint
   until the app calls `refresh()`; there is no TTL, timestamp or conditional
   request, matching the PWA's one-shot fetch with `no-store`.
-- **Not wired into the app**: the app target, project file, `PedellusCore` and
-  the rest of the shell belong to other workers; this folder only exposes the API
-  above.

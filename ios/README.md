@@ -84,7 +84,7 @@ device-local view marks), the persistent send outbox, per-thread drafts and the
 resume checkpoint.
 
 ```swift
-let store = try DurableStore(path: path)                       // or resetAll() for a new pairing
+let store = try DurableStore(path: path)
 let outcome = try await store.commit(events, safeCheckpoint: safeCursor)
 // outcome.checkpoint is the resume cursor; outcome.outboxUpdates are moved sends
 try await store.enqueueSend(key: thread:text:attachments:)
@@ -147,9 +147,9 @@ The store never holds a credential: the token lives only in the keychain.
   data protection keychain. Loads are validated; a corrupt item throws
   `PairingError.corruptCredential`. `delete()` supports local unpairing.
 
-Pairing a different origin or device must not inherit local history: call
-`resetAll()` on the store (or open a fresh database file) before saving a new
-credential. There is no automatic migration between credentials.
+Each pairing gets a separate store. Save the new credential successfully
+before removing the previous pairing’s files. A failed replacement must leave
+the saved pairing usable. There is no migration between credentials.
 
 ## Transport (`Transport/*`)
 

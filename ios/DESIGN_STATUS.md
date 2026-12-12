@@ -37,3 +37,21 @@ reported an empty thread. Settings showed the Web Push limitation.
 The simulator build uses Xcode's normal local signing. Turning off simulator
 signing prevented this app from reading Keychain on this runtime. The unsigned
 phone package still requires separate signing before it can run.
+
+## Integrated fixture pass, 2026-12-12
+
+The same simulator showed a confirmed Fast preset switch, question answer,
+expanded tool timings, worker cancellation, fork and return, rename,
+archive and restore. Searching cached text jumped to the matching message.
+Pausing only the local fixture exercised cached launch, queued thread creation,
+a text send and a photo-only send. Each survived relaunch and appeared once
+after reconnecting. The photo came from the repository’s app icon.
+
+The inline chart opened in the full-screen viewer and responded to its own
+date control. Denying microphone access produced an explanation in both the
+recorder and call setup. Successful capture and duplex audio remain untested.
+
+The fixture’s 160,000-character answer exposed blank chat content under
+large layout changes. Very long answers now have a bounded inline preview
+and a separate reader with lazy groups for long lists. The copy action
+retains the complete message.

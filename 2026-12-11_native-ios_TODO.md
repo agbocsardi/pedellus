@@ -13,13 +13,16 @@
 - [x] Document verified build/install steps and remaining functionality honestly.
 - [ ] Owner follow-up: install on iPhone via Xcode or AltStore Classic; verify refresh.
 - [x] Full parity inventory: `docs/NATIVE_IOS_PARITY.md` (owner-expanded scope).
-- [ ] Exact PWA custom-avatar loading/rendering, all states and safe cache.
-- [ ] Full thread operations/forks/search/reads, cards/tasks/reactions/model controls.
-- [ ] Media uploads/picks/private viewers/artifact sandbox/voice-note recording.
-- [ ] Realtime native voice calls, admission/setup confirmations and audio lifecycle.
-- [ ] Wire all independently reviewed modules into live app; verify parity inventory.
+- [x] Exact PWA custom-avatar loading/rendering, all states and safe cache.
+- [x] Full thread operations/forks/search/reads, cards/tasks/reactions/model controls.
+- [x] Media uploads/picks/private viewers/artifact sandbox/voice-note recording.
+- [x] Realtime native voice calls, admission/setup confirmations and audio lifecycle.
+- [x] Wire reviewed modules into the live app and record acceptance evidence and gaps.
 - [x] Document free-ID notification gap; no implicit relay or paid entitlement.
-- [ ] Optional beyond-parity native integrations only after provisioning checks.
+- [ ] Physical iPhone checks for successful microphone capture, two-way calls and routes.
+- [ ] Finish the remaining runtime checks in `docs/NATIVE_IOS_PARITY.md`.
+
+Optional integrations beyond PWA parity remain deferred until provisioning is known.
 
 ## Session log
 
@@ -80,3 +83,18 @@
   durable reaction/read projection. All 40 core tests and 20 wire fixtures passed.
   Chat now has live row adapters, tasks, receipt handling and per-thread reading
   positions. End-to-end app validation still needs the session adapter.
+
+
+### 2026-12-12
+
+- Integrated the reviewed live session, thread and owner actions, voice admission,
+  custom avatar, media composer, artifact viewer and failed-send recovery.
+- Verified pairing, Keychain restore, reactions, questions, presets, task cancellation,
+  fork navigation, archive/restore and offline text, thread and attachment replay
+  against an isolated HTTPS fixture. Local unpair survived relaunch. The fixture
+  and single simulator were stopped afterward.
+- The large-answer fixture exposed a blank timeline with the keyboard visible.
+  Bounded layout, a full-answer reader and following the footer kept the preview
+  and final answer visible on retest. SVG cadence uses verified rendered frames.
+- All 42 Core tests, 20 protocol cases and the new offline media restoration check
+  passed. See `ios/DESIGN_STATUS.md` for verification scope and physical-device gaps.

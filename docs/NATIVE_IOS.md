@@ -1,5 +1,13 @@
 # Native iOS client
 
+## Integrated build — 2026-12-12
+
+The SwiftUI app, PedellusCore and feature modules build together. For the
+demo, Xcode signing and the unsigned AltStore Classic package, see the
+[build instructions](../ios/README.md). The [simulator notes](../ios/DESIGN_STATUS.md)
+and [acceptance inventory](NATIVE_IOS_PARITY.md) distinguish tested flows
+from hardware and accessibility checks that remain open.
+
 ## Decision — 2026-12-11
 
 Build a personal-use **iOS 26+ SwiftUI app** in `ios/`, alongside the PWA.

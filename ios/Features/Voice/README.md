@@ -9,6 +9,11 @@ Scope of this module: engine, socket, PCM capture/playback and the call screen.
 Thread creation/fork/preset confirmation and app presentation stay with the host
 (app/Core), as they do in the PWA's `startCall`.
 
+The app integrates this engine through `ios/App/Calls/CallCoordinator.swift`.
+The simulator exercised microphone refusal and dismissal. A successful
+two-way call, acoustic cancellation, route changes and interruptions remain
+unverified on hardware.
+
 ## Public surface
 
 | Type | Purpose |

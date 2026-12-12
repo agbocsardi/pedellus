@@ -186,19 +186,17 @@ upload response classification (no phantom success), artifact navigation/respons
 the CSP/wrapper (hostile HTML, inert SVG) and content-rule JSON. It performs no network
 requests and never contacts a gateway.
 
-### Not verified here
+### App integration and checks
 
-* No build, simulator boot, device launch or runtime exercise was performed in this
-  worktree. WebKit sandbox behaviour (actual blocked subrequests in the WebView), Quick
-  Look/share presentation, Photos save, microphone recording under interruptions, audio
-  session routing, image decode costs and VoiceOver/Dynamic Type behaviour are
-  **unverified** until the app runs on a device/simulator.
-* The staged store, pickers, recorders and SwiftUI views are iOS-only and are therefore
-  outside the host-check compilation. They are covered by review and the iOS typecheck
-  only, not by the host harness.
-* The artifact card shows a static preview tile, not a live mini-render of the document;
-  the full-screen viewer is the sandboxed renderer. Live in-chat preview can be wired
-  later with the same `artifactData` + `ArtifactWebView` pieces.
-* Offline upload queue persistence, outbox retries and the send/attachment handoff are
-  app/Core wiring; this folder only provides the per-pick upload state machine and its
-  accepted-id ownership rules.
+The app stages picks separately for each pairing. When offline, sending
+freezes the text and ordered file identifiers together before clearing the
+draft. Up to eight pending messages can wait for seven days within the pick
+limits. Reconnection uploads their files and hands each message to the
+outbox under its original key. A missing file invalidates its whole send.
+Run `ios/scripts/check-media-queue.sh` for the host regression check.
+
+The simulator exercised photo selection, an attachment-only send, offline
+relaunch and delivery, image display, the inline artifact, its interactive
+full-screen viewer and denied microphone access. Both artifact views use
+the same document policy. Quick Look, external sharing, Photos save,
+audio routes, interruptions and runtime network isolation need separate checks.
