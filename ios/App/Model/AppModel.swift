@@ -6,10 +6,10 @@ import PedellusCore
 /// physics; this model owns the session, threads, per-thread drafts, the local
 /// demo, and the lifecycle of this iPhone's one live pairing.
 ///
-/// Transport, replay and transcript projection reach the interface through the
-/// live wiring extension (`startLive`, `stopLive`, `sendLiveDraft`,
-/// `persistLiveDraft`, `selectedLiveThread`). This type only decides when that
-/// work may run and what the shell shows while it does.
+/// Transport, replay and transcript projection reach the interface through the live wiring
+/// (`Live*.swift`): `startLive`, `stopLive`, `sendLiveDraft`, `persistLiveDraft`,
+/// `selectedLiveThread`, `refreshLive`, `markRead(thread:)` and `requestLive(_:)`. Those
+/// types only decide when that work may run and what the shell shows while it does.
 @MainActor
 @Observable
 final class AppModel {
@@ -28,6 +28,32 @@ final class AppModel {
     var searchQuery = ""
     var mediaComposer: MediaComposer?
     var uploadsAvailable = false
+
+    // MARK: Live session
+
+    /// The one started foreground stream. Owned by the live wiring; `nil` until this iPhone
+    /// has a pairing to run.
+    var gateway: GatewaySession?
+    /// The full-so-far text of a thread's running turn, from a non-durable `preview` event.
+    /// Memory only: it is never written to the store and never replayed.
+    var previews: [String: PreviewEvent] = [:]
+    /// The running turn's tool steps per thread, from `activity` events. Memory only.
+    var activities: [String: ActivityEvent] = [:]
+    /// A live MCP login offer per thread: a one-time URL this app opens and never stores.
+    var logins: [String: LoginEvent] = [:]
+    /// The gateway's last `status` per thread. Memory only.
+    var statuses: [String: StatusEvent] = [:]
+    /// The gateway's last `model` notice per thread. Memory only.
+    var models: [String: ModelEvent] = [:]
+    /// One honest owner-facing line about the live work, when there is something to say.
+    var liveNotice: String?
+    /// Threads with a send in progress on this device: an upload, its durable enqueue, or its
+    /// first write. One send per thread at a time.
+    var sendingThreads: Set<String> = []
+
+    /// Transient live plumbing: timers, read marks and the coalescing pass. Neither durable
+    /// nor rendered.
+    @ObservationIgnored let live = LiveState()
 
     // MARK: Live pairing
 
@@ -269,7 +295,22 @@ final class AppModel {
             return
         }
         let originText = credential?.origin.description ?? gatewayAddress
-        stopLiveIfNeeded()
+        // Stop unconditionally: a session that was not running must still answer nothing,
+        // and nothing named here may reach the next pairing.
+        liveRunning = false
+        stopLive()
+        gateway = nil
+        live.forgetSession()
+        mediaComposer?.clearAll()
+        mediaComposer = nil
+        uploadsAvailable = false
+        previews.removeAll()
+        statuses.removeAll()
+        activities.removeAll()
+        models.removeAll()
+        logins.removeAll()
+        sendingThreads.removeAll()
+        liveNotice = nil
         let previousStore = store
         store = nil
         credential = nil
