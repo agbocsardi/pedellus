@@ -5,7 +5,10 @@ import PedellusCore
 ///
 /// Ordinary text and files go through the session's durable outbox: the row is stored before
 /// the send is attempted, keeps one idempotency key for its whole life, and waits for the
-/// next open stream when this iPhone is offline. A pasted MCP callback is the one exception
+/// next open stream when this iPhone is offline. Files need one step first, because a send is
+/// never queued with attachments the gateway does not have: when that upload cannot start,
+/// the exact text and the picks are frozen as one queued send (see `QueuedMediaSend.swift`)
+/// under one key, and the owner keeps composing. A pasted MCP callback is the one exception
 /// (it must not be persisted, so it is sent as one storable-free request and never retried).
 extension AppModel {
     /// Send the selected thread's draft with whatever files the composer holds for it.
@@ -78,7 +81,15 @@ extension AppModel {
             do {
                 uploadIDs = try await composer.uploadIDs(thread: thread)
             } catch let error as MediaError {
-                setLiveNotice(error.ownerMessage())
+                // Nothing reached the gateway, so this becomes one frozen send: the exact
+                // text and the picks the composer already holds, under one key. A refusal
+                // (a file the gateway will not take) stays a pick instead: retrying it would
+                // just fail again, and the owner should see why in the draft.
+                if error.mayRetry {
+                    await freezeLiveSend(text: text, thread: thread, picks: picks)
+                } else {
+                    setLiveNotice(error.ownerMessage())
+                }
                 return
             } catch {
                 setLiveNotice("The attached file could not be uploaded.")
@@ -118,6 +129,22 @@ extension AppModel {
     /// uploaded. A stale send writes nothing and sends nothing.
     private func isSameLiveSend(_ generation: Int) -> Bool {
         session == .live && live.generation == generation
+    }
+
+    /// The upload could not start, so this message is frozen as the owner's queued intent:
+    /// the exact text and the picks that were on screen, under one key that never changes.
+    /// Nothing is cleared unless the freeze is stored.
+    private func freezeLiveSend(text: String, thread: String, picks: [MediaPick]) async {
+        guard mediaComposer?.canQueueSend ?? false else {
+            setLiveNotice("Too many messages are already waiting to send. Cancel one first.")
+            return
+        }
+        guard await queueLiveSend(text: text, thread: thread, picks: picks) else {
+            setLiveNotice("This message could not be saved on this device, so it was not sent.")
+            return
+        }
+        clearLiveDraft(thread: thread, ifStill: text)
+        setLiveNotice("Queued. It will send when this iPhone can reach the gateway again.")
     }
 
     // MARK: Pasted callback

@@ -1,6 +1,7 @@
 import SwiftUI
 import Foundation
 import Observation
+import PedellusCore
 import PhotosUI
 import UIKit
 
@@ -35,6 +36,9 @@ struct MediaPick: Identifiable, Equatable, Sendable {
     let duration: TimeInterval?
     let stagedAt: Date
     var state: State
+    /// The frozen send that owns this pick, when the owner already tapped Send for it while
+    /// this iPhone could not upload. Nil while the pick still belongs to the draft.
+    var queueKey: String? = nil
 
     var id: String { localID }
     var kind: MediaKind { MediaKind.forUpload(mimeType: mimeType) }
@@ -72,6 +76,27 @@ struct MediaRecording: Equatable, Sendable {
     var clock: String { MediaFormat.clock(elapsed) }
 }
 
+/// One message the owner froze by tapping Send while this iPhone could not upload.
+///
+/// The text is exactly what was in the composer and the picks are the private copies it
+/// already holds; neither is touched again until the send goes out, fails for good, or the
+/// owner cancels. It is not a draft and it is not a send of anything the owner did not tap
+/// Send for.
+struct QueuedMediaSend: Identifiable, Equatable, Sendable {
+    typealias State = StoredQueuedSend.State
+
+    let key: String
+    let thread: String
+    let text: String
+    let createdAt: Date
+    let state: State
+    /// The honest line for anything other than a plain wait (a refused file, a held thread).
+    let note: String?
+    let picks: [MediaPick]
+
+    var id: String { key }
+}
+
 /// The composer's files for one thread: picks, their uploads and the voice-note recorder.
 ///
 /// The app owns the request factory (`MediaServices`); this model owns per-thread staged
@@ -89,7 +114,9 @@ struct MediaRecording: Equatable, Sendable {
 /// composer.didEnqueue(thread: thread, uploadIDs: ids)
 /// ```
 ///
-/// - `hasPicks(thread:)` / `picks(thread:)` drive the send button and the draft strip.
+/// - `picks(thread:)` is what the owner has staged and not sent; a pick a frozen send owns
+///   (`queueKey`) is deliberately left out, so the draft strip and the send button only ever
+///   act on what is still the owner's to change.
 /// - `uploadIDs(thread:)` uploads anything still staged and hands out the ids in order. It
 ///   throws (keeping every pick) rather than returning a partial list.
 /// - `didEnqueue(thread:uploadIDs:)` is the handoff: the send owns the ids from then on, so the picks
@@ -98,8 +125,12 @@ struct MediaRecording: Equatable, Sendable {
 ///   and reports whether the pick is really there, so a send never races an adoption.
 /// - `threadDidChange(to:)`, `appDidEnterBackground()` and `writeAccessLost()` end a
 ///   recording honestly and keep what it captured as a pick for the thread it belonged to.
-/// - `clearAll()` forgets every pick, copy and upload: unpairing or a new pairing must not
-///   inherit another session's files.
+/// - `queueSend(key:thread:text:localIDs:)` freezes the exact text and the picks the owner
+///   chose as one send when the upload cannot start; `queuedSends(thread:)` drives the strip
+///   that shows it, `queuedUploadIDs(key:)` uploads its files, `didEnqueueQueued(key:)` hands
+///   the ids to the outbox, and `cancelQueued(key:)` gives the picks back to the draft.
+/// - `clearAll()` forgets every pick, copy, upload and frozen send: unpairing or a new
+///   pairing must not inherit another session's files.
 @MainActor
 @Observable
 final class MediaComposer {
@@ -116,7 +147,15 @@ final class MediaComposer {
     private var recordingThread: String?
     private var mirrorTask: Task<Void, Never>?
     private var sendTasks: [String: Task<[String], Error>] = [:]
-    private var pendingSave: [StoredMediaPick]?
+    /// Frozen sends, oldest first, and the work that moves them. The index on disk holds them
+    /// with the picks they own, so one save covers both halves of a freeze.
+    private var queued: [StoredQueuedSend] = []
+    private var queuedTasks: [String: Task<[String], Error>] = [:]
+    private var queuedAttempts: Set<String> = []
+    /// Keys whose outbox row is being written right now. From that moment the message is the
+    /// thread's own, so a cancel may not return its files.
+    private var queuedCommitting: Set<String> = []
+    private var pendingSave: MediaPickIndex?
     private var saving = false
     private var loadTask: Task<Void, Never>?
     /// Bumped by `clearAll()`: work started for a previous session must not land.
@@ -133,13 +172,23 @@ final class MediaComposer {
 
     // MARK: Picks
 
-    /// Every pick for one thread, oldest first.
+    /// The picks one thread still has to send, oldest first.
+    ///
+    /// A pick a frozen send already owns is not one of them: the owner tapped Send for it, so
+    /// it is no longer part of the draft and cannot be removed, retried or sent twice.
     func picks(thread: String) -> [MediaPick] {
-        picksByThread[thread] ?? []
+        allPicks(thread: thread).filter { $0.queueKey == nil }
     }
 
+    /// Whether this thread has a pick left to send. A frozen send does not count: its message
+    /// is already the owner's own, waiting for a connection.
     func hasPicks(thread: String) -> Bool {
-        !(picksByThread[thread] ?? []).isEmpty
+        !picks(thread: thread).isEmpty
+    }
+
+    /// Every pick this thread holds, the owner's draft first and frozen send files after.
+    private func allPicks(thread: String) -> [MediaPick] {
+        picksByThread[thread] ?? []
     }
 
     /// A pick's private copy, for a thumbnail. Nil once the pick is gone.
@@ -296,7 +345,7 @@ final class MediaComposer {
     /// Anything still staged is uploaded first. A pick that cannot be uploaded throws and
     /// leaves every pick in place, so a send is never queued with half its files.
     func uploadIDs(thread: String) async throws -> [String] {
-        guard !(picksByThread[thread] ?? []).isEmpty else { return [] }
+        guard hasPicks(thread: thread) else { return [] }
         if let running = sendTasks[thread] {
             do {
                 return try await running.value
@@ -338,6 +387,242 @@ final class MediaComposer {
             for localID in localIDs {
                 await self.services.uploader.release(localID)
             }
+            await store?.delete(fileNames: fileNames)
+        }
+    }
+
+    // MARK: Queued sends
+
+    /// Whether this device can freeze another send.
+    ///
+    /// The queue is bounded like the picks it carries, so an owner who never gets a
+    /// connection is told to send or cancel one rather than losing the oldest silently.
+    var canQueueSend: Bool { queued.count < MediaPickStore.Bounds.queuedSends }
+
+    /// The sends this thread froze, oldest first.
+    func queuedSends(thread: String) -> [QueuedMediaSend] {
+        queued.filter { $0.thread == thread }.map { value($0) }
+    }
+
+    /// Every frozen send, oldest first: the resume pass works in this order, so messages keep
+    /// the order the owner queued them.
+    func queuedSends() -> [QueuedMediaSend] {
+        queued.map { value($0) }
+    }
+
+    /// Wait for the stored index. A launch-time resume must not miss a send that was frozen
+    /// before it, and this is the one point where the index is still loading.
+    func awaitLoaded() async {
+        await loadTask?.value
+    }
+
+    /// Freeze the exact text and the picks the owner chose as one send under `key`.
+    ///
+    /// `localIDs` are the picks the send owns: every one must still be an unsent pick of this
+    /// thread, or nothing is frozen. The picks stay in private storage (they are the send's
+    /// files) and stop appearing in the draft strip. Returns false, changing nothing, when
+    /// there is no room or no store.
+    @discardableResult
+    func queueSend(key: String, thread: String, text: String, localIDs: [String]) -> Bool {
+        guard !closed, store != nil, Wire.validId(key), Wire.validThreadId(thread),
+              canQueueSend, !queued.contains(where: { $0.key == key }),
+              text.utf16.count <= Wire.Limit.sendTextChars,
+              !text.isEmpty || !localIDs.isEmpty,
+              localIDs.count <= limits.maxAttachments,
+              Set(localIDs).count == localIDs.count
+        else { return false }
+
+        let free = picks(thread: thread)
+        let chosen = Set(localIDs)
+        guard chosen.allSatisfy({ id in free.contains(where: { $0.localID == id }) }) else {
+            return false
+        }
+
+        var list = picksByThread[thread] ?? []
+        for index in list.indices where chosen.contains(list[index].localID) {
+            list[index].queueKey = key
+        }
+        queued.append(StoredQueuedSend(
+            key: key, thread: thread, text: text, localIDs: localIDs,
+            createdAt: Date(), state: .waiting, note: nil
+        ))
+        if !list.isEmpty { picksByThread[thread] = list }
+        scheduleSave()
+        return true
+    }
+
+    /// Whether an attempt for this send is running now (the strip's honest "Sending…").
+    func isQueuedAttemptRunning(_ key: String) -> Bool {
+        queuedAttempts.contains(key)
+    }
+
+    /// Whether the outbox row for this send is being written: from that moment the message is
+    /// the thread's own, so its files are not the composer's to take back.
+    func isQueuedCommit(_ key: String) -> Bool {
+        queuedCommitting.contains(key)
+    }
+
+    /// Claim one attempt. A second trigger while it runs is dropped, not piled up.
+    func beginQueuedAttempt(_ key: String) -> Bool {
+        guard queued.contains(where: { $0.key == key }) else { return false }
+        return queuedAttempts.insert(key).inserted
+    }
+
+    func endQueuedAttempt(_ key: String) {
+        queuedAttempts.remove(key)
+        queuedCommitting.remove(key)
+    }
+
+    /// The outbox owns this send from here. No `await` may sit between this check and the
+    /// store write, so a cancel tapped on screen can never interleave with it.
+    func beginQueuedCommit(_ key: String) -> Bool {
+        guard queued.contains(where: { $0.key == key }),
+              !queuedCommitting.contains(key) else { return false }
+        queuedCommitting.insert(key)
+        return true
+    }
+
+    func abandonQueuedCommit(_ key: String) {
+        queuedCommitting.remove(key)
+    }
+
+    /// Replace one send's honest state. Nothing else about it changes.
+    func setQueuedState(_ key: String, state: StoredQueuedSend.State, note: String?) {
+        guard let index = queued.firstIndex(where: { $0.key == key }) else { return }
+        guard queued[index].state != state || queued[index].note != note else { return }
+        queued[index].state = state
+        queued[index].note = note
+        scheduleSave()
+    }
+
+    /// Upload just this send's picks, in the order the owner chose them.
+    ///
+    /// A joined caller waits for the same requests, and a pick set that changed under the
+    /// attempt throws rather than uploading something else. An empty list is a text-only
+    /// send and needs no upload.
+    func queuedUploadIDs(key: String) async throws -> [String] {
+        guard let entry = queued.first(where: { $0.key == key }) else { throw MediaError.cancelled }
+        let snapshot = queuedPicks(key: key, thread: entry.thread)
+        guard !snapshot.isEmpty else { return [] }
+        if let running = queuedTasks[key] {
+            do {
+                return try await running.value
+            } catch {
+                throw (error as? MediaError) ?? MediaError.network
+            }
+        }
+        let task = Task {
+            try await self.resolveQueuedUploadIDs(key: key, thread: entry.thread, snapshot: snapshot)
+        }
+        queuedTasks[key] = task
+        do {
+            let ids = try await task.value
+            queuedTasks[key] = nil
+            return ids
+        } catch {
+            queuedTasks[key] = nil
+            throw (error as? MediaError) ?? MediaError.network
+        }
+    }
+
+    /// The send carrying this entry is in the outbox: the entry, its picks and their private
+    /// copies go. The outbox owns the text and the upload ids from here on.
+    func didEnqueueQueued(key: String) {
+        guard let index = queued.firstIndex(where: { $0.key == key }) else { return }
+        let entry = queued.remove(at: index)
+        queuedAttempts.remove(key)
+        queuedCommitting.remove(key)
+        queuedTasks.removeValue(forKey: key)?.cancel()
+        consumeQueuedPicks(entry)
+        scheduleSave()
+    }
+
+    /// Take one send back: its entry goes and its picks return to this thread's draft strip
+    /// exactly as they were. Returns the frozen text, so the caller can put it back into the
+    /// draft when nothing newer is typed there.
+    func cancelQueued(key: String) -> String? {
+        guard let index = queued.firstIndex(where: { $0.key == key }),
+              !queuedCommitting.contains(key) else { return nil }
+        let entry = queued.remove(at: index)
+        queuedAttempts.remove(key)
+        queuedTasks.removeValue(forKey: key)?.cancel()
+
+        let owned = queuedPicks(key: key, thread: entry.thread).map(\.localID)
+        if var list = picksByThread[entry.thread] {
+            for position in list.indices where list[position].queueKey == key {
+                list[position].queueKey = nil
+                // An interrupted upload's last word must not read as a refused file.
+                list[position].state = .staged
+            }
+            picksByThread[entry.thread] = list
+        }
+        scheduleSave()
+        if !owned.isEmpty {
+            let uploader = services.uploader
+            Task {
+                for localID in owned { await uploader.cancel(localID) }
+            }
+        }
+        return entry.text
+    }
+
+    /// Re-arm one send for an immediate attempt: the owner's own Retry (a refused send) or
+    /// "Send now" (a waiting one). Nothing about the text, the picks or the key changes, and a
+    /// held send stays held until its thread is writable again.
+    func retryQueued(key: String) -> Bool {
+        guard let index = queued.firstIndex(where: { $0.key == key }),
+              queued[index].state != .held else { return false }
+        queued[index].state = .waiting
+        queued[index].note = nil
+        scheduleSave()
+        return true
+    }
+
+    private func value(_ send: StoredQueuedSend) -> QueuedMediaSend {
+        QueuedMediaSend(
+            key: send.key,
+            thread: send.thread,
+            text: send.text,
+            createdAt: send.createdAt,
+            state: send.state,
+            note: send.note,
+            picks: queuedPicks(key: send.key, thread: send.thread)
+        )
+    }
+
+    private func queuedPicks(key: String, thread: String) -> [MediaPick] {
+        allPicks(thread: thread).filter { $0.queueKey == key }
+    }
+
+    private func resolveQueuedUploadIDs(
+        key: String, thread: String, snapshot: [MediaPick]
+    ) async throws -> [String] {
+        var ids: [String] = []
+        for pick in snapshot {
+            if let done = pick.uploadID {
+                ids.append(done.rawValue)
+                continue
+            }
+            ids.append(try await upload(pick).rawValue)
+        }
+        guard !closed, !Task.isCancelled,
+              queuedPicks(key: key, thread: thread).map(\.localID) == snapshot.map(\.localID)
+        else { throw MediaError.cancelled }
+        return ids
+    }
+
+    private func consumeQueuedPicks(_ entry: StoredQueuedSend) {
+        guard let list = picksByThread[entry.thread] else { return }
+        let owned = list.filter { $0.queueKey == entry.key }
+        guard !owned.isEmpty else { return }
+        picksByThread[entry.thread] = list.filter { $0.queueKey != entry.key }
+        if picksByThread[entry.thread]?.isEmpty == true { picksByThread[entry.thread] = nil }
+        let localIDs = owned.map(\.localID)
+        let fileNames = owned.map(\.fileName)
+        let uploader = services.uploader
+        let store = self.store
+        Task {
+            for localID in localIDs { await uploader.release(localID) }
             await store?.delete(fileNames: fileNames)
         }
     }
@@ -492,6 +777,11 @@ final class MediaComposer {
         services.recorder.clearDraft()
         sendTasks.values.forEach { $0.cancel() }
         sendTasks.removeAll()
+        queuedTasks.values.forEach { $0.cancel() }
+        queuedTasks.removeAll()
+        queued.removeAll()
+        queuedAttempts.removeAll()
+        queuedCommitting.removeAll()
         pendingSave = nil
 
         let localIDs = picksByThread.values.flatMap { $0.map(\.localID) }
@@ -794,11 +1084,17 @@ final class MediaComposer {
         }
     }
 
-    private func merge(_ stored: [StoredMediaPick]) {
-        guard !stored.isEmpty else { return }
+    private func merge(_ stored: MediaPickIndex) {
+        if stored.droppedSends > 0 {
+            // The index dropped what it could not restore. Say so once instead of letting a
+            // message the owner sent disappear without a word.
+            notice = "Some queued messages could not be restored, so they were dropped."
+        }
+        queued = stored.sends
+        guard !stored.picks.isEmpty else { return }
         // A pick added while the index was loading stays where the owner put it.
         let existing = Set(picksByThread.values.flatMap { $0.map(\.localID) })
-        for item in stored.sorted(by: { $0.stagedAt < $1.stagedAt }) {
+        for item in stored.picks.sorted(by: { $0.stagedAt < $1.stagedAt }) {
             guard !existing.contains(item.localID) else { continue }
             var list = picksByThread[item.thread] ?? []
             guard list.count < limits.maxAttachments else { continue }
@@ -822,28 +1118,33 @@ final class MediaComposer {
             pixels: preview,
             duration: item.duration,
             stagedAt: item.stagedAt,
-            state: .staged
+            state: .staged,
+            queueKey: item.queueKey
         )
     }
 
     private func scheduleSave() {
         guard store != nil else { return }
-        pendingSave = picksByThread.flatMap { entry in
-            entry.value.map { pick in
-                StoredMediaPick(
-                    localID: pick.localID,
-                    thread: entry.key,
-                    fileName: pick.fileName,
-                    name: pick.name,
-                    mimeType: pick.mimeType,
-                    byteCount: pick.byteCount,
-                    pixelWidth: pick.pixels?.width,
-                    pixelHeight: pick.pixels?.height,
-                    duration: pick.duration,
-                    stagedAt: pick.stagedAt
-                )
-            }
-        }
+        pendingSave = MediaPickIndex(
+            picks: picksByThread.flatMap { entry in
+                entry.value.map { pick in
+                    StoredMediaPick(
+                        localID: pick.localID,
+                        thread: entry.key,
+                        fileName: pick.fileName,
+                        name: pick.name,
+                        mimeType: pick.mimeType,
+                        byteCount: pick.byteCount,
+                        pixelWidth: pick.pixels?.width,
+                        pixelHeight: pick.pixels?.height,
+                        duration: pick.duration,
+                        stagedAt: pick.stagedAt,
+                        queueKey: pick.queueKey
+                    )
+                }
+            },
+            sends: queued
+        )
         guard !saving else { return }
         saving = true
         Task { await self.drainSaves() }
