@@ -5,11 +5,19 @@ import UIKit
 /// The composer's add control: photo library, a file, a pasted image, or a voice note.
 ///
 /// While a note is being recorded in this thread the control becomes that note's row —
-/// cancel, clock, real input level, keep — so a recording never needs a second surface in
-/// the composer. The microphone prompt happens on the tap that starts it, never at load.
+/// cancel, clock, real input level, and either keep or (with `onSendRequested`) send — so a
+/// recording never needs a second surface in the composer. The microphone prompt happens on
+/// the tap that starts it, never at load.
 struct MediaAddButton: View {
     let composer: MediaComposer
     let thread: String
+    /// One tap Send for a fresh note, wired by the composer that owns the message text.
+    ///
+    /// It is invoked only after `MediaComposer.stopRecordingForSend()` reports the staged
+    /// pick, so the send always carries the note it belongs to — never for a note that was
+    /// cancelled, failed, or already ended and been kept on its own. Without it the row only
+    /// keeps the recording as a pick and the message's send button carries everything.
+    var onSendRequested: (() -> Void)? = nil
 
     @Environment(\.palette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -18,6 +26,8 @@ struct MediaAddButton: View {
     @State private var photoSelection: [PhotosPickerItem] = []
     @State private var canPasteImage = false
     @State private var canRecord = false
+    /// A send was tapped and its staged pick has not been resolved yet.
+    @State private var pendingSend = false
 
     var body: some View {
         Group {
@@ -53,6 +63,10 @@ struct MediaAddButton: View {
             canPasteImage = UIPasteboard.general.hasImages
             canRecord = VoiceNoteRecorder.microphoneAvailable()
         }
+        // The send runs as this view's own task: the composer gives this control the thread's
+        // id, so switching threads tears it down, and leaving the composer does the same —
+        // either cancels the task before a staged pick could send for the wrong thread.
+        .task(id: pendingSend) { await deliverSendIfRequested() }
     }
 
     // MARK: Idle control
@@ -157,9 +171,13 @@ struct MediaAddButton: View {
             .accessibilityValue(recording.clock)
 
             Button {
-                composer.stopRecordingAsPick()
+                if onSendRequested == nil {
+                    composer.stopRecordingAsPick()
+                } else {
+                    pendingSend = true
+                }
             } label: {
-                Image(systemName: "checkmark")
+                Image(systemName: onSendRequested == nil ? "checkmark" : "arrow.up")
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(ready ? palette.accentInk : palette.secondaryInk)
                     .frame(width: 36, height: 36)
@@ -168,11 +186,24 @@ struct MediaAddButton: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(!ready)
-            .accessibilityLabel("Keep voice note")
-            .accessibilityHint("Adds the recording to this message")
+            .disabled(!ready || pendingSend)
+            .accessibilityLabel(onSendRequested == nil ? "Keep voice note" : "Send voice note")
+            .accessibilityHint(onSendRequested == nil
+                ? "Adds the recording to this message"
+                : "Stops the note and sends it with this message")
         }
         .fixedSize()
+    }
+
+    /// The tapped-send half of the row: the note is stopped and staged first, and only a
+    /// staged pick in this thread and session lets `onSendRequested` run.
+    private func deliverSendIfRequested() async {
+        guard pendingSend else { return }
+        let staged = await composer.stopRecordingForSend()
+        let cancelled = Task.isCancelled
+        pendingSend = false
+        guard staged, !cancelled else { return }
+        onSendRequested?()
     }
 }
 

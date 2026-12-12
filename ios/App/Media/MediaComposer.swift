@@ -94,6 +94,8 @@ struct MediaRecording: Equatable, Sendable {
 ///   throws (keeping every pick) rather than returning a partial list.
 /// - `didEnqueue(thread:uploadIDs:)` is the handoff: the send owns the ids from then on, so the picks
 ///   and their private copies go.
+/// - `stopRecordingForSend()` is the one tap Send on a live recording: it stops, stages,
+///   and reports whether the pick is really there, so a send never races an adoption.
 /// - `threadDidChange(to:)`, `appDidEnterBackground()` and `writeAccessLost()` end a
 ///   recording honestly and keep what it captured as a pick for the thread it belonged to.
 /// - `clearAll()` forgets every pick, copy and upload: unpairing or a new pairing must not
@@ -377,7 +379,47 @@ final class MediaComposer {
     /// Stop and keep the note as a pick. The owner sends it with the message; a recording
     /// is never uploaded on someone else's tap.
     func stopRecordingAsPick() {
-        guard let current = recording, current.phase == .recording else { return }
+        guard let taken = takeRecordingForPick() else { return }
+        Task { await self.adopt(taken.draft, thread: taken.thread, hint: nil) }
+    }
+
+    /// One tap on Send: stop the note, stage it as this thread's pick, and report whether
+    /// that pick is really there for `thread`.
+    ///
+    /// `true` only when this call staged the pick in the same session it started in; the
+    /// caller may then send. `false` for everything else, in particular a note that had
+    /// already ended on its own (cap, size, interruption, background, thread change,
+    /// read-only) — that ending is being kept by its own path, and a send must never race
+    /// it or send bytes the owner did not get to review. Nothing is uploaded here: the
+    /// send's own upload step still owns the ids (`uploadIDs(thread:)`).
+    func stopRecordingForSend() async -> Bool {
+        guard let current = recording, current.phase == .recording else { return false }
+        let started = generation
+        let thread = current.thread
+        guard let taken = takeRecordingForPick() else { return false }
+        let staged = await adopt(taken.draft, thread: thread, hint: nil)
+        guard let pick = staged,
+              !closed, generation == started,
+              picks(thread: thread).contains(where: { $0.localID == pick.localID })
+        else { return false }
+        return true
+    }
+
+    /// Discard the recording and let the microphone go.
+    func cancelRecording() {
+        recording = nil
+        recordingThread = nil
+        stopMirroring()
+        services.recorder.cancel()
+        services.recorder.clearDraft()
+    }
+
+    /// Take the recording row down and finish the recorder once, for the keep and the send
+    /// paths alike: whatever ends up keeping or discarding the audio says the same thing.
+    private func takeRecordingForPick() -> (thread: String, draft: VoiceNoteDraft)? {
+        guard let current = recording, current.phase == .recording,
+              services.recorder.isRecording
+        else { return nil }
         recording = nil
         recordingThread = nil
         stopMirroring()
@@ -389,18 +431,9 @@ final class MediaComposer {
                 notice = MediaError.nothingRecorded.ownerMessage()
             }
             services.recorder.clearDraft()
-            return
+            return nil
         }
-        Task { await self.adopt(draft, thread: current.thread, hint: nil) }
-    }
-
-    /// Discard the recording and let the microphone go.
-    func cancelRecording() {
-        recording = nil
-        recordingThread = nil
-        stopMirroring()
-        services.recorder.cancel()
-        services.recorder.clearDraft()
+        return (current.thread, draft)
     }
 
     // MARK: Lifecycle
@@ -512,7 +545,10 @@ final class MediaComposer {
     }
 
     /// Move a finished recording into private storage and keep it as this thread's pick.
-    private func adopt(_ draft: VoiceNoteDraft, thread: String, hint: String?) async {
+    /// The pick is the result, so a caller that wants to act on it (the one tap Send) waits
+    /// for the copy to land instead of guessing; every refusal returns nil.
+    @discardableResult
+    private func adopt(_ draft: VoiceNoteDraft, thread: String, hint: String?) async -> MediaPick? {
         let startGeneration = generation
         defer {
             draft.delete()
@@ -520,11 +556,11 @@ final class MediaComposer {
         }
         guard !closed, let store else {
             notice = MediaError.storageFull.ownerMessage()
-            return
+            return nil
         }
         guard room(for: thread) > 0 else {
             notice = roomProblem
-            return
+            return nil
         }
         let localID = UUID().uuidString
         let name = MediaName.bounded(
@@ -537,11 +573,11 @@ final class MediaComposer {
             try await store.move(from: draft.url, to: fileName)
         } catch {
             notice = MediaError.storageFull.ownerMessage()
-            return
+            return nil
         }
         guard !closed, generation == startGeneration else {
             await store.delete(fileNames: [fileName])
-            return
+            return nil
         }
         let pick = MediaPick(
             localID: localID,
@@ -554,11 +590,12 @@ final class MediaComposer {
             stagedAt: Date(),
             state: .staged
         )
-        guard add([pick], thread: thread) else { return }
+        guard add([pick], thread: thread) else { return nil }
         if let hint {
             notice = hint
         }
         if hint == nil { startEagerUpload(pick) }
+        return pick
     }
 
     private func finishAdding(_ staged: [MediaPick], started: Int, thread: String, problems: [String]) {
