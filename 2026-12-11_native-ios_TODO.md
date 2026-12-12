@@ -11,7 +11,8 @@
 - [x] Parent only: build/run checks serially on one simulator; light/dark and accessibility basics.
 - [x] Tell all six workers: no simulator/device creation, boot or launch; carry rule into reviews.
 - [x] Document verified build/install steps and remaining functionality honestly.
-- [ ] Owner follow-up: install on iPhone via Xcode or AltStore Classic; verify refresh.
+- [x] Owner follow-up: install on iPhone via Xcode direct (signed, trusted, paired 2026-12-12; label unique).
+- [ ] Re-sign within 7 days (free Apple ID); choose recurring route: Xcode replug or AltStore Classic auto-refresh.
 - [x] Full parity inventory: `docs/NATIVE_IOS_PARITY.md` (owner-expanded scope).
 - [x] Exact PWA custom-avatar loading/rendering, all states and safe cache.
 - [x] Full thread operations/forks/search/reads, cards/tasks/reactions/model controls.
@@ -105,3 +106,13 @@ Optional integrations beyond PWA parity remain deferred until provisioning is kn
   jump control and pairing form. Preserve the existing semantic palette.
 - [x] Exercise demo navigation and composing on one simulator in light and dark
   appearance with enlarged text. Record remaining checks in `ios/DESIGN_STATUS.md`.
+
+### 2026-12-12 — First install on the owner's iPhone
+
+- Release build signed with the owner's Personal Team (team stays in the
+  gitignored project file), installed via devicectl, developer-trusted on device.
+- Pairing initially failed because the root tailnet URL is a different service;
+  the app channel is published at :8452. Probe confirmed the path; paired with
+  a fresh code. No new gateway config; production untouched beyond `app pair`.
+- Outstanding: 7-day re-sign cycle, hardware voice/mic verification,
+  VoiceOver/Reduce Motion checks on device.
