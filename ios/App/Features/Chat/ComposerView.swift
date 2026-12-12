@@ -2,11 +2,11 @@ import SwiftUI
 
 struct ComposerView: View {
     let threadID: String
+    @FocusState.Binding var focused: Bool
     let onSend: () -> Void
 
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var palette
-    @FocusState private var focused: Bool
 
     var body: some View {
         let draft = Binding(

@@ -20,7 +20,7 @@ struct ThreadsSheet: View {
     @State private var confirmRestoreThread: CompanionThread?
     @State private var showArchived = false
 
-    private var center: ThreadsCenter { .shared }
+    private var center: ThreadsCenter { model.threadCenter }
     private var isLive: Bool { model.session == .live }
     private var isOnline: Bool { isLive && model.liveStatus == .online }
 
@@ -50,7 +50,7 @@ struct ThreadsSheet: View {
     }
 
     var body: some View {
-        @Bindable var center = ThreadsCenter.shared
+        @Bindable var center = model.threadCenter
 
         VStack(alignment: .leading, spacing: 12) {
             header
@@ -94,7 +94,7 @@ struct ThreadsSheet: View {
         }
         .sheet(item: $renamingThread) { thread in
             ThreadRenameSheet(thread: thread) { title in
-                await ThreadsCenter.shared.rename(thread, to: title, model: model)
+                await model.threadCenter.rename(thread, to: title, model: model)
             }
         }
         .confirmationDialog(
@@ -436,6 +436,13 @@ struct ThreadsSheet: View {
 
     private func select(_ thread: CompanionThread) {
         model.selectThread(thread.id)
+        if !center.searchQuery.isEmpty {
+            model.jumpMessage = thread.items.reversed().compactMap { item -> String? in
+                guard case .message(let message) = item,
+                      ThreadSearch.snippet(in: message.text, query: center.searchQuery) != nil else { return nil }
+                return message.id
+            }.first
+        }
         Haptics.light()
         dismiss()
     }
@@ -547,12 +554,22 @@ private struct ThreadRenameSheet: View {
                         }
                     }
                     .font(.body)
+                    .padding(.trailing, 32)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
                     .background(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .fill(palette.muted)
                     )
+                    .overlay(alignment: .trailing) {
+                        if !title.isEmpty {
+                            Button { title = ""; titleFocused = true } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(palette.secondaryInk).frame(width: 44, height: 44)
+                            }
+                            .accessibilityLabel("Clear title")
+                        }
+                    }
                     .accessibilityLabel("Thread title")
 
                 if let note {
@@ -616,7 +633,7 @@ private struct ThreadRenameSheet: View {
                 // The center already stated the receipt for the owner; keep it in this sheet too
                 // so the form does not close on a refusal.
                 note = ThreadsCopy.renameFailed
-                ThreadsCenter.shared.dismissNotice()
+                model.threadCenter.dismissNotice()
             }
         }
     }

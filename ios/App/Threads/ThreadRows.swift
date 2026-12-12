@@ -152,7 +152,7 @@ struct QueuedThreadCreateRow: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(palette.ink)
                         .lineLimit(1)
-                    Text("\(stateText)\(create.origin.map { " · forked" } ?? "")")
+                    Text("\(stateText)\(create.origin == nil ? "" : " · forked")")
                         .font(.caption2)
                         .foregroundStyle(create.failed ? palette.destructive : palette.secondaryInk)
                 }

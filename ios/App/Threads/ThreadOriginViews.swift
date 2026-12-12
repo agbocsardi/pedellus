@@ -142,13 +142,13 @@ struct ThreadForkButton: View {
     let message: CompanionMessage
 
     private var origin: ThreadOrigin? {
-        ThreadsCenter.shared.committedOrigin(in: thread, message: message)
+        model.threadCenter.committedOrigin(in: thread, message: message)
     }
 
     var body: some View {
         Button {
             guard let origin else { return }
-            Task { await ThreadsCenter.shared.createThread(model, from: origin) }
+            Task { await model.threadCenter.createThread(model, from: origin) }
         } label: {
             Image(systemName: "arrow.triangle.branch")
                 .font(.footnote)

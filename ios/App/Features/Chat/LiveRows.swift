@@ -116,6 +116,9 @@ struct MessageActions: View {
                 }
                 .accessibilityLabel("Copy message")
             }
+            if model.session == .live && !model.selectedThread.isArchived {
+                ThreadForkButton(thread: model.selectedThread, message: message)
+            }
             if model.canControlThread {
                 ConversationReactions(current: message.reaction.flatMap(ConversationReaction.init(rawValue:)),
                                       canWrite: true) { reaction in

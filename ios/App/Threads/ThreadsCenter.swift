@@ -39,7 +39,6 @@ enum ThreadsCopy {
 @MainActor
 @Observable
 final class ThreadsCenter {
-    static let shared = ThreadsCenter()
 
     /// One honest owner-facing line about the last thread operation. Replaced by the next one and
     /// cleared when the owner dismisses it or a new operation starts.
@@ -90,7 +89,7 @@ final class ThreadsCenter {
     // MARK: Plumbing
 
     private var queue: ThreadCreateStore?
-    private var pairingIdentity: String?
+    private var pairingIdentity: ObjectIdentifier?
     private var createsInFlight: Set<String> = []
     private var remoteMatches: Set<String> = []
     private var remoteAnswered: String?
@@ -102,7 +101,7 @@ final class ThreadsCenter {
     /// Bind to the model's current pairing. A different pairing starts with no queue, no hits and
     /// no notice: nothing saved for one pairing may be offered to another.
     func attach(_ model: AppModel) {
-        let identity = model.credential.map { "\($0.origin.description)\u{0}\($0.label)" }
+        let identity = model.store.map(ObjectIdentifier.init)
         guard identity != pairingIdentity else { return }
         pairingIdentity = identity
         resetSearch()
@@ -363,7 +362,7 @@ final class ThreadsCenter {
             }
             guard !Task.isCancelled else { return }
             let outcome = await model.requestLive(
-                .threads(id: freshRequestID(), query: ThreadSearch.normalized(query))
+                .threads(id: newLiveRequestID(), query: ThreadSearch.normalized(query))
             )
             guard !Task.isCancelled, let self else { return }
             self.remoteTask = nil
@@ -371,7 +370,10 @@ final class ThreadsCenter {
             guard case .ok(.threads(let list)) = outcome else { return }
             // The owner may have typed on: a reply for an older query is not this list's answer.
             guard ThreadSearch.normalized(self.searchQuery) == query else { return }
-            self.merge(list, into: model)
+            guard model.threadCenter === self, let store = model.store else { return }
+            _ = try? await store.mergeThreads(list)
+            guard !Task.isCancelled, model.store === store else { return }
+            model.refreshLive()
             self.remoteAnswered = query
             self.remoteMatches = Set(list.map(\.id))
             // Recomputed here, not through `updateSearch`: a refused request in a retry loop
@@ -508,29 +510,6 @@ final class ThreadsCenter {
     /// Rows the gateway's title search named that this device has never shown. They are
     /// provisional: the next durable projection replaces them, and each carries no message, so
     /// nothing is implied about history this iPhone does not have.
-    private func merge(_ list: [ThreadInfo], into model: AppModel) {
-        guard !list.isEmpty else { return }
-        var rows = model.threads
-        let known = Set(rows.map(\.id))
-        for info in list where !known.contains(info.id) {
-            var row = CompanionThread(
-                id: info.id,
-                title: info.title,
-                isMain: info.id == Wire.mainThread,
-                lastActivity: ThreadPresentation.instant(info.lastAt) ?? .distantPast,
-                items: [],
-                draft: ""
-            )
-            row.isArchived = info.archived
-            row.archiveReason = info.archivedReason
-            row.badge = info.badge
-            row.origin = info.origin
-            rows.append(row)
-        }
-        guard rows.count != model.threads.count else { return }
-        model.threads = rows
-    }
-
     private func resetSearch() {
         remoteTask?.cancel()
         remoteTask = nil

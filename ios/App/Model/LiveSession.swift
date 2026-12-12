@@ -115,6 +115,7 @@ extension AppModel {
             setLiveStatus(.connecting)
         case .open:
             setLiveStatus(.online)
+            refreshLive()
             Task { @MainActor [weak self] in
                 await self?.sharePendingReads()
             }

@@ -25,7 +25,8 @@ final class AppModel {
     private(set) var session: Session
     var threads: [CompanionThread]
     var selectedThreadID: String
-    var searchQuery = ""
+    var threadCenter = ThreadsCenter()
+    var jumpMessage: String?
     var mediaComposer: MediaComposer?
     var uploadsAvailable = false
 
@@ -126,18 +127,6 @@ final class AppModel {
             )
     }
 
-    /// Main stays pinned first; side threads follow by activity, matching the PWA.
-    var visibleThreads: [CompanionThread] {
-        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = query.isEmpty
-            ? threads
-            : threads.filter { $0.title.localizedCaseInsensitiveContains(query) }
-        return matches.sorted { lhs, rhs in
-            if lhs.isMain != rhs.isMain { return lhs.isMain }
-            return lhs.lastActivity > rhs.lastActivity
-        }
-    }
-
     var connectionSubtitle: String {
         switch session {
         case .pairing: return "Not connected"
@@ -169,7 +158,8 @@ final class AppModel {
         pairingAttempt += 1
         threads = DemoContent.threads()
         selectedThreadID = DemoContent.mainThreadID
-        searchQuery = ""
+        threadCenter = ThreadsCenter()
+        jumpMessage = nil
         pairingNotice = nil
         avatarLoader = nil
         session = .demo
@@ -181,7 +171,8 @@ final class AppModel {
         session = .pairing
         threads = []
         selectedThreadID = Self.placeholderThreadID
-        searchQuery = ""
+        threadCenter = ThreadsCenter()
+        jumpMessage = nil
         pairingNotice = nil
         pairingCode = ""
         liveStatus = .idle
@@ -326,7 +317,8 @@ final class AppModel {
         avatarLoader = nil
         threads = []
         selectedThreadID = Self.placeholderThreadID
-        searchQuery = ""
+        threadCenter = ThreadsCenter()
+        jumpMessage = nil
         pairingCode = ""
         gatewayAddress = originText
         session = .pairing
@@ -469,7 +461,8 @@ final class AppModel {
         session = .live
         threads = []
         selectedThreadID = Self.placeholderThreadID
-        searchQuery = ""
+        threadCenter = ThreadsCenter()
+        jumpMessage = nil
         pairingNotice = nil
         if let origin = credential?.origin.description { gatewayAddress = origin }
         liveStatus = .connecting

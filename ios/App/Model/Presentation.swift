@@ -148,7 +148,7 @@ enum Delivery: Equatable, Sendable {
         case .sample: "Sample"
         case .localDemo: "Local demo · not sent"
         case .queuedOnDevice: "Queued on this device"
-        case .sending: "Sending…"
+        case .sending: "Waiting for confirmation"
         case .receivedByGateway: "Received by gateway"
         case .answered: "Answered"
         case .failed: "Failed"

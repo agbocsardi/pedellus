@@ -11,21 +11,20 @@ import PedellusCore
 struct ThreadLiveHooks: ViewModifier {
     @Environment(AppModel.self) private var model
 
-    private var center: ThreadsCenter { .shared }
-
-    private var pairingIdentity: String? {
-        model.credential.map { "\($0.origin.description)\u{0}\($0.label)" }
-    }
+    private var center: ThreadsCenter { model.threadCenter }
 
     func body(content: Content) -> some View {
         content
-            .task(id: pairingIdentity) {
+            .task(id: model.store.map(ObjectIdentifier.init)) {
                 center.attach(model)
             }
             .task(id: model.liveStatus) {
                 center.attach(model)
                 guard model.liveStatus == .online else { return }
                 await center.resume(model)
+            }
+            .onChange(of: center.pendingFollow) {
+                if let created = center.takeFollow(model) { model.selectThread(created) }
             }
             .onChange(of: model.threads.map(\.id), initial: true) { _, _ in
                 guard let created = center.takeFollow(model), created != model.selectedThreadID else {

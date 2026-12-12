@@ -14,7 +14,7 @@ struct ThreadBubbles: View {
     @Environment(\.palette) private var palette
 
     @ScaledMetric(relativeTo: .body) private var faceSize: CGFloat = 34
-    @ScaledMetric(relativeTo: .body) private var bubbleWidth: CGFloat = 56
+    @ScaledMetric(relativeTo: .body) private var bubbleWidth: CGFloat = 66
 
     private var threads: [CompanionThread] {
         guard model.session == .live else { return [] }
@@ -28,7 +28,7 @@ struct ThreadBubbles: View {
         let shown = threads
         if !shown.isEmpty {
             ScrollView(.horizontal) {
-                HStack(spacing: 2) {
+                HStack(spacing: 6) {
                     ForEach(shown) { thread in
                         bubble(thread)
                     }
@@ -51,7 +51,7 @@ struct ThreadBubbles: View {
             model.selectThread(thread.id)
             Haptics.light()
         } label: {
-            VStack(spacing: 1) {
+            VStack(spacing: 4) {
                 ZStack {
                     Circle()
                         .fill(palette.card)
@@ -88,10 +88,10 @@ struct ThreadBubbles: View {
                     .foregroundStyle(palette.secondaryInk)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .frame(maxWidth: bubbleWidth)
+                    .frame(width: bubbleWidth)
             }
             .frame(minWidth: 44, minHeight: 44)
-            .padding(.vertical, 2)
+            .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

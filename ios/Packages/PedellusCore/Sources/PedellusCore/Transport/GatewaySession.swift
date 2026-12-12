@@ -269,7 +269,7 @@ public final class GatewaySession {
         guard state == .open, channel != nil else { return }
         let rows = (try? await store.outbox(thread: thread)) ?? []
         for row in rows where row.state == .queued || row.state == .sent {
-            guard !draining.contains(row.key) else { continue }
+            guard await canWrite(thread: row.thread), state == .open, !draining.contains(row.key) else { continue }
             draining.insert(row.key)
             await sendOutboxRow(row)
             draining.remove(row.key)
@@ -277,10 +277,10 @@ public final class GatewaySession {
     }
 
     /// Whether this thread accepts owner work: it is well-formed and not archived. A thread the
-    /// store has not seen yet is writable; the gateway remains the authority on its own side.
+    /// store has not seen yet must wait for the next listing or durable thread event.
     public func canWrite(thread: ThreadId) async -> Bool {
         guard Wire.validThreadId(thread) else { return false }
-        guard let info = try? await store.thread(id: thread) else { return true }
+        guard let info = try? await store.thread(id: thread) else { return false }
         return !info.archived
     }
 
