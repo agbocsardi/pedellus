@@ -123,6 +123,7 @@ public final class CallCoordinator {
     // MARK: - Injected host behaviour
 
     private let send: @MainActor @Sendable (ClientRequest) async -> ResponseBody?
+    private let canWrite: @MainActor @Sendable (ThreadId) async -> Bool
     private let voiceRequest: @MainActor @Sendable () -> URLRequest?
 
     // MARK: - Private state
@@ -150,9 +151,11 @@ public final class CallCoordinator {
     /// request that is not trusted.
     public init(
         send: @escaping @MainActor @Sendable (ClientRequest) async -> ResponseBody?,
+        canWrite: @escaping @MainActor @Sendable (ThreadId) async -> Bool,
         voiceRequest: @escaping @MainActor @Sendable () -> URLRequest?
     ) {
         self.send = send
+        self.canWrite = canWrite
         self.voiceRequest = voiceRequest
     }
 
@@ -316,6 +319,11 @@ public final class CallCoordinator {
                 return endSetup(.callThread)
             }
             created = thread
+        }
+        while canProceed {
+            guard Self.clock.now < deadline else { return endSetup(.callThread) }
+            if await canWrite(created) { break }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
         }
         guard canProceed else { return }
 
