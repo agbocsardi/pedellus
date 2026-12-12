@@ -55,3 +55,17 @@ The fixture’s 160,000-character answer exposed blank chat content under
 large layout changes. Very long answers now have a bounded inline preview
 and a separate reader with lazy groups for long lists. The copy action
 retains the complete message.
+
+## Interaction polish, 2026-12-12
+
+The local demo on the single iPhone 17 simulator exercised light and dark
+appearance, accessibility text sizes, switching threads, the draft pencil,
+focus and send feedback, scrolling back, jumping to the latest message and
+sending across a date boundary. The pairing screen showed a half-filled
+ring after four sample characters. The keyboard's Next control moved from
+the code to the device name. No pairing was submitted during this pass.
+
+The final pass did not exercise live copy announcements, incoming unread
+messages, VoiceOver or Reduce Motion on a device. Physical haptic feel still
+needs an iPhone. The simulator was returned to light appearance and default
+text size, then shut down.

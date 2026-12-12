@@ -17,7 +17,7 @@ struct HeaderIconButton: View {
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(QuietPressStyle())
         .accessibilityLabel(label)
     }
 }
@@ -34,5 +34,17 @@ struct DemoBadge: View {
             .background(Capsule().fill(palette.accent.opacity(0.12)))
             .overlay(Capsule().stroke(palette.accent.opacity(0.35), lineWidth: 0.5))
             .accessibilityLabel("Local demo, not connected to a gateway")
+    }
+}
+
+/// Keep hit areas stable and use only dimming when Reduce Motion is on.
+struct QuietPressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
+            .opacity(configuration.isPressed ? 0.8 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }

@@ -56,7 +56,7 @@ struct ComposerView: View {
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(QuietPressStyle(reduceMotion: reduceMotion))
+                    .buttonStyle(QuietPressStyle())
                     .accessibilityLabel("Stop current turn")
                 } else {
                     Button {
@@ -72,7 +72,7 @@ struct ComposerView: View {
                             .contentShape(Rectangle())
                             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: canSend)
                     }
-                    .buttonStyle(QuietPressStyle(reduceMotion: reduceMotion))
+                    .buttonStyle(QuietPressStyle())
                     .disabled(!canSend)
                     .accessibilityLabel("Send message")
                 }
@@ -104,18 +104,5 @@ struct ComposerView: View {
         .padding(.top, 6)
         .padding(.bottom, 8)
         .background(palette.background)
-    }
-}
-
-/// Quiet pressed feedback: a slight press-down and dim, motion-free when the
-/// reader asked for Reduce Motion.
-private struct QuietPressStyle: ButtonStyle {
-    let reduceMotion: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
-            .opacity(configuration.isPressed ? 0.85 : 1)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }

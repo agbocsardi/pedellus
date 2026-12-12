@@ -103,6 +103,8 @@ struct MessageActions: View {
     let thread: String
     let message: CompanionMessage
     @State private var reacting = false
+    @State private var copyReceipt: UUID?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 6) {
@@ -110,11 +112,24 @@ struct MessageActions: View {
             if !message.text.isEmpty {
                 Button {
                     UIPasteboard.general.string = message.text
+                    copyReceipt = UUID()
+                    AccessibilityNotification.Announcement("Message copied").post()
                     Haptics.light()
                 } label: {
-                    Image(systemName: "doc.on.doc").frame(width: 44, height: 44)
+                    Image(systemName: copyReceipt == nil ? "doc.on.doc" : "checkmark.circle.fill")
+                        .foregroundStyle(copyReceipt == nil ? palette.secondaryInk : palette.accent)
+                        .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: copyReceipt != nil)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Copy message")
+                .accessibilityValue(copyReceipt == nil ? "" : "Copied")
+                .task(id: copyReceipt) {
+                    guard copyReceipt != nil else { return }
+                    do { try await Task.sleep(for: .seconds(1.6)) } catch { return }
+                    copyReceipt = nil
+                }
             }
             if model.session == .live && !model.selectedThread.isArchived {
                 ThreadForkButton(thread: model.selectedThread, message: message)

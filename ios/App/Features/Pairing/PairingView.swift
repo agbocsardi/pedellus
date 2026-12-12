@@ -3,6 +3,7 @@ import SwiftUI
 struct PairingView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focusedField: Field?
 
     private enum Field: Hashable {
@@ -21,8 +22,15 @@ struct PairingView: View {
                         Circle()
                             .fill(palette.accent.opacity(0.08))
                             .frame(width: 132, height: 132)
-                        AvatarView(state: .idle)
-                            .frame(width: 96, height: 96)
+                        Circle()
+                            .trim(from: 0, to: CGFloat(model.pairingCode.count) / 8)
+                            .stroke(palette.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                            .frame(width: 132, height: 132)
+                            .rotationEffect(.degrees(-90))
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.pairingCode.count)
+                            .accessibilityHidden(true)
+                        AvatarView(state: model.isPairing ? .thinking : .idle)
+                            .frame(width: 108, height: 108)
                     }
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.bottom, 4)
@@ -190,6 +198,14 @@ struct PairingView: View {
         .background(palette.background)
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
+                Button("Previous field", systemImage: "chevron.up") {
+                    focusedField = focusedField == .device ? .code : .gateway
+                }
+                .disabled(focusedField == .gateway)
+                Button("Next field", systemImage: "chevron.down") {
+                    focusedField = focusedField == .gateway ? .code : .device
+                }
+                .disabled(focusedField == .device)
                 Spacer()
                 Button("Done") { focusedField = nil }
             }
@@ -223,6 +239,7 @@ private struct PairingField<Content: View>: View {
     let label: String
     let help: String
     let isFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let content: Content
 
     @Environment(\.palette) private var palette
@@ -243,7 +260,7 @@ private struct PairingField<Content: View>: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(palette.secondaryInk)
+                .foregroundStyle(isFocused ? palette.accent : palette.secondaryInk)
                 .padding(.leading, 2)
 
             content
@@ -266,5 +283,6 @@ private struct PairingField<Content: View>: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 2)
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isFocused)
     }
 }

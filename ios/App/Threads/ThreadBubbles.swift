@@ -1,19 +1,7 @@
 import SwiftUI
 import PedellusCore
 
-/// The phone-only quick switch above the composer: Main, then the open side threads by newest
-/// activity, without the one on screen, at most five. The thread sheet stays the full list with
-/// search, archive and new thread.
-///
-/// Each shortcut is a capsule rather than a tiny caption under a face: the badge or symbol stays
-/// as the shape the owner already learned, but the title is now set at a readable size beside it,
-/// so a long name is truncated at the tail instead of squeezed into a 66pt column. The strip
-/// scrolls horizontally, so Dynamic Type can widen the capsules instead of clipping them.
-///
-/// Only rows the shell already shows are offered. Live, a row exists only once the gateway's
-/// durable `thread` event reached the store — the same confirmation the PWA's `canWrite` asks
-/// for — so a placeholder can never open a thread that cannot be written to. The local demo's
-/// sample rows are complete by construction, so the demo previews the same switch.
+/// Quick access to Main and the most recently active open side threads.
 @MainActor
 struct ThreadBubbles: View {
     @Environment(AppModel.self) private var model
@@ -46,7 +34,7 @@ struct ThreadBubbles: View {
             }
             .scrollIndicators(.hidden)
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-            .padding(.top, 2)
+            .padding(.vertical, 3)
             .background(palette.background)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Recent threads")
@@ -71,6 +59,12 @@ struct ThreadBubbles: View {
                     // of pushing the next shortcut off screen.
                     .frame(maxWidth: titleLimit, alignment: .leading)
 
+                if !thread.draft.isEmpty {
+                    Image(systemName: "pencil")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.accent)
+                        .accessibilityHidden(true)
+                }
                 stateCue(signal)
             }
             .padding(.leading, 6)
@@ -81,7 +75,7 @@ struct ThreadBubbles: View {
             .overlay(Capsule(style: .continuous).strokeBorder(palette.border, lineWidth: 0.5))
             .contentShape(Capsule(style: .continuous))
         }
-        .buttonStyle(CapsulePressStyle())
+        .buttonStyle(QuietPressStyle())
         .accessibilityLabel(accessibilityLabel(thread, signal: signal))
         .accessibilityAddTraits(.isButton)
     }
@@ -159,19 +153,6 @@ struct ThreadBubbles: View {
     }
 
     private func accessibilityLabel(_ thread: CompanionThread, signal: ThreadRunSignal?) -> String {
-        ThreadPresentation.accessibilityLabel(thread, signal: signal, snippet: nil)
-    }
-}
-
-/// The native-feeling pressed state for a shortcut: a small scale and a dimmed label. Reduce
-/// Motion keeps the dimming and drops the scale, so the response never travels.
-private struct CapsulePressStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(reduceMotion || !configuration.isPressed ? 1 : 0.96)
-            .opacity(configuration.isPressed ? 0.72 : 1)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: configuration.isPressed)
+        ThreadPresentation.accessibilityLabel(thread, signal: signal, snippet: thread.draft.isEmpty ? nil : "Draft")
     }
 }

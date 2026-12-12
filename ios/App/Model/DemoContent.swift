@@ -9,9 +9,9 @@ enum DemoContent {
     static let weekendThreadID = "weekend"
 
     static func threads(now: Date = .now) -> [CompanionThread] {
-        let day = Calendar.current.startOfDay(for: now)
+        // Keep the last sample just before the first message the reader can send.
         func at(_ hour: Int, _ minute: Int) -> Date {
-            day.addingTimeInterval(TimeInterval(hour * 3_600 + minute * 60))
+            now.addingTimeInterval(TimeInterval(((hour - 11) * 60 + minute - 19) * 60))
         }
 
         return [
@@ -44,7 +44,6 @@ enum DemoContent {
 
     private static func mainItems(at: (Int, Int) -> Date) -> [ConversationItem] {
         [
-            .divider(ContextDivider(id: "d-today", label: "Today")),
             .message(CompanionMessage(
                 id: "m-calm",
                 role: .owner,
@@ -83,7 +82,7 @@ enum DemoContent {
                 id: "n-demo",
                 text: "This conversation is sample content inside a local design demo. Nothing here is connected to a gateway."
             )),
-            .divider(ContextDivider(id: "d-context", label: "New context · 11:05")),
+            .divider(ContextDivider(id: "d-context", label: "New context · \(at(11, 5).formatted(date: .omitted, time: .shortened))")),
             .message(CompanionMessage(
                 id: "m-export",
                 role: .owner,
@@ -142,7 +141,6 @@ enum DemoContent {
 
     private static func gardenItems(now: Date) -> [ConversationItem] {
         [
-            .divider(ContextDivider(id: "g-divider", label: "Garden")),
             .message(CompanionMessage(
                 id: "g-owner",
                 role: .owner,
@@ -165,7 +163,6 @@ enum DemoContent {
 
     private static func weekendItems(now: Date) -> [ConversationItem] {
         [
-            .divider(ContextDivider(id: "w-divider", label: "Yesterday")),
             .message(CompanionMessage(
                 id: "w-owner",
                 role: .owner,

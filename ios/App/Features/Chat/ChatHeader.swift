@@ -11,8 +11,11 @@ struct ChatHeader: View {
 
     @Environment(\.palette) private var palette
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             AvatarView(state: avatarState)
                 .frame(width: 44, height: 44)
 
@@ -20,15 +23,19 @@ struct ChatHeader: View {
                 Text(title)
                     .font(Typography.headerTitle)
                     .foregroundStyle(palette.ink)
-                    .lineLimit(1)
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                     .truncationMode(.tail)
 
                 HStack(spacing: 6) {
-                    Text(subtitle)
-                        .font(Typography.caption)
-                        .foregroundStyle(palette.secondaryInk)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                    if !showsDemoBadge || !typeSize.isAccessibilitySize {
+                        Text(typeSize.isAccessibilitySize ? model.chatSubtitle : subtitle)
+                            .font(Typography.caption)
+                            .foregroundStyle(avatarState == .error ? palette.destructive : palette.secondaryInk)
+                            .contentTransition(.opacity)
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: subtitle)
+                            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                            .truncationMode(.tail)
+                    }
                     if showsDemoBadge {
                         DemoBadge()
                     }
@@ -53,8 +60,11 @@ struct ChatHeader: View {
                     Divider()
                     Button("Settings", systemImage: "gearshape", action: onSettings)
                 } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.title2).foregroundStyle(palette.ink)
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(palette.ink)
+                        .frame(width: 38, height: 38)
+                        .background(Circle().fill(palette.muted))
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Conversation actions")

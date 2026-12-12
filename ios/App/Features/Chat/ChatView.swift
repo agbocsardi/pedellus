@@ -4,6 +4,7 @@ struct ChatView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var palette
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showThreads = false
     @State private var showSettings = false
     @State private var isPinned = true
@@ -116,17 +117,19 @@ struct ChatView: View {
                                 .padding(.vertical, 30)
                                 .frame(maxWidth: .infinity)
                             }
-                            if case .message(let first) = model.selectedThread.items.first {
-                                Text(first.sentAt.formatted(date: .abbreviated, time: .omitted))
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(palette.secondaryInk)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                            }
                         }
+                        let days = ChatFormatting.dayStarts(in: items.suffix(count))
                         let forks = ThreadPresentation.forks(of: thread, in: model.threads)
                         ForEach(items.suffix(count)) { item in
                             VStack(alignment: .leading, spacing: 0) {
+                                if let date = days[item.id] {
+                                    Text(ChatFormatting.day(date))
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(palette.secondaryInk)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 10)
+                                        .accessibilityAddTraits(.isHeader)
+                                }
                                 ConversationRow(item: item)
                                 if let children = forks[item.id] {
                                     ThreadForkChips(forks: children, onOpen: model.selectThread)
@@ -237,9 +240,12 @@ struct ChatView: View {
                         Button {
                             isPinned = true
                             showJumpToLatest = false
-                            reader.scrollTo(bottomID, anchor: .bottom)
+                            Haptics.light()
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                                reader.scrollTo(bottomID, anchor: .bottom)
+                            }
                         } label: {
-                            Label("Latest", systemImage: "arrow.down")
+                            Label(model.selectedThread.isUnread ? "New messages" : "Latest", systemImage: "arrow.down")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(palette.ink)
                                 .padding(.horizontal, 12)
@@ -249,9 +255,9 @@ struct ChatView: View {
                                 .shadow(color: palette.shadow, radius: 10, x: 0, y: 4)
                                 .frame(minHeight: 44)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(QuietPressStyle())
                         .padding(.bottom, 12)
-                        .accessibilityLabel("Jump to latest messages")
+                        .accessibilityLabel(model.selectedThread.isUnread ? "Jump to new messages" : "Jump to latest messages")
                     }
                 }
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height - $0.containerSize.height } action: { _, _ in

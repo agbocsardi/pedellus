@@ -98,3 +98,10 @@ Optional integrations beyond PWA parity remain deferred until provisioning is kn
   and final answer visible on retest. SVG cadence uses verified rendered frames.
 - All 42 Core tests, 20 protocol cases and the new offline media restoration check
   passed. See `ios/DESIGN_STATUS.md` for verification scope and physical-device gaps.
+
+### 2026-12-12 — Interaction polish
+
+- [x] Refine composer, header, shortcuts, copy and delivery feedback, date markers,
+  jump control and pairing form. Preserve the existing semantic palette.
+- [x] Exercise demo navigation and composing on one simulator in light and dark
+  appearance with enlarged text. Record remaining checks in `ios/DESIGN_STATUS.md`.

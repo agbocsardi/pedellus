@@ -117,6 +117,7 @@ private struct OwnerMessageRow: View {
 }
 
 private struct DeliveryCaption: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let delivery: Delivery
     let sentAt: Date
 
@@ -129,10 +130,14 @@ private struct DeliveryCaption: View {
             Text("·")
             Image(systemName: delivery.symbolName)
                 .font(.caption2)
+                .foregroundStyle(delivery == .answered ? palette.accent : (delivery.isFailure ? palette.destructive : palette.secondaryInk))
+                .accessibilityHidden(true)
             Text(delivery.label)
+                .contentTransition(.opacity)
         }
         .font(.caption2)
         .foregroundStyle(delivery.isFailure ? palette.destructive : palette.secondaryInk)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: delivery)
         .padding(.trailing, 4)
         .accessibilityElement(children: .combine)
     }

@@ -1,6 +1,25 @@
 import SwiftUI
 
 enum ChatFormatting {
+    static func dayStarts(in items: ArraySlice<ConversationItem>) -> [String: Date] {
+        let calendar = Calendar.autoupdatingCurrent
+        var result: [String: Date] = [:]
+        var previous: Date?
+        for case .message(let message) in items {
+            let day = calendar.startOfDay(for: message.sentAt)
+            if day != previous { result[message.id] = day }
+            previous = day
+        }
+        return result
+    }
+
+    static func day(_ date: Date) -> String {
+        let calendar = Calendar.autoupdatingCurrent
+        if calendar.isDateInToday(date) { return String(localized: "Today") }
+        if calendar.isDateInYesterday(date) { return String(localized: "Yesterday") }
+        return date.formatted(date: .abbreviated, time: .omitted)
+    }
+
     static func time(_ date: Date) -> String {
         date.formatted(date: .omitted, time: .shortened)
     }
