@@ -232,7 +232,7 @@ export function createDiscordControls(
    * outcome while the command can still be running: an acknowledgement that says "still pending"
    * must go out then, not only after the coordinator settles the command.
    */
-  const ledger: ControlLedger<string, string, DiscordControl> = withChannelDrain(
+  const ledger: ControlLedger<string, string, DiscordControl> =
     createChannelControlLedger<string, string, Draft<DiscordChannelState>, DiscordControl>({
       readState: () => session.state.current(),
       mutateState: (change, commitContext) => session.state.mutate(change, commitContext),
@@ -281,11 +281,10 @@ export function createDiscordControls(
         doc.controls = pruneRecords(doc.controls, doc.pending);
       },
       onRefuse: (record, text) => admitNotice(record.key, record, text),
+      onSettled: deps.drain,
       maxNoticeChars: MAX_NOTICE_CHARS,
       maxLateControlChars: MAX_LATE_CONTROL_CHARS,
-    }),
-    deps.drain,
-  );
+    });
 
   // ── The one host restart request ─────────────────────────────────────────
 
@@ -590,28 +589,6 @@ export function createDiscordControls(
         if (remaining.length > 0) doc.restart = remaining;
         else delete doc.restart;
       }, session.adapterContext);
-    },
-  };
-}
-
-/**
- * Give the shared ledger this channel's own dispatch after the outcome commits that happen while a
- * command may still be running. The coordinator drains once the command settles; without this, a
- * "still pending" acknowledgement would wait for that settlement instead of going out when committed.
- */
-function withChannelDrain(
-  base: ControlLedger<string, string, DiscordControl>,
-  drain: () => void,
-): ControlLedger<string, string, DiscordControl> {
-  return {
-    ...base,
-    async release(key, text) {
-      await base.release(key, text);
-      drain();
-    },
-    async publishLate(record, text) {
-      await base.publishLate(record, text);
-      drain();
     },
   };
 }

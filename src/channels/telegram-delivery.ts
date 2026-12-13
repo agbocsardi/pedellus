@@ -562,8 +562,11 @@ export function createTelegramDelivery(options: TelegramDeliveryOptions): Telegr
    * instruction the shared gate already deferred.
    */
   const holdFailedDelivery = async (updateId: number, error: unknown): Promise<void> => {
+    if (error instanceof TelegramApiError && (error.outcome === "unknown" || error.status === 429)) {
+      tracker.skipThisCycle(updateId);
+      return;
+    }
     const failure = tracker.recordFailure(updateId);
-    if (error instanceof TelegramApiError && (error.outcome === "unknown" || error.status === 429)) return;
     const rejected = error instanceof TelegramApiError && error.outcome === "rejected";
     if (!rejected && !failure.held) return;
     await mutatePending(updateId, (item) => {

@@ -113,8 +113,11 @@ export function createDiscordDelivery(
     // Classify the thrown value itself: a client error may carry only a numeric status, so relying on
     // this module's own wrapper would treat a proven refusal as an ordinary retryable failure.
     const classified = classifyDiscordError(error);
+    if (classified.outcome === "unknown") {
+      tracker.skipThisCycle(key);
+      return;
+    }
     const failure = tracker.recordFailure(key);
-    if (classified.outcome === "unknown") return;
     if (classified.outcome !== "rejected" && !failure.held) return;
     tracker.forget(key);
     await state.mutatePending(key, (item) => {
