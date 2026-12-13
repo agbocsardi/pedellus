@@ -70,13 +70,18 @@ function controlledTimer() {
 }
 
 test("real readline preserves wrapped Unicode editing across activity and streaming output", { timeout: timeoutMs }, () => {
-  const source = new PassThrough();
-  const chunks = [];
-  const output = new Writable({ write(chunk, _encoding, callback) { chunks.push(chunk.toString()); callback(); } });
-  output.columns = 12;
-  const input = createInterface({ input: source, output, terminal: true });
-  const display = ownerDisplay(input, output);
+  const previousTerm = process.env.TERM;
+  let source;
+  let input;
+  let display;
   try {
+    if (!previousTerm || previousTerm === "dumb") process.env.TERM = "xterm-256color";
+    source = new PassThrough();
+    const chunks = [];
+    const output = new Writable({ write(chunk, _encoding, callback) { chunks.push(chunk.toString()); callback(); } });
+    output.columns = 12;
+    input = createInterface({ input: source, output, terminal: true });
+    display = ownerDisplay(input, output);
     display.prompt();
     source.write("next message 界🙂 that wraps");
     input.write(null, { name: "left" });
@@ -135,9 +140,11 @@ test("real readline preserves wrapped Unicode editing across activity and stream
     display.close();
     assert.equal(source.isPaused(), true, "display cleanup must not resume closed stdin");
   } finally {
-    display.close();
-    input.close();
-    source.destroy();
+    display?.close();
+    input?.close();
+    source?.destroy();
+    if (previousTerm === undefined) delete process.env.TERM;
+    else process.env.TERM = previousTerm;
   }
 });
 

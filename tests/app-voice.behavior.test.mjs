@@ -987,8 +987,9 @@ test('an app that stops reading its captions is cut off at the shared outbound b
     if (event.event === 'app.voice.ended') ended.push(event.attributes?.reason);
   });
   // Overlong utterances are dropped whole, so nothing reaches the model: only captions flow, each
-  // a little longer than the last (distinct, so none is deduplicated away).
-  const utterance = Array.from({ length: 1_100 }, () => 'abcdefghijklmn ');
+  // ending with a distinct token so even truncated captions past maxTextFrameBytes are never
+  // deduplicated away and reliably fill Linux's larger loopback buffers plus the 4 MiB outbound cap.
+  const utterance = Array.from({ length: 1_100 }, (_, i) => `${String(i).padStart(4, '0')}abcdefghij `);
   // Speech is silent, so only text can fill the socket.
   const fake = await fakeMistral({ utterances: Array.from({ length: 12 }, () => utterance), silentSpeech: true });
   try {

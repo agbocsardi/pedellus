@@ -275,13 +275,16 @@ test("a /mnt path on WSL warns and can be aborted with nothing written", { timeo
 test("terminalInteraction never retains secrets in TTY history or kill ring and aborts signal on Ctrl-C", { timeout: 10_000 }, async () => {
   // TTY history & kill-ring check: deleting a mistyped secret with Ctrl-U then pressing Up or Ctrl-Y
   // at the next prompt must never reveal any secret characters.
-  const input = new PassThrough();
-  input.isTTY = true;
-  let captured = "";
-  const output = new Writable({ write(chunk, _enc, cb) { captured += chunk.toString(); cb(); } });
-  output.isTTY = true;
-  const tty = terminalInteraction({ input, output });
+  const previousTerm = process.env.TERM;
+  let tty;
   try {
+    if (!previousTerm || previousTerm === "dumb") process.env.TERM = "xterm-256color";
+    const input = new PassThrough();
+    input.isTTY = true;
+    let captured = "";
+    const output = new Writable({ write(chunk, _enc, cb) { captured += chunk.toString(); cb(); } });
+    output.isTTY = true;
+    tty = terminalInteraction({ input, output });
     const first = tty.interaction.prompt({ type: "secret", message: "API key" });
     input.write(`sk-MISTYPED-SECRET-99999\x15${SECRET}\r`);
     assert.equal(await first, SECRET);
@@ -297,7 +300,9 @@ test("terminalInteraction never retains secrets in TTY history or kill ring and 
     input.write("\x03");
     assert.equal(tty.signal.aborted, true, "Ctrl-C between prompts must abort the shared operation signal");
   } finally {
-    tty.close();
+    tty?.close();
+    if (previousTerm === undefined) delete process.env.TERM;
+    else process.env.TERM = previousTerm;
   }
 
   // Piped EOF settles pending prompt cleanly.
