@@ -52,8 +52,6 @@ export const DISCORD_LIMITS = {
   previewEditMs: 1_200,
   /** Ingress events buffered between Gateway READY and the end of durable recovery. */
   maxStartupIngress: 64,
-  /** Consecutive proven-not-sent delivery failures before a record is held instead of retried. */
-  maxDeliveryFailures: 10,
   /** Background scheduled/interruption deliveries in flight at once. */
   maxScheduledActive: 4,
   /** Scheduled-delivery scan cadence. */
