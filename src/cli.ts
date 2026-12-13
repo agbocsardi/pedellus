@@ -2,6 +2,7 @@
 import { createInterface } from "node:readline";
 import { resolve } from "node:path";
 import { stdin, stderr, stdout } from "node:process";
+import { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import type { AuthType } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT, withAbortSignal, withoutAbortSignal, type Context } from "@earendil-works/chord/context";
@@ -106,7 +107,13 @@ interface InitInvocation {
 
 type LaunchInvocation =
   | { readonly kind: "gateway"; readonly config: ConfigSource }
-  | { readonly kind: "agent"; readonly config: ConfigSource; readonly conversation?: string };
+  | {
+      readonly kind: "agent";
+      readonly config: ConfigSource;
+      readonly conversation?: string;
+      readonly message?: string;
+      readonly reset?: boolean;
+    };
 
 /** A usage mistake; the CLI prints the fixed usage block, never the supplied arguments. */
 class UsageError extends Error {
@@ -174,6 +181,8 @@ function launchInvocation(args: readonly string[]): LaunchInvocation {
 function agentInvocation(args: readonly string[]): LaunchInvocation {
   let config: ConfigSource | undefined;
   let conversation: string | undefined;
+  let message: string | undefined;
+  let reset = false;
   for (let index = 0; index < args.length;) {
     const argument = args[index];
     const explicit = configOption(args, index, config);
@@ -184,11 +193,25 @@ function agentInvocation(args: readonly string[]): LaunchInvocation {
         CONVERSATION_NAME_PATTERN.test(args[index + 1]!)) {
       conversation = args[index + 1];
       index += 2;
+    } else if ((argument === "-m" || argument === "--message") && message === undefined &&
+        args[index + 1] !== undefined && args[index + 1]!.trim() !== "") {
+      message = args[index + 1];
+      index += 2;
+    } else if (argument === "--reset" && !reset) {
+      reset = true;
+      index += 1;
     } else {
       throw new UsageError();
     }
   }
-  return { kind: "agent", config: config ?? DEFAULT_CONFIG, ...(conversation === undefined ? {} : { conversation }) };
+  if (reset && message === undefined) throw new UsageError();
+  return {
+    kind: "agent",
+    config: config ?? DEFAULT_CONFIG,
+    ...(conversation === undefined ? {} : { conversation }),
+    ...(message === undefined ? {} : { message }),
+    ...(reset ? { reset: true } : {}),
+  };
 }
 
 /** `app` reads its configuration like every other process command and attaches to the gateway. */
@@ -424,7 +447,10 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
   if (invocation.kind === "gateway") {
     await runGateway(config);
   } else {
-    await runAgent(config, invocation.conversation);
+    await runAgent(config, invocation.conversation, {
+      ...(invocation.message === undefined ? {} : { message: invocation.message }),
+      ...(invocation.reset ? { reset: true } : {}),
+    });
   }
 }
 
@@ -979,6 +1005,7 @@ function replaceGatewayProcess(): void {
 async function runAgent(
   config: LoadedConfig,
   conversation: string | undefined,
+  oneOff?: { readonly message?: string; readonly reset?: boolean },
 ): Promise<void> {
   const stop = new AbortController();
   const context = withAbortSignal(stop.signal, BACKGROUND_CONTEXT);
@@ -1033,9 +1060,13 @@ async function runAgent(
       }
     }
     // Readline's post-line size check bounds admission, not its pre-newline input buffer.
-    const terminalInput = Boolean(stdin.isTTY && stdout.isTTY);
+    const oneOffMessage = oneOff?.message;
+    const terminalInput = oneOffMessage === undefined && Boolean(stdin.isTTY && stdout.isTTY);
     const displayed = terminalInput && process.env.TERM !== "dumb";
-    input = createInterface({ input: stdin, output: stdout, terminal: terminalInput });
+    const inputStream = oneOffMessage === undefined
+      ? stdin
+      : Readable.from([`${oneOffMessage.replace(/\r?\n/g, " ")}\n`]);
+    input = createInterface({ input: inputStream, output: stdout, terminal: terminalInput });
     input.once("close", () => { inputClosed = true; });
     input.setPrompt(displayed ? "You: " : "> ");
     await runTerminalConversation(client, context, {
@@ -1096,6 +1127,9 @@ async function runAgent(
           }
         : {}),
     });
+    if (oneOff?.reset && !stop.signal.aborted) {
+      await client.reset(context);
+    }
   } finally {
     input?.close();
     releaseSignals();

@@ -53,7 +53,7 @@ export const COMMANDS: readonly CommandHelp[] = [
   },
   {
     name: "agent",
-    synopsis: "pedellus agent [--config <path>] [--conversation <name>]",
+    synopsis: "pedellus agent [--config <path>] [--conversation <name>] [-m <text> [--reset]]",
     summary: "Attach this terminal to a running gateway",
     options: [
       CONFIG_OPTION,
@@ -61,12 +61,24 @@ export const COMMANDS: readonly CommandHelp[] = [
         flags: "--conversation <name>",
         text: "The `cli:<name>` conversation: lowercase/digits/`_`/`-`, 1-32, alphanumeric ends.",
       },
+      {
+        flags: "-m, --message <text>",
+        text: "Send one message non-interactively, print the answer, and exit.",
+      },
+      {
+        flags: "--reset",
+        text: "With -m/--message, commit a context reset (/new) after the turn settles so the episode closes for memory digestion.",
+      },
     ],
     details: [
       "Never opens a second runtime, store or channel.",
       "Without a running gateway it fails with one fixed diagnostic.",
     ],
-    examples: ["pedellus agent", "pedellus agent --conversation work"],
+    examples: [
+      "pedellus agent",
+      "pedellus agent --conversation work",
+      "pedellus agent --conversation handoff -m \"Summarize today\" --reset",
+    ],
   },
   {
     name: "init",
