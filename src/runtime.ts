@@ -1,7 +1,8 @@
 /**
  * Gateway composition root: `openGateway` validates configuration, builds every capability, opens
  * the Durable harness, restores the authority registry and recovers interrupted work before
- * scheduling resumes. Each subsystem lives in its own module; this file only wires them:
+ * scheduling resumes, in three ordered phases: `buildCapabilities`, `openAndRestore` and
+ * `startBackgroundHosts`. Each subsystem lives in its own module; this file only wires them:
  *
  * - `runtime/authority.ts`: the conversation registry and the single extension/tool policy.
  * - `runtime/model-host.ts`: model validation, the live catalog snapshot, selection and reload.
@@ -117,7 +118,43 @@ import type { Gateway, OpenGatewayOptions } from "./runtime/types.js";
 
 export type * from "./runtime/types.js";
 
+/**
+ * Open one gateway: build the capabilities, take the store lock, then open and restore the Durable
+ * harness before starting its background hosts. A failure after the lock runs the one teardown,
+ * which releases everything that open had already started and keeps the original error.
+ */
 export async function openGateway(config: PortConfig, context: Context, options: OpenGatewayOptions = {}): Promise<Gateway> {
+  const capabilities = await buildCapabilities(config, context, options);
+  const runtime: GatewayRuntime = {
+    releaseLock: await acquireStoreLock(capabilities.dataDirectory.dbPath),
+    harness: undefined,
+    storage: undefined,
+    historyParts: {},
+    mcpElicitationRef: {},
+    idleRollover: undefined,
+    cronRouter: undefined,
+    closed: false,
+  };
+  try {
+    const opened = await openAndRestore(capabilities, runtime, context);
+    return await startBackgroundHosts(capabilities, runtime, opened, context);
+  } catch (error) {
+    // Keep the primary Durable/open failure even if cleanup itself throws afterwards: a failed open
+    // must not leave a login, deferred cataloguing or a derived index handle behind.
+    reportFailure(error, "gateway.open");
+    await teardownRuntime(capabilities, runtime, context, { swallow: true });
+    throw error;
+  }
+}
+
+/**
+ * Phase 1: validate the configuration, resolve the models and the data directory, then build every
+ * capability the later phases install. Nothing here takes the store lock, opens storage or starts a
+ * background host, so a throw leaves nothing to tear down.
+ */
+type GatewayCapabilities = Awaited<ReturnType<typeof buildCapabilities>>;
+
+async function buildCapabilities(config: PortConfig, context: Context, options: OpenGatewayOptions) {
   // A config name is not a Durable registration identity or an authorization grant. Only the four
   // native coding tools have reviewed registrations; anything else fails closed before setup.
   const toolAllowlist = config.toolAllowlist ?? [];
@@ -253,7 +290,7 @@ export async function openGateway(config: PortConfig, context: Context, options:
   const registry = new ConversationRegistry();
   const proactiveMemoryExtension = config.workspaceContext?.memory === "proactive" && classifierGrant !== undefined
     ? createProactiveMemoryExtension({
-      harness: () => harness!,
+      harness: () => harnessRef.current!,
       isChat: (id) => registry.isChat(id),
       classifier: classifierGrant,
       workspaceRoot: workspace,
@@ -667,587 +704,726 @@ export async function openGateway(config: PortConfig, context: Context, options:
     }
     if (failure !== undefined) throw failure;
   }
+  return {
+    config,
+    options,
+    now,
+    dataDirectory: preparedDataDirectory,
+    startup: startupModels,
+    background,
+    // Configuration decisions every later phase reads instead of re-deriving.
+    toolAllowlist,
+    historyEnabled,
+    cronEnabled,
+    cronRoutes,
+    mcpConfig,
+    mcpConfigured,
+    mcpSurfaces,
+    codeModeConfig,
+    codeModeEnabled,
+    liveMcpConfig,
+    classifierGrant,
+    classifierGrantKey,
+    // Hosts, the authority policy they feed, and the tool registrations it filters.
+    registry,
+    effects,
+    modelHost,
+    contextHost,
+    authority,
+    extensionsPolicy,
+    toolFilterFor,
+    toolRegistrations,
+    applyConversationPolicy,
+    refreshMcpConversationPolicy,
+    // Capabilities installed as extensions, together with their channel registries.
+    skillTool,
+    toolExtension,
+    webTool,
+    memoryTools,
+    askSurfaces,
+    askUserTool,
+    telegramActions,
+    telegramTool,
+    discordHistory,
+    discordHistoryTool,
+    appConsole,
+    appActions,
+    appTool,
+    visionExtension,
+    proactiveMemoryExtension,
+    // Tool sandboxes and the derived background work that captures them.
+    toolEnvironments,
+    workerEnvironments,
+    environmentFor,
+    cronHost,
+    workerFoundation,
+    workerTool,
+    memoryDigest,
+    digestLimits,
+    digestScopeExtension,
+    // Late-bound integrations and host refs: the later phases fill or replace them in place.
+    harnessRef,
+    sessionKeyFor,
+    mcpRef,
+    mcpAdminRef,
+    mcpActivationRef,
+    codeModeRef,
+    digestSourceRef,
+    memoryServiceRef,
+    mappedChatsRef,
+    mappedIdRef,
+    appMainRef,
+    preparedGenerationModels,
+  };
+}
 
-  let releaseLock: Awaited<ReturnType<typeof processLock>>;
+type StoreLock = Awaited<ReturnType<typeof processLock>>;
+
+/**
+ * Take the one store lock this runtime holds. A lock failure is its own startup diagnostic, never a
+ * failed gateway open: nothing has started yet, so nothing needs the teardown.
+ */
+async function acquireStoreLock(dbPath: string): Promise<StoreLock> {
   try {
-    releaseLock = await processLock(`nanobot:${dbPath}`);
+    return await processLock(`nanobot:${dbPath}`);
   } catch (cause) {
     // A known live owner is actionable and its raw lock name contains the database path.
     if (isChordError(cause) && cause.reason === "locked") throw new StartupDiagnosticError("storeLocked", { cause });
     reportFailure(cause, "gateway.lock");
     throw cause;
   }
-  let harness: HarnessType | undefined;
-  let storage: Storage | undefined;
-  let idleRollover: IdleRollover | undefined;
-  let cronRouter: CronRouter | undefined;
-  const historyParts: HistoryHostParts = {};
-  let closed = false;
-  // The elicitation broker is built inside the open (it needs the harness-bound registries), so the
-  // teardown reaches it through a ref like every other late-bound integration.
-  const mcpElicitationRef: { current?: McpElicitationBroker } = {};
-  /**
-   * One ordered teardown, shared by a closing gateway and an open that failed partway. Every step
-   * runs even after an earlier one throws: the first failure is reported once, and only a closing
-   * gateway rethrows it (after the whole sequence) so an open can keep its original error.
-   */
-  const teardownRuntime = async (ctx: Context, options: { readonly swallow: boolean }): Promise<void> => {
-    const cleanup = withoutAbortSignal(ctx);
-    let failure: { error: unknown } | undefined;
-    const close = async (operation: () => unknown): Promise<void> => {
-      try { await operation(); }
-      catch (error) {
-        failure ??= { error };
-        reportFailure(error, "gateway.close.runtime");
-      }
-    };
-    // An MCP login waiting for its browser callback is stopped first: it must not reach a closed
-    // Harness, and it must not store a grant while this process is tearing down.
-    await close(() => mcpElicitationRef.current?.close());
-    await close(() => mcpAdminRef.current?.close());
-    await close(() => idleRollover?.close());
-    await close(() => cronRouter?.close());
-    // Stop derived background work before the session stops accepting commits.
-    await close(() => historyParts.episodeCatalog?.close());
-    // An open that fails before the Harness exists closes the raw storage instead.
-    await close(() => (harness === undefined ? storage?.close(cleanup) : harness.close(cleanup)));
-    // Code Mode first: it owns sandbox workers that may be calling MCP tools. Then the MCP
-    // clients, whose native transports tear down their server process groups.
-    await close(() => codeModeRef.current?.close());
-    await close(() => mcpRef.current?.close());
-    // The recall service is registered as a host part before the gateway exposes it, so a failed
-    // open closes it through the part.
-    await close(() => (memoryServiceRef.current ?? historyParts.memoryService)?.close());
-    memoryServiceRef.current = undefined;
-    await close(() => historyParts.historyIndex?.close());
-    await workerEnvironments.closeAll(close, cleanup);
-    await close(() => toolEnvironments?.close(cleanup));
-    await close(() => releaseLock());
-    if (!options.swallow && failure !== undefined) throw failure.error;
+}
+
+/** The live handles an open acquires after its capabilities exist, and their single teardown. */
+interface GatewayRuntime {
+  /** The store lock taken before the open begins; every later failure releases it. */
+  readonly releaseLock: StoreLock;
+  /** The Durable harness; absent until `openAndRestore` opens it. */
+  harness: HarnessType | undefined;
+  /** Raw storage, closed instead of the harness when an open fails before the harness exists. */
+  storage: Storage | undefined;
+  /** Derived history parts, recorded as each starts so a failed open closes them in order. */
+  readonly historyParts: HistoryHostParts;
+  /** The elicitation broker is built inside the open, so the teardown reaches it through a ref. */
+  readonly mcpElicitationRef: { current?: McpElicitationBroker };
+  /** Post-open services, started by `startBackgroundHosts`. */
+  idleRollover: IdleRollover | undefined;
+  cronRouter: CronRouter | undefined;
+  /** Set by the gateway's own `close`, so a second close is a no-op. */
+  closed: boolean;
+}
+
+/**
+ * One ordered teardown, shared by a closing gateway and an open that failed partway. Every step
+ * runs even after an earlier one throws: the first failure is reported once, and only a closing
+ * gateway rethrows it (after the whole sequence) so an open can keep its original error.
+ */
+async function teardownRuntime(
+  capabilities: GatewayCapabilities,
+  runtime: GatewayRuntime,
+  ctx: Context,
+  options: { readonly swallow: boolean },
+): Promise<void> {
+  const { mcpElicitationRef, historyParts } = runtime;
+  const { codeModeRef, mcpRef, mcpAdminRef, memoryServiceRef, toolEnvironments, workerEnvironments } = capabilities;
+  // Snapshot the two handles an open assigns: nothing after this point reopens them.
+  const harness = runtime.harness;
+  const storage = runtime.storage;
+  const cleanup = withoutAbortSignal(ctx);
+  let failure: { error: unknown } | undefined;
+  const close = async (operation: () => unknown): Promise<void> => {
+    try { await operation(); }
+    catch (error) {
+      failure ??= { error };
+      reportFailure(error, "gateway.close.runtime");
+    }
   };
-  try {
-    const sessionScopeRef: { current?: ReturnType<typeof createSessionScope> } = {};
-    const episodeSummaries = createEpisodeSummaryPass({
-      model: episodeSummaryModel,
-      useConversationModel: background.useConversationSummaryModel,
-      includeOpenAtActivation: options.episodeSummary === undefined,
-      now,
-      conversationModel: (agent) => modelHost.selectionOf(agent).choice.native,
-      allowModel: modelHost.allowModel,
-      // Backstop: a job whose conversation is not chat scope never reaches a provider call.
-      scope: (tx, id) => sessionScopeRef.current!.chatScopeById(tx, id),
-      catalog: () => historyParts.episodeCatalog!,
-    });
-    // MCP connects before the registry is built so every discovered tool is in the initial registry.
-    // A failed server contributes nothing and is reported through `gateway.mcp`. OAuth grants live
-    // under the canonical data directory beside the private credential store (see MCP.md).
-    const mcpDataDir = startupModels.credentialStoreDir ?? config.dataDir;
-    const mcpElicitation = createMcpElicitationBroker({
-      surfaces: askSurfaces,
-      sessionKeyFor,
-      isAuthorizedChat: (id: ConversationId) => registry.isChat(id),
-    });
-    mcpElicitationRef.current = mcpElicitation;
-    const mcpIntegration = (next: McpConfig) => createMcpIntegration({
-      config: next,
-      workspace,
+  // An MCP login waiting for its browser callback is stopped first: it must not reach a closed
+  // Harness, and it must not store a grant while this process is tearing down.
+  await close(() => mcpElicitationRef.current?.close());
+  await close(() => mcpAdminRef.current?.close());
+  await close(() => runtime.idleRollover?.close());
+  await close(() => runtime.cronRouter?.close());
+  // Stop derived background work before the session stops accepting commits.
+  await close(() => historyParts.episodeCatalog?.close());
+  // An open that fails before the Harness exists closes the raw storage instead.
+  await close(() => (harness === undefined ? storage?.close(cleanup) : harness.close(cleanup)));
+  // Code Mode first: it owns sandbox workers that may be calling MCP tools. Then the MCP
+  // clients, whose native transports tear down their server process groups.
+  await close(() => codeModeRef.current?.close());
+  await close(() => mcpRef.current?.close());
+  // The recall service is registered as a host part before the gateway exposes it, so a failed
+  // open closes it through the part.
+  await close(() => (memoryServiceRef.current ?? historyParts.memoryService)?.close());
+  memoryServiceRef.current = undefined;
+  await close(() => historyParts.historyIndex?.close());
+  await workerEnvironments.closeAll(close, cleanup);
+  await close(() => toolEnvironments?.close(cleanup));
+  await close(() => runtime.releaseLock());
+  if (!options.swallow && failure !== undefined) throw failure.error;
+}
+
+/** The host objects one successful open hands to the gateway handle. */
+type OpenedGateway = Awaited<ReturnType<typeof openAndRestore>>;
+
+/**
+ * Phase 2: connect the late-bound integrations, open storage and the Durable harness, bind the
+ * hosts, then restore the registry, refuse unsafe prepared replays and recover interrupted turns.
+ * Nothing is scheduled and no background host starts until every persisted conversation policy is
+ * applied, so a failed restore cannot admit work.
+ */
+async function openAndRestore(
+  capabilities: GatewayCapabilities, runtime: GatewayRuntime, context: Context,
+) {
+  const {
+    config, options, startup, background, registry, authority, modelHost, contextHost, effects, now,
+    toolAllowlist, historyEnabled, digestLimits, classifierGrant, classifierGrantKey,
+    cronEnabled, mcpConfig, mcpConfigured, mcpSurfaces, codeModeConfig, codeModeEnabled, askSurfaces,
+    toolRegistrations, toolEnvironments, environmentFor, cronHost, memoryDigest, digestScopeExtension,
+    visionExtension, proactiveMemoryExtension, toolExtension, skillTool, memoryTools, telegramTool,
+    appTool, discordHistoryTool, askUserTool, webTool, workerFoundation, workerTool,
+    extensionsPolicy, toolFilterFor, applyConversationPolicy, refreshMcpConversationPolicy, sessionKeyFor,
+    mcpRef, codeModeRef, mcpAdminRef, mcpActivationRef, digestSourceRef, mappedChatsRef, mappedIdRef,
+    preparedGenerationModels, harnessRef,
+  } = capabilities;
+  const { workspace, dbPath } = capabilities.dataDirectory;
+  const { visionHandoff, episodeSummaryModel, useConversationSummaryModel } = background;
+  const { historyParts, mcpElicitationRef } = runtime;
+  const sessionScopeRef: { current?: ReturnType<typeof createSessionScope> } = {};
+  const episodeSummaries = createEpisodeSummaryPass({
+    model: episodeSummaryModel,
+    useConversationModel: useConversationSummaryModel,
+    includeOpenAtActivation: options.episodeSummary === undefined,
+    now,
+    conversationModel: (agent) => modelHost.selectionOf(agent).choice.native,
+    allowModel: modelHost.allowModel,
+    // Backstop: a job whose conversation is not chat scope never reaches a provider call.
+    scope: (tx, id) => sessionScopeRef.current!.chatScopeById(tx, id),
+    catalog: () => historyParts.episodeCatalog!,
+  });
+  // MCP connects before the registry is built so every discovered tool is in the initial registry.
+  // A failed server contributes nothing and is reported through `gateway.mcp`. OAuth grants live
+  // under the canonical data directory beside the private credential store (see MCP.md).
+  const mcpDataDir = startup.credentialStoreDir ?? config.dataDir;
+  const mcpElicitation = createMcpElicitationBroker({
+    surfaces: askSurfaces,
+    sessionKeyFor,
+    isAuthorizedChat: (id: ConversationId) => registry.isChat(id),
+  });
+  mcpElicitationRef.current = mcpElicitation;
+  const mcpIntegration = (next: McpConfig) => createMcpIntegration({
+    config: next,
+    workspace,
+    dataDir: mcpDataDir,
+    // A live scheduled run's captured MCP tools stay callable for that run; the exact per-tool
+    // grant is checked against its durable capture by the run-capability hook.
+    isAuthorizedChat: (id: ConversationId) => registry.isChat(id) || registry.isWorker(id) || registry.isScheduledRun(id),
+    delegatedToolNames: [CODEMODE_TOOL_NAME],
+    elicit: mcpElicitation.handle,
+  });
+  const codeModeIntegration = (namespaces: McpIntegration["namespaces"]) => createCodeModeIntegration({
+    namespaces,
+    // Native `models.*`: only the one configured classifier model plus read-only catalog helpers.
+    models: true,
+    ...(classifierGrant === undefined ? {} : { classifierModel: classifierGrant }),
+    ...(codeModeConfig?.timeoutSeconds === undefined ? {} : { timeoutMs: codeModeConfig.timeoutSeconds * 1000 }),
+    // A live worker child or background scheduled run may compose its captured tools; its own
+    // capability hook rechecks the capture, and every nested call still passes that tool's own
+    // call-time hook, so retirement or a narrowed ceiling denies stale composition.
+    isAuthorizedChat: (id: ConversationId) => registry.isChat(id) || registry.isWorker(id) || registry.isScheduledRun(id),
+  });
+  let registeredMcpToolNames = new Set<string>();
+  const replaceMcpRegistrations = (integration: McpIntegration): void => {
+    for (const name of registeredMcpToolNames) toolRegistrations.delete(name);
+    registeredMcpToolNames = new Set(integration.toolNames);
+    for (const tool of integration.extension.tools ?? []) {
+      if (registeredMcpToolNames.has(tool.name)) toolRegistrations.set(tool.name, tool);
+    }
+  };
+  if (mcpConfigured && mcpConfig !== undefined) {
+    mcpRef.current = await mcpIntegration(mcpConfig);
+    replaceMcpRegistrations(mcpRef.current);
+  }
+  // Direct MCP management is performed by the model tool for authenticated mapped chats; this host
+  // object only exposes bounded status and consumes callback-shaped ingress before model admission.
+  if (config.configFile !== undefined && mcpSurfaces !== undefined) {
+    mcpAdminRef.current = createMcpAdmin({
+      edit: { configFile: config.configFile, workspace },
       dataDir: mcpDataDir,
-      // A live scheduled run's captured MCP tools stay callable for that run; the exact per-tool
-      // grant is checked against its durable capture by the run-capability hook.
-      isAuthorizedChat: (id: ConversationId) => registry.isChat(id) || registry.isWorker(id) || registry.isScheduledRun(id),
-      delegatedToolNames: [CODEMODE_TOOL_NAME],
-      elicit: mcpElicitation.handle,
-    });
-    const codeModeIntegration = (namespaces: McpIntegration["namespaces"]) => createCodeModeIntegration({
-      namespaces,
-      // Native `models.*`: only the one configured classifier model plus read-only catalog helpers.
-      models: true,
-      ...(classifierGrant === undefined ? {} : { classifierModel: classifierGrant }),
-      ...(codeModeConfig?.timeoutSeconds === undefined ? {} : { timeoutMs: codeModeConfig.timeoutSeconds * 1000 }),
-      // A live worker child or background scheduled run may compose its captured tools; its own
-      // capability hook rechecks the capture, and every nested call still passes that tool's own
-      // call-time hook, so retirement or a narrowed ceiling denies stale composition.
-      isAuthorizedChat: (id: ConversationId) => registry.isChat(id) || registry.isWorker(id) || registry.isScheduledRun(id),
-    });
-    let registeredMcpToolNames = new Set<string>();
-    const replaceMcpRegistrations = (integration: McpIntegration): void => {
-      for (const name of registeredMcpToolNames) toolRegistrations.delete(name);
-      registeredMcpToolNames = new Set(integration.toolNames);
-      for (const tool of integration.extension.tools ?? []) {
-        if (registeredMcpToolNames.has(tool.name)) toolRegistrations.set(tool.name, tool);
+      context,
+      config: () => capabilities.liveMcpConfig,
+      applyConfig: (next) => {
+        const activate = mcpActivationRef.current;
+        if (activate === undefined) throw new Error("MCP live activation is not ready");
+        return activate(next);
+      },
+      reconnect: async (name) => {
+        const integration = mcpRef.current;
+        if (integration === undefined) return;
+        await integration.reconnect(name);
+        replaceMcpRegistrations(integration);
+        registry_.install(integration.extension);
+        codeModeRef.current?.updateNamespaces(integration.namespaces);
+        await refreshMcpConversationPolicy();
+      },
+      servers: () => mcpRef.current?.status ?? [],
+      sessionKeyFor,
+      surfaces: mcpSurfaces,
+      isAuthorizedChat: (id: ConversationId) => registry.isChat(id),
+    } as Parameters<typeof createMcpAdmin>[0]);
+    for (const tool of mcpAdminRef.current.extension.tools ?? []) toolRegistrations.set(tool.name, tool);
+  }
+  // Code Mode is an independent compositor, not an MCP wrapper: it gets MCP namespaces only from a
+  // connected integration, and without MCP it composes the conversation's other tools.
+  if (codeModeEnabled) {
+    codeModeRef.current = codeModeIntegration(mcpRef.current?.namespaces ?? []);
+    for (const extension of codeModeRef.current.extensions) {
+      for (const tool of extension.tools ?? []) toolRegistrations.set(tool.name, tool);
+    }
+  }
+  const registry_ = createRegistry();
+  for (const extension of [
+    episodeSummaries?.extension, proactiveMemoryExtension, visionExtension, toolExtension, mcpRef.current?.extension,
+    mcpAdminRef.current?.extension, ...(codeModeRef.current?.extensions ?? []), skillTool?.extension,
+    memoryTools?.extension, telegramTool?.extension, appTool?.extension, askUserTool.extension,
+    discordHistoryTool?.extension, webTool?.extension, cronHost?.foundation.extension, cronHost?.tool.extension,
+    workerFoundation?.extension, workerTool?.extension, authority.workerCapabilityExtension,
+    authority.scheduledRunCapabilityExtension, memoryDigest.extension, digestScopeExtension,
+  ]) {
+    if (extension !== undefined) registry_.install(extension);
+  }
+  const storage = await openFullSyncNodeSqliteStorage(dbPath, context);
+  runtime.storage = storage;
+  const openedHarness = await Harness.open(storage, {
+    // Consume the whole pending steering burst at each native boundary, including worker steers.
+    settings: { steeringMode: "all" as const },
+    // A host reload swaps this catalog without reopening the Harness; every generation,
+    // compaction, hook and tool resolves the current one at each use.
+    models: () => modelHost.state().models,
+    registry: registry_,
+    telemetry: journalTelemetry,
+    // Durable reports asynchronous storage, scheduler, hook and listener failures here even when no
+    // public operation throws. Record the original cause before it is otherwise lost.
+    onReport: (report: Report) => reportFailure(report.error, `durable.${report.kind}`,
+      "task" in report && report.task !== undefined ? Number(report.task.id) : undefined, {
+        reason: "reason" in report ? report.reason : undefined,
+        restarts: "restarts" in report ? report.restarts : undefined,
+      }),
+    conversationCreated: authority.denyNewConversation,
+    ...(toolEnvironments === undefined ? {} : {
+      env: (target: { readonly conversationId: ConversationId }, ctx: Context) => environmentFor(target.conversationId, ctx),
+    }),
+  }, context);
+  runtime.harness = openedHarness;
+  harnessRef.current = openedHarness;
+  // Deferred registry effects are applied from stored commits; nothing defers before resume.
+  effects.observe(openedHarness);
+  mcpActivationRef.current = async (next) => {
+    let integration = mcpRef.current;
+    if (integration === undefined) {
+      if (!mcpHasEnabledServers(next)) {
+        capabilities.liveMcpConfig = next;
+        return;
       }
-    };
-    if (mcpConfigured && mcpConfig !== undefined) {
-      mcpRef.current = await mcpIntegration(mcpConfig);
-      replaceMcpRegistrations(mcpRef.current);
+      integration = await mcpIntegration(next);
+      mcpRef.current = integration;
+    } else {
+      await integration.applyConfig(next);
     }
-    // Direct MCP management is performed by the model tool for authenticated mapped chats; this host
-    // object only exposes bounded status and consumes callback-shaped ingress before model admission.
-    if (config.configFile !== undefined && mcpSurfaces !== undefined) {
-      mcpAdminRef.current = createMcpAdmin({
-        edit: { configFile: config.configFile, workspace },
-        dataDir: mcpDataDir,
-        context,
-        config: () => liveMcpConfig,
-        applyConfig: (next) => {
-          const activate = mcpActivationRef.current;
-          if (activate === undefined) throw new Error("MCP live activation is not ready");
-          return activate(next);
-        },
-        reconnect: async (name) => {
-          const integration = mcpRef.current;
-          if (integration === undefined) return;
-          await integration.reconnect(name);
-          replaceMcpRegistrations(integration);
-          registry_.install(integration.extension);
-          codeModeRef.current?.updateNamespaces(integration.namespaces);
-          await refreshMcpConversationPolicy();
-        },
-        servers: () => mcpRef.current?.status ?? [],
-        sessionKeyFor,
-        surfaces: mcpSurfaces,
-        isAuthorizedChat: (id: ConversationId) => registry.isChat(id),
-      } as Parameters<typeof createMcpAdmin>[0]);
-      for (const tool of mcpAdminRef.current.extension.tools ?? []) toolRegistrations.set(tool.name, tool);
-    }
-    // Code Mode is an independent compositor, not an MCP wrapper: it gets MCP namespaces only from a
-    // connected integration, and without MCP it composes the conversation's other tools.
-    if (codeModeEnabled) {
-      codeModeRef.current = codeModeIntegration(mcpRef.current?.namespaces ?? []);
+    registry_.install(integration.extension);
+    replaceMcpRegistrations(integration);
+    capabilities.liveMcpConfig = next;
+    // Legacy Code Mode follows MCP when its own block is absent. A live first server therefore
+    // installs it without a restart; an explicit `codemode.enabled: false` stays the owner's choice.
+    if (codeModeRef.current === undefined && codeModeConfig === undefined && mcpHasEnabledServers(next)) {
+      codeModeRef.current = codeModeIntegration(integration.namespaces);
       for (const extension of codeModeRef.current.extensions) {
+        registry_.install(extension);
         for (const tool of extension.tools ?? []) toolRegistrations.set(tool.name, tool);
       }
+    } else if (codeModeConfig === undefined && !mcpHasEnabledServers(next) && codeModeRef.current !== undefined) {
+      const retired = codeModeRef.current;
+      codeModeRef.current = undefined;
+      retired.stopAdmission();
+      for (const extension of retired.extensions) {
+        registry_.uninstall(extension);
+        for (const tool of extension.tools ?? []) toolRegistrations.delete(tool.name);
+      }
+      // Management may itself be nested in this sandbox. Do not wait for our own execution to
+      // exit; admission is closed synchronously and close joins it later.
+      void retired.close().catch(() => undefined);
+    } else {
+      codeModeRef.current?.updateNamespaces(integration.namespaces);
     }
-    const registry_ = createRegistry();
-    for (const extension of [
-      episodeSummaries?.extension, proactiveMemoryExtension, visionExtension, toolExtension, mcpRef.current?.extension,
-      mcpAdminRef.current?.extension, ...(codeModeRef.current?.extensions ?? []), skillTool?.extension,
-      memoryTools?.extension, telegramTool?.extension, appTool?.extension, askUserTool.extension,
-      discordHistoryTool?.extension, webTool?.extension, cronHost?.foundation.extension, cronHost?.tool.extension,
-      workerFoundation?.extension, workerTool?.extension, authority.workerCapabilityExtension,
-      authority.scheduledRunCapabilityExtension, memoryDigest.extension, digestScopeExtension,
-    ]) {
-      if (extension !== undefined) registry_.install(extension);
-    }
-    storage = await openFullSyncNodeSqliteStorage(dbPath, context);
-    harness = await Harness.open(storage, {
-      // Consume the whole pending steering burst at each native boundary, including worker steers.
-      settings: { steeringMode: "all" as const },
-      // A host reload swaps this catalog without reopening the Harness; every generation,
-      // compaction, hook and tool resolves the current one at each use.
-      models: () => modelHost.state().models,
-      registry: registry_,
-      telemetry: journalTelemetry,
-      // Durable reports asynchronous storage, scheduler, hook and listener failures here even when no
-      // public operation throws. Record the original cause before it is otherwise lost.
-      onReport: (report: Report) => reportFailure(report.error, `durable.${report.kind}`,
-        "task" in report && report.task !== undefined ? Number(report.task.id) : undefined, {
-          reason: "reason" in report ? report.reason : undefined,
-          restarts: "restarts" in report ? report.restarts : undefined,
-        }),
-      conversationCreated: authority.denyNewConversation,
-      ...(toolEnvironments === undefined ? {} : {
-        env: (target: { readonly conversationId: ConversationId }, ctx: Context) => environmentFor(target.conversationId, ctx),
-      }),
-    }, context);
-    harnessRef.current = harness;
-    const openedHarness = harness;
-    // Deferred registry effects are applied from stored commits; nothing defers before resume.
-    effects.observe(openedHarness);
+    await refreshMcpConversationPolicy();
+  };
+  const root = await openedHarness.root(context, { agent: modelHost.state().defaultAgentPolicy });
+  const isAutomation = (id: ConversationId) => registry.isAutomation(id);
+  const sessions = createSessionScope({
+    harness: openedHarness,
+    root,
+    isAutomation,
+    forkAdmissible: (tx, sessionKey, id) => appForkAdmissible(tx, { rootId: root.id, isAutomation }, sessionKey, id),
+  });
+  sessionScopeRef.current = sessions;
+  const { mappedChatSessions, existingConversationFor, mappedConversationId } = sessions;
+  mappedChatsRef.current = mappedChatSessions;
+  if (cronHost !== undefined) {
+    // A live MCP change that removes, disables or re-points a server permanently revokes every
+    // cron `command` job grant captured from it, as an open would.
+    const activate = mcpActivationRef.current;
     mcpActivationRef.current = async (next) => {
-      let integration = mcpRef.current;
-      if (integration === undefined) {
-        if (!mcpHasEnabledServers(next)) {
-          liveMcpConfig = next;
+      try {
+        await activate(next);
+      } finally {
+        // Best effort after the change: if stamping fails, every bridge call still compares the
+        // captured identity with the live configuration, and the next open stamps it.
+        await mappedChatSessions(context)
+          .then((sessions) => revokeCronMcpGrants({ harness: openedHarness, root, sessions, mcp: capabilities.liveMcpConfig, now }, context))
+          .catch(() => undefined);
+      }
+    };
+  }
+  mappedIdRef.current = mappedConversationId;
+  contextHost.bind({
+    harness: openedHarness,
+    root,
+    install: (extension) => registry_.install(extension),
+    archivedSessionKeys: (tx) => archivedAppSessionKeys(tx, root.id),
+    applyPolicy: async (tx, id, contextOverride) => {
+      const toolFilter = await toolFilterFor(tx, id, undefined, undefined, contextOverride);
+      await configure(tx, id, { ...extensionsPolicy(id, undefined, contextOverride), ...toolFilter });
+    },
+  });
+  modelHost.bind({
+    harness: openedHarness,
+    root,
+    existingConversationFor,
+    mappedConversationId,
+    applyConversationPolicy,
+    toolFilterFor: (tx, id) => toolFilterFor(tx, id),
+    chats: () => registry.chats(),
+    liveMcpConfig: () => capabilities.liveMcpConfig,
+  });
+  const history: HistoryHost = await openHistoryHost({
+    harness: openedHarness,
+    root,
+    context,
+    now,
+    dbPath,
+    workspace,
+    memoryFiles: config.workspaceContext?.memoryFiles ?? [],
+    historyEnabled,
+    sessions,
+    automationSessions: () => registry.automations()
+      .map((id) => ({ sessionKey: `cron-automation:${id}`, conversationId: id })),
+    digestLimits,
+    summaries: episodeSummaries,
+    summaryBackfill: episodeSummaryModel?.backfill === "pending",
+    authority,
+  }, historyParts);
+  digestSourceRef.current = history.digestSource;
+
+  // Restore the registry from the store, refuse unsafe prepared replays, recover interrupted
+  // turns, and only then apply host policy to every conversation before scheduling resumes.
+  const restored = await restoreAuthority({
+    harness: openedHarness,
+    root,
+    context,
+    authority,
+    models: modelHost,
+    contextHost,
+    cronEnabled,
+    shellEnabled: toolAllowlist.includes("bash"),
+    classifierKey: classifierGrantKey,
+    mcpConfig: capabilities.liveMcpConfig,
+    now,
+    workspace,
+    mappedChatSessions,
+    chatScopeForSession: sessions.chatScopeForSession,
+    archivedSessionKeys: (tx) => archivedAppSessionKeys(tx, root.id),
+    ...(visionHandoff === undefined ? {} : {
+      pinPreparedGeneration: (taskId: number, model: ModelReference) => preparedGenerationModels.set(taskId, model),
+    }),
+  });
+  await recoverStartupInterruptions({
+    harness: openedHarness,
+    root,
+    context,
+    now,
+    mappedChatSessions,
+    automationOrigin: (id) => registry.automation(id)?.originConversationId,
+    backgroundRun: restored.backgroundRun,
+  }, restored.preparedContextReplays);
+  await restored.applyStartupPolicies();
+  return { harness: openedHarness, root, sessions, history, episodeSummaries, mcpElicitation };
+}
+
+/**
+ * Phase 3: assemble the gateway handle from the opened host objects, then start the post-open
+ * services — idle rollover, the cron router and background result recovery — that may only run
+ * once the registry and every persisted conversation policy are ready.
+ */
+async function startBackgroundHosts(
+  capabilities: GatewayCapabilities, runtime: GatewayRuntime, opened: OpenedGateway, context: Context,
+): Promise<Gateway> {
+  const {
+    config, registry, modelHost, contextHost, workerFoundation, cronHost, memoryDigest, cronRoutes,
+    toolFilterFor, extensionsPolicy, applyConversationPolicy, classifierGrant, now,
+    telegramActions, discordHistory, appConsole, appActions, askSurfaces,
+    mcpRef, mcpAdminRef, mcpSurfaces, memoryServiceRef, appMainRef,
+  } = capabilities;
+  const { visionHandoff } = capabilities.background;
+  const { harness: openedHarness, root, sessions, history, episodeSummaries, mcpElicitation } = opened;
+  const { mappedChatSessions, existingConversationFor, mappedConversationId, chatConversationIdFor } = sessions;
+  const appTasks = createAppTaskRuntime({
+    harness: openedHarness,
+    mappedConversationId,
+    isChat: (id) => registry.isChat(id),
+    isWorkerSpawner: (id) => registry.isWorkerSpawner(id),
+    cronOwner: (id) => registry.cronOwner(id),
+    workerFoundation,
+    cronFoundation: cronHost?.foundation,
+  });
+  const recall = (): MemoryService => {
+    const service = memoryServiceRef.current;
+    if (!service) throw new Error("Memory recall is unavailable");
+    return service;
+  };
+  const voiceSummaryPreset = config.app?.voice?.summaryPreset;
+  const gateway: Gateway = {
+    harness: openedHarness,
+    ...(config.app === undefined ? {} : createAppThreadRuntime({
+      root,
+      snapshots: contextHost.enabled,
+      chatScopeForSession: sessions.chatScopeForSession,
+      policyForState: (agent) => modelHost.policyForState(agent),
+      conversationFor: (sessionKey, ctx) => gateway.conversationFor(sessionKey, ctx),
+      ...(episodeSummaries === undefined ? {} : {
+        initializeSummaries: (id: ConversationId, ctx: Context) => episodeSummaries.initialize(openedHarness, id, ctx),
+      }),
+    })),
+    memorySearch: (caller, query, ctx) => recall().search(caller, query, ctx),
+    memoryBrowse: (caller, query, ctx) => recall().browse(caller, query, ctx),
+    memoryRead: (caller, query, ctx) => recall().read(caller, query, ctx),
+    memoryDigest: {
+      start: (writer, ctx) => memoryDigest.start(writer, ctx),
+      status: (writer, ctx) => memoryDigest.status(writer, ctx),
+    },
+    cronOutbox: createCronOutbox({ harness: openedHarness, root, now, sessions: mappedChatSessions, chatConversationIdFor }),
+    ...(cronHost === undefined ? {} : { cronOperator: cronHost.operator(mappedChatSessions) }),
+    ...(telegramActions === undefined ? {} : { telegramActions }),
+    ...(discordHistory === undefined ? {} : { discordHistory }),
+    ...(appConsole === undefined ? {} : { appConsole }),
+    ...(appActions === undefined ? {} : { appActions }),
+    // App thread badges: one off-path classifier call, only with the explicit app opt-in and the
+    // one configured classifier. Without either, the channel never offers to classify anything.
+    ...(config.app?.threadBadges === true && classifierGrant !== undefined ? {
+      classifyThreadBadge: (request: ThreadBadgeRequest, ctx: Context) =>
+        classifyThreadBadge({ models: () => modelHost.state().models, classifier: classifierGrant }, request, ctx),
+    } : {}),
+    ...(voiceSummaryPreset === undefined ? {} : {
+      summarizeVoiceCall: async (transcript, ctx) => {
+        const { models, resolved } = modelHost.state();
+        const preset = resolved.presetCatalog.get(voiceSummaryPreset);
+        if (preset === undefined) return undefined;
+        const { provider, modelId } = preset.choice.native;
+        return summarizeVoiceCall(models, provider, modelId, preset.thinkingLevel, transcript, ctx);
+      },
+    }),
+    // The rollover starts after resume; until then (and without config) there is nothing to decide.
+    beforeOwnerInput: async (sessionKey, conversationId, content, ctx) =>
+      runtime.idleRollover?.beforeOwnerInput(sessionKey, conversationId, content, ctx),
+    askSurfaces,
+    isPendingMcpElicitation: (questionId: string) => mcpElicitation.isPending(questionId),
+    resolveMcpElicitation: (questionId: string, optionId: "a" | "b" | "c" | "d") =>
+      mcpElicitation.resolve(questionId, optionId),
+    get mcp() {
+      return mcpRef.current === undefined ? undefined : { servers: mcpRef.current.status };
+    },
+    ...(mcpAdminRef.current === undefined ? {} : {
+      mcpAdmin: {
+        list: (ctx: Context) => mcpAdminRef.current!.list(ctx),
+        submitCallback: (sessionKey: string, text: string, ctx: Context) => mcpAdminRef.current!.submitCallback(sessionKey, text, ctx),
+      },
+    }),
+    ...(mcpSurfaces === undefined ? {} : { mcpSurfaces }),
+    async conversationFor(sessionKey, ctx) {
+      const key = encodedSessionKey(sessionKey);
+      let conversationId: ConversationId | undefined;
+      let createdNow: ConversationId | undefined;
+      await root.commit(async (tx) => {
+        const map = await tx.doc(SessionMap, root.id);
+        if (Object.hasOwn(map.sessions, key)) {
+          conversationId = map.sessions[key] as ConversationId;
           return;
         }
-        integration = await mcpIntegration(next);
-        mcpRef.current = integration;
-      } else {
-        await integration.applyConfig(next);
-      }
-      registry_.install(integration.extension);
-      replaceMcpRegistrations(integration);
-      liveMcpConfig = next;
-      // Legacy Code Mode follows MCP when its own block is absent. A live first server therefore
-      // installs it without a restart; an explicit `codemode.enabled: false` stays the owner's choice.
-      if (codeModeRef.current === undefined && codeModeConfig === undefined && mcpHasEnabledServers(next)) {
-        codeModeRef.current = codeModeIntegration(integration.namespaces);
-        for (const extension of codeModeRef.current.extensions) {
-          registry_.install(extension);
-          for (const tool of extension.tools ?? []) toolRegistrations.set(tool.name, tool);
+        if (contextHost.enabled && await snapshotSlotsUsed(tx, root.id) >= CONTEXT_LIMITS.maxConversations) {
+          throw new AppThreadCapacityError(`Context snapshots support at most ${CONTEXT_LIMITS.maxConversations} mapped conversations`);
         }
-      } else if (codeModeConfig === undefined && !mcpHasEnabledServers(next) && codeModeRef.current !== undefined) {
-        const retired = codeModeRef.current;
-        codeModeRef.current = undefined;
-        retired.stopAdmission();
-        for (const extension of retired.extensions) {
-          registry_.uninstall(extension);
-          for (const tool of extension.tools ?? []) toolRegistrations.delete(tool.name);
-        }
-        // Management may itself be nested in this sandbox. Do not wait for our own execution to
-        // exit; admission is closed synchronously and close joins it later.
-        void retired.close().catch(() => undefined);
-      } else {
-        codeModeRef.current?.updateNamespaces(integration.namespaces);
+        const created = await tx.createConversation({ ownership: { kind: "ownerless" } });
+        createdNow = created.id;
+        const toolFilter = await toolFilterFor(tx, created.id);
+        await configure(tx, created.id, {
+          ...modelHost.state().defaultAgentPolicy, ...extensionsPolicy(created.id), ...toolFilter,
+        });
+        map.sessions[key] = created.id as number;
+        conversationId = created.id;
+      }, ctx);
+      if (!Number.isSafeInteger(conversationId)) throw new Error("Stored conversation mapping has an invalid ID");
+      const id = conversationId!;
+      // The stored map is host data, not authority: a mapped key may name only an ordinary chat
+      // conversation — or, under its own exact key, a registered app thread fork — before it can
+      // become a cron owner or receive chat policy.
+      const scopeReason = await root.commit((tx) => sessions.chatScopeForSession(tx, sessionKey, id), ctx);
+      if (scopeReason !== undefined) throw new Error(chatScopeMessage(scopeReason));
+      // A mapped conversation is admitted under exactly one host key. A stored map that names a
+      // conversation this host already registered under a different key is an alias: admitting it
+      // would silently move that conversation's authority to the new key, and a later call with the
+      // new key would then find the alias already in place. The scope check above is a read, so
+      // nothing has changed yet; refuse here, before the first registry write.
+      const registeredKey = registry.sessionKeyFor(id);
+      if (registeredKey !== undefined && registeredKey !== sessionKey) {
+        throw new Error("Stored conversation mapping aliases another session");
       }
-      await refreshMcpConversationPolicy();
-    };
-    const root = await openedHarness.root(context, { agent: modelHost.state().defaultAgentPolicy });
-    const isAutomation = (id: ConversationId) => registry.isAutomation(id);
-    const sessions = createSessionScope({
-      harness: openedHarness,
-      root,
-      isAutomation,
-      forkAdmissible: (tx, sessionKey, id) => appForkAdmissible(tx, { rootId: root.id, isAutomation }, sessionKey, id),
-    });
-    sessionScopeRef.current = sessions;
-    const { mappedChatSessions, existingConversationFor, mappedConversationId, chatConversationIdFor } = sessions;
-    mappedChatsRef.current = mappedChatSessions;
-    if (cronHost !== undefined) {
-      // A live MCP change that removes, disables or re-points a server permanently revokes every
-      // cron `command` job grant captured from it, as an open would.
-      const activate = mcpActivationRef.current;
-      mcpActivationRef.current = async (next) => {
+      // The exact host-owned session key is what a channel action host revalidates; it is never
+      // supplied by the model. Only a chat key becomes a chat; a state key carries no authority.
+      if (isChatSessionKey(sessionKey)) registry.admitChat(id, sessionKey);
+      else registry.recordSessionKey(id, sessionKey);
+      if (createdNow !== undefined && episodeSummaries !== undefined) {
         try {
-          await activate(next);
-        } finally {
-          // Best effort after the change: if stamping fails, every bridge call still compares the
-          // captured identity with the live configuration, and the next open stamps it.
-          await mappedChatSessions(context)
-            .then((sessions) => revokeCronMcpGrants({ harness: openedHarness, root, sessions, mcp: liveMcpConfig, now }, context))
-            .catch(() => undefined);
+          await episodeSummaries.initialize(openedHarness, createdNow, ctx);
+        } catch {
+          // The startup policy pass and the defensive enqueue path both record a missing watermark.
         }
-      };
-    }
-    mappedIdRef.current = mappedConversationId;
-    contextHost.bind({
-      harness: openedHarness,
-      root,
-      install: (extension) => registry_.install(extension),
-      archivedSessionKeys: (tx) => archivedAppSessionKeys(tx, root.id),
-      applyPolicy: async (tx, id, contextOverride) => {
-        const toolFilter = await toolFilterFor(tx, id, undefined, undefined, contextOverride);
-        await configure(tx, id, { ...extensionsPolicy(id, undefined, contextOverride), ...toolFilter });
-      },
-    });
-    modelHost.bind({
-      harness: openedHarness,
-      root,
-      existingConversationFor,
-      mappedConversationId,
-      applyConversationPolicy,
-      toolFilterFor: (tx, id) => toolFilterFor(tx, id),
-      chats: () => registry.chats(),
-      liveMcpConfig: () => liveMcpConfig,
-    });
-    const history: HistoryHost = await openHistoryHost({
-      harness: openedHarness,
-      root,
-      context,
-      now,
-      dbPath,
-      workspace,
-      memoryFiles: config.workspaceContext?.memoryFiles ?? [],
-      historyEnabled,
-      sessions,
-      automationSessions: () => registry.automations()
-        .map((id) => ({ sessionKey: `cron-automation:${id}`, conversationId: id })),
-      digestLimits,
-      summaries: episodeSummaries,
-      summaryBackfill: episodeSummaryModel?.backfill === "pending",
-      authority,
-    }, historyParts);
-    digestSourceRef.current = history.digestSource;
-
-    // Restore the registry from the store, refuse unsafe prepared replays, recover interrupted
-    // turns, and only then apply host policy to every conversation before scheduling resumes.
-    const restored = await restoreAuthority({
-      harness: openedHarness,
-      root,
-      context,
-      authority,
-      models: modelHost,
-      contextHost,
-      cronEnabled,
-      shellEnabled: toolAllowlist.includes("bash"),
-      classifierKey: classifierGrantKey,
-      mcpConfig: liveMcpConfig,
-      now,
-      workspace,
-      mappedChatSessions,
-      chatScopeForSession: sessions.chatScopeForSession,
-      archivedSessionKeys: (tx) => archivedAppSessionKeys(tx, root.id),
-      ...(visionHandoff === undefined ? {} : {
-        pinPreparedGeneration: (taskId: number, model: ModelReference) => preparedGenerationModels.set(taskId, model),
-      }),
-    });
-    await recoverStartupInterruptions({
-      harness: openedHarness,
-      root,
-      context,
-      now,
-      mappedChatSessions,
-      automationOrigin: (id) => registry.automation(id)?.originConversationId,
-      backgroundRun: restored.backgroundRun,
-    }, restored.preparedContextReplays);
-    await restored.applyStartupPolicies();
-
-    const appTasks = createAppTaskRuntime({
-      harness: openedHarness,
-      mappedConversationId,
-      isChat: (id) => registry.isChat(id),
-      isWorkerSpawner: (id) => registry.isWorkerSpawner(id),
-      cronOwner: (id) => registry.cronOwner(id),
-      workerFoundation,
-      cronFoundation: cronHost?.foundation,
-    });
-    const recall = (): MemoryService => {
-      const service = memoryServiceRef.current;
-      if (!service) throw new Error("Memory recall is unavailable");
-      return service;
-    };
-    const voiceSummaryPreset = config.app?.voice?.summaryPreset;
-    const gateway: Gateway = {
-      harness: openedHarness,
-      ...(config.app === undefined ? {} : createAppThreadRuntime({
-        root,
-        snapshots: contextHost.enabled,
-        chatScopeForSession: sessions.chatScopeForSession,
-        policyForState: (agent) => modelHost.policyForState(agent),
-        conversationFor: (sessionKey, ctx) => gateway.conversationFor(sessionKey, ctx),
-        ...(episodeSummaries === undefined ? {} : {
-          initializeSummaries: (id: ConversationId, ctx: Context) => episodeSummaries.initialize(openedHarness, id, ctx),
-        }),
-      })),
-      memorySearch: (caller, query, ctx) => recall().search(caller, query, ctx),
-      memoryBrowse: (caller, query, ctx) => recall().browse(caller, query, ctx),
-      memoryRead: (caller, query, ctx) => recall().read(caller, query, ctx),
-      memoryDigest: {
-        start: (writer, ctx) => memoryDigest.start(writer, ctx),
-        status: (writer, ctx) => memoryDigest.status(writer, ctx),
-      },
-      cronOutbox: createCronOutbox({ harness: openedHarness, root, now, sessions: mappedChatSessions, chatConversationIdFor }),
-      ...(cronHost === undefined ? {} : { cronOperator: cronHost.operator(mappedChatSessions) }),
-      ...(telegramActions === undefined ? {} : { telegramActions }),
-      ...(discordHistory === undefined ? {} : { discordHistory }),
-      ...(appConsole === undefined ? {} : { appConsole }),
-      ...(appActions === undefined ? {} : { appActions }),
-      // App thread badges: one off-path classifier call, only with the explicit app opt-in and the
-      // one configured classifier. Without either, the channel never offers to classify anything.
-      ...(config.app?.threadBadges === true && classifierGrant !== undefined ? {
-        classifyThreadBadge: (request: ThreadBadgeRequest, ctx: Context) =>
-          classifyThreadBadge({ models: () => modelHost.state().models, classifier: classifierGrant }, request, ctx),
-      } : {}),
-      ...(voiceSummaryPreset === undefined ? {} : {
-        summarizeVoiceCall: async (transcript, ctx) => {
-          const { models, resolved } = modelHost.state();
-          const preset = resolved.presetCatalog.get(voiceSummaryPreset);
-          if (preset === undefined) return undefined;
-          const { provider, modelId } = preset.choice.native;
-          return summarizeVoiceCall(models, provider, modelId, preset.thinkingLevel, transcript, ctx);
-        },
-      }),
-      // The rollover starts after resume; until then (and without config) there is nothing to decide.
-      beforeOwnerInput: async (sessionKey, conversationId, content, ctx) =>
-        idleRollover?.beforeOwnerInput(sessionKey, conversationId, content, ctx),
-      askSurfaces,
-      isPendingMcpElicitation: (questionId: string) => mcpElicitation.isPending(questionId),
-      resolveMcpElicitation: (questionId: string, optionId: "a" | "b" | "c" | "d") =>
-        mcpElicitation.resolve(questionId, optionId),
-      get mcp() {
-        return mcpRef.current === undefined ? undefined : { servers: mcpRef.current.status };
-      },
-      ...(mcpAdminRef.current === undefined ? {} : {
-        mcpAdmin: {
-          list: (ctx: Context) => mcpAdminRef.current!.list(ctx),
-          submitCallback: (sessionKey: string, text: string, ctx: Context) => mcpAdminRef.current!.submitCallback(sessionKey, text, ctx),
-        },
-      }),
-      ...(mcpSurfaces === undefined ? {} : { mcpSurfaces }),
-      async conversationFor(sessionKey, ctx) {
-        const key = encodedSessionKey(sessionKey);
-        let conversationId: ConversationId | undefined;
-        let createdNow: ConversationId | undefined;
-        await root.commit(async (tx) => {
-          const map = await tx.doc(SessionMap, root.id);
-          if (Object.hasOwn(map.sessions, key)) {
-            conversationId = map.sessions[key] as ConversationId;
-            return;
-          }
-          if (contextHost.enabled && await snapshotSlotsUsed(tx, root.id) >= CONTEXT_LIMITS.maxConversations) {
-            throw new AppThreadCapacityError(`Context snapshots support at most ${CONTEXT_LIMITS.maxConversations} mapped conversations`);
-          }
-          const created = await tx.createConversation({ ownership: { kind: "ownerless" } });
-          createdNow = created.id;
-          const toolFilter = await toolFilterFor(tx, created.id);
-          await configure(tx, created.id, {
-            ...modelHost.state().defaultAgentPolicy, ...extensionsPolicy(created.id), ...toolFilter,
-          });
-          map.sessions[key] = created.id as number;
-          conversationId = created.id;
-        }, ctx);
-        if (!Number.isSafeInteger(conversationId)) throw new Error("Stored conversation mapping has an invalid ID");
-        const id = conversationId!;
-        // The stored map is host data, not authority: a mapped key may name only an ordinary chat
-        // conversation — or, under its own exact key, a registered app thread fork — before it can
-        // become a cron owner or receive chat policy.
-        const scopeReason = await root.commit((tx) => sessions.chatScopeForSession(tx, sessionKey, id), ctx);
-        if (scopeReason !== undefined) throw new Error(chatScopeMessage(scopeReason));
-        // A mapped conversation is admitted under exactly one host key. A stored map that names a
-        // conversation this host already registered under a different key is an alias: admitting it
-        // would silently move that conversation's authority to the new key, and a later call with the
-        // new key would then find the alias already in place. The scope check above is a read, so
-        // nothing has changed yet; refuse here, before the first registry write.
-        const registeredKey = registry.sessionKeyFor(id);
-        if (registeredKey !== undefined && registeredKey !== sessionKey) {
-          throw new Error("Stored conversation mapping aliases another session");
-        }
-        // The exact host-owned session key is what a channel action host revalidates; it is never
-        // supplied by the model. Only a chat key becomes a chat; a state key carries no authority.
-        if (isChatSessionKey(sessionKey)) registry.admitChat(id, sessionKey);
-        else registry.recordSessionKey(id, sessionKey);
-        if (createdNow !== undefined && episodeSummaries !== undefined) {
-          try {
-            await episodeSummaries.initialize(openedHarness, createdNow, ctx);
-          } catch {
-            // The startup policy pass and the defensive enqueue path both record a missing watermark.
-          }
-        }
-        registry.recordMapped(id, sessionKey);
-        const conversation = await openedHarness.conversation(id, ctx);
-        if (!conversation) throw new Error("Stored conversation mapping points to a missing conversation");
-        await contextHost.ensure(sessionKey, id, ctx);
-        // Read and reapply host policy atomically so concurrent selection cannot be overwritten.
-        await applyConversationPolicy(conversation, ctx);
-        return conversation;
-      },
-      async backgroundStatus(sessionKey, ctx) {
-        const conversation = await existingConversationFor(sessionKey, ctx);
-        const id = conversation.id;
-        // A conversation that is not an authenticated mapped chat learns nothing and causes no read.
-        if (!registry.isChat(id)) return emptyBackgroundStatus();
-        const cronOwner = registry.cronOwner(id);
-        return readBackgroundStatus({
-          harness: openedHarness,
-          conversationId: id,
-          ...(workerFoundation === undefined || !registry.isWorkerSpawner(id) ? {} : {
-            workers: { list: () => workerFoundation.list(openedHarness, id, ctx), taskKind: WORKER_TASK_NAME },
-          }),
-          ...(cronHost === undefined || cronOwner === undefined ? {} : {
-            cron: { list: () => cronHost.foundation.list(openedHarness, id, { owner: cronOwner }, ctx) },
-          }),
-          digest: {
-            status: () => memoryDigest.status({ id, commit: (change, inner) => conversation.commit(change, inner) }, ctx),
-          },
-        }, ctx);
-      },
-      activeWork: (ctx) => readActiveWork(openedHarness, ctx),
-      appTasks: appTasks.appTasks,
-      appTaskCancel: appTasks.appTaskCancel,
-      listModels: modelHost.listModels,
-      modelPresets: modelHost.modelPresets,
-      selectedModel: modelHost.selectedModel,
-      selectModel: modelHost.selectModel,
-      selectModelPreset: modelHost.selectModelPreset,
-      ...(modelHost.reloadModels === undefined ? {} : { reloadModels: modelHost.reloadModels }),
-      visionHandoffStats() {
-        return visionHandoff === undefined
-          ? {
-              enabled: false,
-              stats: {
-                requests: 0, rawImages: 0, describedImages: 0, unavailableImages: 0,
-                describerCalls: 0, describerFailures: 0, cacheHits: 0, inputTokens: 0, outputTokens: 0,
-              },
-            }
-          : { enabled: true, describer: visionHandoff.describer, stats: visionHandoff.stats() };
-      },
-      ...history.methods,
-      async refreshContext(sessionKey, ctx) {
-        if (!contextHost.enabled) throw new Error("Context refresh requires a configured contextSnapshotProvider");
-        const conversation = await existingConversationFor(sessionKey, ctx);
-        return { skills: await contextHost.refresh(sessionKey, conversation.id, ctx) };
-      },
-      async resetSession(sessionKey, ctx) {
-        // `/new` may be the first message in a chat, so its own mapped conversation is resolved the
-        // same way `conversationFor` resolves it (creating only that host-supplied key).
-        return contextHost.resetSession(sessionKey, await gateway.conversationFor(sessionKey, ctx), ctx);
-      },
-      async close(ctx) {
-        if (closed) return;
-        closed = true;
-        await teardownRuntime(ctx, { swallow: false });
-      },
-    };
-    // A later tool call in a side thread can now resolve Main through the ordinary mapped-chat
-    // admission, exactly as a Main message would.
-    appMainRef.current = (ctx: Context) => gateway.conversationFor(APP_CHAT_SESSION_KEY, ctx);
-    await history.settleSummaries(context);
-    // Scheduling begins only after the registry and all persisted conversation policies are ready.
-    memoryServiceRef.current = history.memoryService;
-    openedHarness.resume();
-    if (config.idleRollover !== undefined) {
-      idleRollover = startGatewayIdleRollover({
-        afterMs: config.idleRollover.afterMinutes * 60_000,
-        now,
-        context,
-        harness: openedHarness,
-        models: () => modelHost.state().models,
-        classifier: classifierGrant!,
-        sessions: async (ctx) => (await mappedChatSessions(ctx)).filter((session) => registry.isChat(session.conversationId)),
-        quiet: async (ctx) => (await readActiveWork(openedHarness, ctx)).interrupting === 0,
-        reset: async (session, reset, ctx) => {
-          if (contextHost.enabled) {
-            await contextHost.refresh(session.sessionKey, session.conversationId, ctx, reset);
-            return;
-          }
-          const conversation = await openedHarness.conversation(session.conversationId, ctx);
-          if (conversation === undefined) return;
-          await conversation.commit((tx) => appendIdleRolloverReset(tx, session.conversationId, reset, now()), ctx);
-        },
-        report: (error) => reportFailure(error, "gateway.idleRollover"),
-      });
-    }
-    // Routed cron results wait as `routing` until this host decides them. Without configured routes
-    // nothing new is admitted that way, so one pass at open only returns records an earlier
-    // configuration left to their origins, and no probe or interval ever runs.
-    if (cronHost !== undefined) {
-      const routes = cronRoutes ?? {};
-      cronRouter = startCronRouter({
-        harness: openedHarness,
-        root,
-        now,
-        routes,
-        sessions: mappedChatSessions,
-        chatConversationIdFor,
-        mappedConversationId,
-        context,
-        repeat: Object.keys(routes).length > 0,
-      });
-    }
-    // A worker that finished while the process was gone already committed its outcome and retired its
-    // authority, but may not have admitted the internal result event. Re-admitting is idempotent by
-    // the conversation-scoped request ID, so a crash cannot lose a result or duplicate the turn.
-    if (workerFoundation !== undefined) {
-      try {
-        await workerFoundation.recover(openedHarness, (id) => registry.isWorkerSpawner(id), context);
-      } catch {
-        // The records stay unnotified; the next open retries the same admission.
       }
-    }
-    // The same admission guarantee for a terminal failed or cancelled digest run; only currently
-    // mapped chat origins are notified, and a successful run is never admitted at all.
-    try {
-      await memoryDigest.recover(openedHarness, (id) => registry.isChat(id), context);
-    } catch {
-      // Notices stay open; the next open retries.
-    }
-    return gateway;
-  } catch (error) {
-    // Keep the primary Durable/open failure even if cleanup itself throws afterwards: a failed open
-    // must not leave a login, deferred cataloguing or a derived index handle behind.
-    reportFailure(error, "gateway.open");
-    await teardownRuntime(context, { swallow: true });
-    throw error;
+      registry.recordMapped(id, sessionKey);
+      const conversation = await openedHarness.conversation(id, ctx);
+      if (!conversation) throw new Error("Stored conversation mapping points to a missing conversation");
+      await contextHost.ensure(sessionKey, id, ctx);
+      // Read and reapply host policy atomically so concurrent selection cannot be overwritten.
+      await applyConversationPolicy(conversation, ctx);
+      return conversation;
+    },
+    async backgroundStatus(sessionKey, ctx) {
+      const conversation = await existingConversationFor(sessionKey, ctx);
+      const id = conversation.id;
+      // A conversation that is not an authenticated mapped chat learns nothing and causes no read.
+      if (!registry.isChat(id)) return emptyBackgroundStatus();
+      const cronOwner = registry.cronOwner(id);
+      return readBackgroundStatus({
+        harness: openedHarness,
+        conversationId: id,
+        ...(workerFoundation === undefined || !registry.isWorkerSpawner(id) ? {} : {
+          workers: { list: () => workerFoundation.list(openedHarness, id, ctx), taskKind: WORKER_TASK_NAME },
+        }),
+        ...(cronHost === undefined || cronOwner === undefined ? {} : {
+          cron: { list: () => cronHost.foundation.list(openedHarness, id, { owner: cronOwner }, ctx) },
+        }),
+        digest: {
+          status: () => memoryDigest.status({ id, commit: (change, inner) => conversation.commit(change, inner) }, ctx),
+        },
+      }, ctx);
+    },
+    activeWork: (ctx) => readActiveWork(openedHarness, ctx),
+    appTasks: appTasks.appTasks,
+    appTaskCancel: appTasks.appTaskCancel,
+    listModels: modelHost.listModels,
+    modelPresets: modelHost.modelPresets,
+    selectedModel: modelHost.selectedModel,
+    selectModel: modelHost.selectModel,
+    selectModelPreset: modelHost.selectModelPreset,
+    ...(modelHost.reloadModels === undefined ? {} : { reloadModels: modelHost.reloadModels }),
+    visionHandoffStats() {
+      return visionHandoff === undefined
+        ? {
+            enabled: false,
+            stats: {
+              requests: 0, rawImages: 0, describedImages: 0, unavailableImages: 0,
+              describerCalls: 0, describerFailures: 0, cacheHits: 0, inputTokens: 0, outputTokens: 0,
+            },
+          }
+        : { enabled: true, describer: visionHandoff.describer, stats: visionHandoff.stats() };
+    },
+    ...history.methods,
+    async refreshContext(sessionKey, ctx) {
+      if (!contextHost.enabled) throw new Error("Context refresh requires a configured contextSnapshotProvider");
+      const conversation = await existingConversationFor(sessionKey, ctx);
+      return { skills: await contextHost.refresh(sessionKey, conversation.id, ctx) };
+    },
+    async resetSession(sessionKey, ctx) {
+      // `/new` may be the first message in a chat, so its own mapped conversation is resolved the
+      // same way `conversationFor` resolves it (creating only that host-supplied key).
+      return contextHost.resetSession(sessionKey, await gateway.conversationFor(sessionKey, ctx), ctx);
+    },
+    async close(ctx) {
+      if (runtime.closed) return;
+      runtime.closed = true;
+      await teardownRuntime(capabilities, runtime, ctx, { swallow: false });
+    },
+  };
+  // A later tool call in a side thread can now resolve Main through the ordinary mapped-chat
+  // admission, exactly as a Main message would.
+  appMainRef.current = (ctx: Context) => gateway.conversationFor(APP_CHAT_SESSION_KEY, ctx);
+  await history.settleSummaries(context);
+  // Scheduling begins only after the registry and all persisted conversation policies are ready.
+  memoryServiceRef.current = history.memoryService;
+  openedHarness.resume();
+  if (config.idleRollover !== undefined) {
+    runtime.idleRollover = startGatewayIdleRollover({
+      afterMs: config.idleRollover.afterMinutes * 60_000,
+      now,
+      context,
+      harness: openedHarness,
+      models: () => modelHost.state().models,
+      classifier: classifierGrant!,
+      sessions: async (ctx) => (await mappedChatSessions(ctx)).filter((session) => registry.isChat(session.conversationId)),
+      quiet: async (ctx) => (await readActiveWork(openedHarness, ctx)).interrupting === 0,
+      reset: async (session, reset, ctx) => {
+        if (contextHost.enabled) {
+          await contextHost.refresh(session.sessionKey, session.conversationId, ctx, reset);
+          return;
+        }
+        const conversation = await openedHarness.conversation(session.conversationId, ctx);
+        if (conversation === undefined) return;
+        await conversation.commit((tx) => appendIdleRolloverReset(tx, session.conversationId, reset, now()), ctx);
+      },
+      report: (error) => reportFailure(error, "gateway.idleRollover"),
+    });
   }
+  // Routed cron results wait as `routing` until this host decides them. Without configured routes
+  // nothing new is admitted that way, so one pass at open only returns records an earlier
+  // configuration left to their origins, and no probe or interval ever runs.
+  if (cronHost !== undefined) {
+    const routes = cronRoutes ?? {};
+    runtime.cronRouter = startCronRouter({
+      harness: openedHarness,
+      root,
+      now,
+      routes,
+      sessions: mappedChatSessions,
+      chatConversationIdFor,
+      mappedConversationId,
+      context,
+      repeat: Object.keys(routes).length > 0,
+    });
+  }
+  // A worker that finished while the process was gone already committed its outcome and retired its
+  // authority, but may not have admitted the internal result event. Re-admitting is idempotent by
+  // the conversation-scoped request ID, so a crash cannot lose a result or duplicate the turn.
+  if (workerFoundation !== undefined) {
+    try {
+      await workerFoundation.recover(openedHarness, (id) => registry.isWorkerSpawner(id), context);
+    } catch {
+      // The records stay unnotified; the next open retries the same admission.
+    }
+  }
+  // The same admission guarantee for a terminal failed or cancelled digest run; only currently
+  // mapped chat origins are notified, and a successful run is never admitted at all.
+  try {
+    await memoryDigest.recover(openedHarness, (id) => registry.isChat(id), context);
+  } catch {
+    // Notices stay open; the next open retries.
+  }
+  return gateway;
 }
