@@ -227,3 +227,33 @@ test("help output never echoes an unsafe argument", { timeout: 30_000 }, async (
   assert.match(unknownTopic.stderr, /unknown command/);
   assert.doesNotMatch(unknownTopic.stderr, /SYNTHETIC-SECRET-ARGUMENT/);
 });
+
+test("the shared flag parser keeps every command's strictness and error family", async () => {
+  const { parseCliFlags, CliUsageError, CliCommandError } = await import(
+    new URL("../dist/cli-flags.js", import.meta.url).href
+  );
+  const spec = { valueFlags: ["--config", "--label"], booleanFlags: ["--skip-interview"] };
+  const parsed = parseCliFlags(["--label", "morning", "extra", "--skip-interview", "--config", "/c"], spec);
+  assert.deepEqual([...parsed.flags], [["--label", "morning"], ["--config", "/c"]]);
+  assert.deepEqual([...parsed.booleans], ["--skip-interview"]);
+  assert.deepEqual(parsed.positional, ["extra"]);
+  // An unknown flag, a repeated flag, a missing value and a refused positional are all usage mistakes.
+  for (const args of [
+    ["--bogus"], ["--label", "a", "--label", "b"], ["--label"], ["--skip-interview", "--skip-interview"],
+    ["positional", "--label", "a"],
+  ]) {
+    assert.throws(() => parseCliFlags(args, { ...spec, allowPositional: false }), CliUsageError, JSON.stringify(args));
+  }
+  assert.throws(() => parseCliFlags(["--config", ""], { ...spec, allowEmptyValue: false }), CliUsageError);
+  const own = new Error("own");
+  assert.throws(() => parseCliFlags(["--bogus"], { onUsageError: () => own }), (error) => error === own);
+  // Every command's usage/refusal error stays in the shared family, and keeps its own name.
+  const app = await import(new URL("../dist/channels/app-operator-cli.js", import.meta.url).href);
+  const cron = await import(new URL("../dist/automation/operator-cli.js", import.meta.url).href);
+  assert.ok(new app.AppUsageError() instanceof CliUsageError);
+  assert.ok(new cron.CronUsageError() instanceof CliUsageError);
+  assert.ok(new app.AppCommandError() instanceof CliCommandError);
+  assert.ok(new cron.CronCommandError() instanceof CliCommandError);
+  assert.equal(new app.AppUsageError().name, "AppUsageError");
+  assert.equal(new cron.CronCommandError().name, "CronCommandError");
+});

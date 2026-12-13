@@ -24,15 +24,16 @@ import {
   type CronOperatorRow,
 } from "./operator.js";
 import { commandUsage, findCommandHelp, renderCommandHelp } from "../help/cli.js";
+import { CliCommandError, CliUsageError, parseCliFlags } from "../cli-flags.js";
 import { LocalRemoteError, type LocalGatewayClient } from "../local/client.js";
 
 /** A refusal or failure to report as `pedellus cron: <message>`; exit status 1. */
-export class CronCommandError extends Error {
+export class CronCommandError extends CliCommandError {
   override name = "CronCommandError";
 }
 
 /** A malformed invocation; the command's own help page is the whole diagnostic. */
-export class CronUsageError extends Error {
+export class CronUsageError extends CliUsageError {
   override name = "CronUsageError";
 }
 
@@ -78,7 +79,7 @@ function seconds(raw: string, flag: string): number {
 }
 
 /** One schedule flag into the foundation's own request vocabulary. */
-function scheduleOf(flags: Map<string, string>): CronScheduleRequest {
+function scheduleOf(flags: ReadonlyMap<string, string>): CronScheduleRequest {
   const selected = ["--at", "--after", "--every", "--cron"].filter((flag) => flags.has(flag));
   if (selected.length !== 1) {
     throw refused("create requires exactly one of --at, --after, --every or --cron.");
@@ -110,34 +111,20 @@ export function parseCronInvocation(args: readonly string[]): CronInvocation {
   const [action, ...rest] = args;
   if (action === undefined || !ACTIONS.has(action)) throw usage();
   const allowed = action === "create"
-    ? new Set([
+    ? [
       "--config", "--origin", "--key", "--message", "--command", "--check", "--timeout", "--mcp-tools",
       "--classify-file", "--preset", "--name", "--mode", "--at", "--after", "--every", "--cron", "--tz",
-    ])
-    : new Set(action === "list" ? ["--config", "--offset"] : action === "diagnose" ? ["--config", "--run"] : ["--config"]);
-  const booleanFlags = action === "create" ? new Set(["--silent", "--allow-quiet"]) : new Set<string>();
-  const flags = new Map<string, string>();
-  const positional: string[] = [];
-  for (let index = 0; index < rest.length;) {
-    const flag = rest[index]!;
-    if (!flag.startsWith("--")) {
-      positional.push(flag);
-      index += 1;
-      continue;
-    }
-    if (booleanFlags.has(flag)) {
-      if (flags.has(flag)) throw usage();
-      flags.set(flag, "true");
-      index += 1;
-      continue;
-    }
-    const value = rest[index + 1];
-    if (!allowed.has(flag) || value === undefined || flags.has(flag)) throw usage();
-    flags.set(flag, value);
-    index += 2;
-  }
+    ]
+    : action === "list" ? ["--config", "--offset"] : action === "diagnose" ? ["--config", "--run"] : ["--config"];
+  const booleanFlags = action === "create" ? ["--silent", "--allow-quiet"] : [];
+  const { flags, booleans, positional } = parseCliFlags(rest, {
+    valueFlags: allowed,
+    booleanFlags,
+    onUsageError: usage,
+    // An empty --config names nothing; every other empty value is the action's own refusal.
+    validateValue: (flag, value) => flag !== "--config" || value !== "",
+  });
   const configPath = flags.get("--config");
-  if (configPath === "") throw usage();
 
   if (action === "list") {
     if (positional.length > 0) throw usage();
@@ -206,8 +193,8 @@ export function parseCronInvocation(args: readonly string[]): CronInvocation {
       ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
       ...(flags.has("--mcp-tools") ? { mcpTools: flags.get("--mcp-tools")!.split(",").map((name) => name.trim()) } : {}),
       ...(classify === undefined ? {} : { classify }),
-      ...(flags.has("--silent") ? { silent: true } : {}),
-      ...(flags.has("--allow-quiet") ? { allowQuiet: true } : {}),
+      ...(booleans.has("--silent") ? { silent: true } : {}),
+      ...(booleans.has("--allow-quiet") ? { allowQuiet: true } : {}),
       idempotencyKey: key,
       ...(flags.has("--name") ? { name: flags.get("--name") } : {}),
       ...(mode === undefined ? {} : { mode }),

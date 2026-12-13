@@ -10,17 +10,18 @@
  */
 import type { Context } from "@earendil-works/chord";
 import type { LocalGatewayClient } from "../local/client.js";
+import { CliCommandError, CliUsageError, parseCliFlags, type CliFlagSpec, type CliFlags } from "../cli-flags.js";
 import { commandUsage, findCommandHelp, renderCommandHelp } from "../help/cli.js";
 import { generatePushKeys } from "./app-push.js";
 import { validAppLabel } from "./app-protocol.js";
 
 /** A refusal or failure to report as `pedellus app: <message>`; exit status 1. */
-export class AppCommandError extends Error {
+export class AppCommandError extends CliCommandError {
   override name = "AppCommandError";
 }
 
 /** A malformed invocation; the command's own help page is the whole diagnostic. */
-export class AppUsageError extends Error {
+export class AppUsageError extends CliUsageError {
   override name = "AppUsageError";
 }
 
@@ -53,35 +54,14 @@ function parseShortcut(args: readonly string[]): AppInvocation {
   const [sub, ...rest] = args;
   if (sub === undefined) throw usage();
   if (sub === "list") {
-    const flags = new Map<string, string>();
-    for (let index = 0; index < rest.length;) {
-      const token = rest[index]!;
-      if (token !== "--config" || flags.has(token)) throw usage();
-      const value = rest[index + 1];
-      if (value === undefined) throw usage();
-      flags.set(token, value);
-      index += 2;
-    }
+    const { flags } = parseFlags(rest, { valueFlags: ["--config"], allowPositional: false });
     return { command: { kind: "shortcut-list" }, configPath: flags.get("--config") };
   }
   if (sub === "add" || sub === "revoke") {
-    const flags = new Map<string, string>();
-    const positional: string[] = [];
-    for (let index = 0; index < rest.length;) {
-      const token = rest[index]!;
-      if (token === "--config" || (sub === "add" && token === "--label")) {
-        if (flags.has(token)) throw usage();
-        const value = rest[index + 1];
-        if (value === undefined) throw usage();
-        flags.set(token, value);
-        index += 2;
-        continue;
-      }
-      if (token.startsWith("--")) throw usage();
-      positional.push(token);
-      index += 1;
-    }
     // `add` names its label with --label; `revoke` takes exactly one positional label.
+    const { flags, positional } = parseFlags(rest, {
+      valueFlags: sub === "add" ? ["--config", "--label"] : ["--config"],
+    });
     const label = sub === "add" ? flags.get("--label") : positional[0];
     if (label === undefined || positional.length > (sub === "add" ? 0 : 1)) throw usage();
     if (!validLabelArg(label)) {
@@ -104,6 +84,11 @@ function usage(): AppUsageError {
   return new AppUsageError(page === undefined ? commandUsage("app") : renderCommandHelp(page));
 }
 
+/** Read one action's arguments; every mistake is this command's own help page. */
+function parseFlags(args: readonly string[], spec: CliFlagSpec): CliFlags {
+  return parseCliFlags(args, { ...spec, onUsageError: usage });
+}
+
 /**
  * Parse one process invocation. `pair` takes an optional `--label`, `revoke` takes one positional
  * label, and any other flag is refused rather than silently ignored.
@@ -117,26 +102,11 @@ export function parseAppInvocation(args: readonly string[]): AppInvocation {
     if (rest.length > 0) throw usage();
     return { command: { kind: "push-keys" }, configPath: undefined };
   }
-  const allowed = action === "pair" ? new Set(["--config", "--label"]) : new Set(["--config"]);
-  const flags = new Map<string, string>();
-  const positional: string[] = [];
-  for (let index = 0; index < rest.length;) {
-    const token = rest[index]!;
-    if (token.startsWith("--")) {
-      if (!allowed.has(token)) throw usage();
-      if (flags.has(token)) throw usage();
-      const value = rest[index + 1];
-      if (value === undefined) throw usage();
-      flags.set(token, value);
-      index += 2;
-      continue;
-    }
-    positional.push(token);
-    index += 1;
-  }
-  if (positional.length > 0 && action !== "revoke") throw usage();
-  if (action === "revoke" && positional.length !== 1) throw usage();
+  const { flags, positional } = parseFlags(rest, {
+    valueFlags: action === "pair" ? ["--config", "--label"] : ["--config"],
+  });
   if (action === "revoke") {
+    if (positional.length !== 1) throw usage();
     const label = positional[0]!;
     if (!validLabelArg(label)) {
       throw new AppCommandError("revoke takes a printable device label of 1-40 characters.");

@@ -13,6 +13,7 @@ import {
   runCronCommand,
   type CronInvocation,
 } from "./automation/operator-cli.js";
+import { CliUsageError, parseCliFlags, type CliFlagSpec, type CliFlags } from "./cli-flags.js";
 import { loadConfig, defaultConfigPath, PROVIDER_ID_PATTERN } from "./config.js";
 import {
   AppCommandError,
@@ -66,13 +67,9 @@ function configSource(path: string | undefined): ConfigSource {
   return path === undefined ? DEFAULT_CONFIG : { kind: "path", path };
 }
 
-/**
- * One `--config <path>` at `args[index]`, accepted only once per command. Undefined means the
- * argument is not a (first) config option, so the caller tries its other flags.
- */
-function configOption(args: readonly string[], index: number, current: ConfigSource | undefined): ConfigSource | undefined {
-  if (current !== undefined || args[index] !== "--config" || !args[index + 1]) return undefined;
-  return { kind: "path", path: args[index + 1]! };
+/** Read one command's arguments; every mistake is the fixed usage block, never the arguments. */
+function parseFlags(args: readonly string[], spec: CliFlagSpec): CliFlags {
+  return parseCliFlags(args, { ...spec, onUsageError: () => new UsageError() });
 }
 
 type LoadedConfig = Awaited<ReturnType<typeof loadConfig>>;
@@ -100,7 +97,7 @@ type LaunchInvocation =
   | { readonly kind: "agent"; readonly config: ConfigSource; readonly conversation?: string };
 
 /** A usage mistake; the CLI prints the fixed usage block, never the supplied arguments. */
-class UsageError extends Error {
+class UsageError extends CliUsageError {
   override name = "UsageError";
 }
 
@@ -163,23 +160,18 @@ function launchInvocation(args: readonly string[]): LaunchInvocation {
 }
 
 function agentInvocation(args: readonly string[]): LaunchInvocation {
-  let config: ConfigSource | undefined;
-  let conversation: string | undefined;
-  for (let index = 0; index < args.length;) {
-    const argument = args[index];
-    const explicit = configOption(args, index, config);
-    if (explicit !== undefined) {
-      config = explicit;
-      index += 2;
-    } else if (argument === "--conversation" && conversation === undefined && args[index + 1] &&
-        CONVERSATION_NAME_PATTERN.test(args[index + 1]!)) {
-      conversation = args[index + 1];
-      index += 2;
-    } else {
-      throw new UsageError();
-    }
-  }
-  return { kind: "agent", config: config ?? DEFAULT_CONFIG, ...(conversation === undefined ? {} : { conversation }) };
+  const { flags } = parseFlags(args, {
+    valueFlags: ["--config", "--conversation"],
+    allowPositional: false,
+    allowEmptyValue: false,
+  });
+  const conversation = flags.get("--conversation");
+  if (conversation !== undefined && !CONVERSATION_NAME_PATTERN.test(conversation)) throw new UsageError();
+  return {
+    kind: "agent",
+    config: configSource(flags.get("--config")),
+    ...(conversation === undefined ? {} : { conversation }),
+  };
 }
 
 /** `app` reads its configuration like every other process command and attaches to the gateway. */
@@ -198,27 +190,15 @@ function cronInvocation(args: readonly string[]): { readonly invocation: CronInv
 
 function recoveryInvocation(args: readonly string[]): RecoveryInvocation | undefined {
   if (args[0] !== "recovery") return undefined;
-  let explicitConfig: ConfigSource | undefined;
-  let cancel: string | undefined;
-  let fingerprint: string | undefined;
-  const rest = args.slice(1);
-  for (let index = 0; index < rest.length;) {
-    const argument = rest[index];
-    const explicit = configOption(rest, index, explicitConfig);
-    if (explicit !== undefined) {
-      explicitConfig = explicit;
-      index += 2;
-    } else if (argument === "--cancel" && cancel === undefined && rest[index + 1]) {
-      cancel = rest[index + 1];
-      index += 2;
-    } else if (argument === "--fingerprint" && fingerprint === undefined && rest[index + 1]) {
-      fingerprint = rest[index + 1];
-      index += 2;
-    } else {
-      throw new PreparedContextRecoveryError(commandUsage("recovery"));
-    }
-  }
-  const config = explicitConfig ?? DEFAULT_CONFIG;
+  const { flags } = parseCliFlags(args.slice(1), {
+    onUsageError: () => new PreparedContextRecoveryError(commandUsage("recovery")),
+    valueFlags: ["--config", "--cancel", "--fingerprint"],
+    allowPositional: false,
+    allowEmptyValue: false,
+  });
+  const config = configSource(flags.get("--config"));
+  const cancel = flags.get("--cancel");
+  const fingerprint = flags.get("--fingerprint");
   if (cancel === undefined && fingerprint === undefined) return { kind: "list", config };
   if (cancel === undefined || fingerprint === undefined) throw new PreparedContextRecoveryError(commandUsage("recovery"));
   const taskId = Number(cancel);
@@ -228,31 +208,26 @@ function recoveryInvocation(args: readonly string[]): RecoveryInvocation | undef
   return { kind: "cancel", config, taskId, fingerprint };
 }
 
+/** `--auth` is one of the two terminal login types; anything else is a usage mistake. */
+function authType(raw: string | undefined): AuthType | undefined {
+  if (raw === undefined) return undefined;
+  if (raw !== "api_key" && raw !== "oauth") throw new UsageError();
+  return raw;
+}
+
 function authInvocation(args: readonly string[]): AuthInvocation | undefined {
   const kind = args[0];
   if (kind !== "login" && kind !== "logout") return undefined;
-  let explicitConfig: ConfigSource | undefined;
-  let provider: string | undefined;
-  let auth: AuthType | undefined;
-  const rest = args.slice(1);
-  for (let index = 0; index < rest.length;) {
-    const argument = rest[index];
-    const explicit = configOption(rest, index, explicitConfig);
-    if (explicit !== undefined) {
-      explicitConfig = explicit;
-      index += 2;
-    } else if (kind === "login" && argument === "--auth" && auth === undefined && rest[index + 1]) {
-      if (rest[index + 1] !== "api_key" && rest[index + 1] !== "oauth") throw new UsageError();
-      auth = rest[index + 1] as AuthType;
-      index += 2;
-    } else if (provider === undefined && argument !== undefined && PROVIDER_ID_PATTERN.test(argument)) {
-      provider = argument;
-      index += 1;
-    } else {
-      throw new UsageError();
-    }
+  const { flags, positional } = parseFlags(args.slice(1), {
+    valueFlags: kind === "login" ? ["--config", "--auth"] : ["--config"],
+    allowEmptyValue: false,
+  });
+  const provider = positional[0];
+  if (positional.length > 1 || (provider !== undefined && !PROVIDER_ID_PATTERN.test(provider))) {
+    throw new UsageError();
   }
-  const config = explicitConfig ?? DEFAULT_CONFIG;
+  const auth = authType(flags.get("--auth"));
+  const config = configSource(flags.get("--config"));
   return kind === "login"
     ? {
         kind,
@@ -265,45 +240,30 @@ function authInvocation(args: readonly string[]): AuthInvocation | undefined {
 
 function initInvocation(args: readonly string[]): InitInvocation | undefined {
   if (args[0] !== "init") return undefined;
-  let configPath: string | undefined;
-  let skipInterview = false;
-  const rest = args.slice(1);
-  for (let index = 0; index < rest.length;) {
-    const argument = rest[index];
-    if (argument === "--config" && configPath === undefined && rest[index + 1] && rest[index + 1] !== "--skip-interview") {
-      configPath = rest[index + 1];
-      index += 2;
-    } else if (argument === "--skip-interview" && !skipInterview) {
-      skipInterview = true;
-      index += 1;
-    } else {
-      throw new UsageError();
-    }
-  }
-  return { ...(configPath === undefined ? {} : { configPath }), skipInterview };
+  const { flags, booleans } = parseFlags(args.slice(1), {
+    valueFlags: ["--config"],
+    booleanFlags: ["--skip-interview"],
+    allowPositional: false,
+    allowEmptyValue: false,
+    // The only value flag never swallows the interview flag that follows it.
+    validateValue: (flag, value) => flag !== "--config" || value !== "--skip-interview",
+  });
+  const configPath = flags.get("--config");
+  return { ...(configPath === undefined ? {} : { configPath }), skipInterview: booleans.has("--skip-interview") };
 }
 
 function modelsInvocation(args: readonly string[]): { readonly invocation: ModelsInvocation; readonly config: ConfigSource } | undefined {
   if (args[0] !== "models") return undefined;
   const action = args[1];
   if (action !== "refresh" && action !== "list") throw new UsageError();
-  let config: ConfigSource | undefined;
-  const providers: string[] = [];
-  const rest = args.slice(2);
-  for (let index = 0; index < rest.length;) {
-    const argument = rest[index];
-    const explicit = configOption(rest, index, config);
-    if (explicit !== undefined) {
-      config = explicit;
-      index += 2;
-    } else if (argument !== undefined && PROVIDER_ID_PATTERN.test(argument) && providers.length < 64) {
-      providers.push(argument);
-      index += 1;
-    } else {
-      throw new UsageError();
-    }
+  const { flags, positional } = parseFlags(args.slice(2), {
+    valueFlags: ["--config"],
+    allowEmptyValue: false,
+  });
+  if (positional.length > 64 || !positional.every((provider) => PROVIDER_ID_PATTERN.test(provider))) {
+    throw new UsageError();
   }
-  return { invocation: { action, providers }, config: config ?? DEFAULT_CONFIG };
+  return { invocation: { action, providers: positional }, config: configSource(flags.get("--config")) };
 }
 
 /**
