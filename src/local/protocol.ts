@@ -11,6 +11,7 @@ import type { Cursor } from "@earendil-works/pi-durable";
 import type { CronOperatorCancelOutcome, CronOperatorCreateOutcome, CronOperatorJob, CronOperatorListing, CronOperatorRow } from "../automation/operator.js";
 import { CRON_OPERATOR_LIMITS } from "../automation/operator.js";
 import { CRON_DIAGNOSTIC_LIMITS, CRON_DIAGNOSTIC_REFUSALS, type CronDiagnosticResult } from "../automation/cron-diagnostics.js";
+import type { LocalEventEmitResult, LocalEventInput } from "../automation/events.js";
 import { sanitizeTerminalText } from "../terminal/text.js";
 import { MAX_DATE_MS } from "../automation/cron-schedule.js";
 import type { CronScheduleInput } from "../automation/cron.js";
@@ -146,6 +147,7 @@ export interface LocalProtocolMethods {
   cronDiagnose: { params: { readonly id: string; readonly runTaskId: number }; result: CronDiagnosticResult };
   cronCreate: { params: { readonly origin: string; readonly request: CronScheduleInput }; result: CronOperatorCreateOutcome };
   cronCancel: { params: { readonly id: string }; result: CronOperatorCancelOutcome };
+  eventEmit: { params: { readonly event: LocalEventInput }; result: LocalEventEmitResult };
   appPair: {
     params: { readonly label?: string };
     result: AppPairingCreated | { readonly refused: AppPairingRefusal };
@@ -210,7 +212,7 @@ export type LocalResult<M extends LocalMethod> = LocalProtocolMethods[M]["result
 
 /** Requests served on the private socket without an attach; everything else needs one. */
 export const LOCAL_OPERATOR_METHODS = Object.freeze([
-  "cronList", "cronShow", "cronDiagnose", "cronCreate", "cronCancel",
+  "cronList", "cronShow", "cronDiagnose", "cronCreate", "cronCancel", "eventEmit",
   "appPair", "appDevices", "appRevoke", "appShortcutAdd", "appShortcutList", "appShortcutRevoke",
 ] as const satisfies readonly LocalMethod[]);
 
@@ -506,6 +508,29 @@ function cronCancelOutcome(value: unknown, what: string): CronOperatorCancelOutc
   }
 }
 
+/**
+ * The emit reply's exact counters; a missing, extra, negative or non-integer entry is malformed and
+ * fails the call, so a receipt is never printed from a partially understood result.
+ */
+function eventEmitResult(value: unknown): LocalEventEmitResult {
+  const what = "event result";
+  const result = resultObject(value, what);
+  const keys = Object.keys(result).sort();
+  const expected = ["admitted", "deduplicated", "matched", "skipped"];
+  if (keys.length !== expected.length || keys.some((key, index) => key !== expected[index])) unexpected(what);
+  const count = (field: keyof LocalEventEmitResult): number => {
+    const entry = result[field];
+    if (typeof entry !== "number" || !Number.isSafeInteger(entry) || entry < 0) unexpected(what);
+    return entry;
+  };
+  return {
+    matched: count("matched"),
+    admitted: count("admitted"),
+    skipped: count("skipped"),
+    deduplicated: count("deduplicated"),
+  };
+}
+
 function labelledRows<T>(key: string, what: string) {
   return (value: unknown): T[] => {
     const rows = resultObject(value, what)[key];
@@ -611,6 +636,7 @@ export const LOCAL_RESULT_CHECKS: { readonly [M in LocalMethod]: (value: unknown
   cronDiagnose: (value: unknown) => cronDiagnostic(value),
   cronCreate: (value: unknown) => cronCreateOutcome(value, "job result"),
   cronCancel: (value: unknown) => cronCancelOutcome(value, "job result"),
+  eventEmit: (value: unknown) => eventEmitResult(value),
   appPair: (value: unknown) => {
     const what = "pairing result";
     const result = resultObject(value, what);

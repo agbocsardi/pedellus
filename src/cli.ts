@@ -2,6 +2,7 @@
 import { createInterface } from "node:readline";
 import { resolve } from "node:path";
 import { stdin, stderr, stdout } from "node:process";
+import { StringDecoder } from "node:string_decoder";
 import type { AuthType } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT, withAbortSignal, withoutAbortSignal, type Context } from "@earendil-works/chord/context";
 import { runLogin, runLogout } from "./auth/cli.js";
@@ -14,6 +15,14 @@ import {
   type CronInvocation,
 } from "./automation/operator-cli.js";
 import { loadConfig, defaultConfigPath, PROVIDER_ID_PATTERN } from "./config.js";
+import {
+  EventCommandError,
+  EventUsageError,
+  formatEventEmitReceipt,
+  parseEventInvocation,
+  type EventInvocation,
+} from "./automation/event-cli.js";
+import { EVENT_LIMITS } from "./automation/events.js";
 import {
   AppCommandError,
   AppUsageError,
@@ -28,7 +37,7 @@ import { runDoctor } from "./doctor/index.js";
 import { workspaceContextGatewayOptions } from "./context/workspace-host.js";
 import { COMMANDS, commandUsage, findCommandHelp, renderCommandHelp, renderOverview, renderUsage } from "./help/cli.js";
 import { SAFE_COMMAND_NAME } from "./help/commands.js";
-import { connectLocalGateway, type LocalOperatorClient, type LocalSessionClient } from "./local/client.js";
+import { connectLocalGateway, LocalRemoteError, type LocalOperatorClient, type LocalSessionClient } from "./local/client.js";
 import { renderQuestionText, type AskQuestionView } from "./questions/index.js";
 import { gatewaySocketPath, serveLocalGateway } from "./local/server.js";
 import { CONVERSATION_NAME_PATTERN, LocalGatewayError } from "./local/protocol.js";
@@ -193,6 +202,15 @@ function appInvocation(args: readonly string[]): { readonly invocation: AppInvoc
 function cronInvocation(args: readonly string[]): { readonly invocation: CronInvocation; readonly config: ConfigSource } | undefined {
   if (args[0] !== "cron") return undefined;
   const invocation = parseCronInvocation(args.slice(1));
+  return { invocation, config: configSource(invocation.configPath) };
+}
+
+/** `event` reads its configuration like every other process command and attaches to the gateway. */
+function eventInvocation(
+  args: readonly string[],
+): { readonly invocation: EventInvocation; readonly config: ConfigSource } | undefined {
+  if (args[0] !== "event") return undefined;
+  const invocation = parseEventInvocation(args.slice(1));
   return { invocation, config: configSource(invocation.configPath) };
 }
 
@@ -362,6 +380,11 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
   const cron = cronInvocation(args);
   if (cron !== undefined) {
     await runCron(cron.invocation, await readConfig(cron.config));
+    return;
+  }
+  const event = eventInvocation(args);
+  if (event !== undefined) {
+    await runEvent(event.invocation, await readConfig(event.config));
     return;
   }
   const app = appInvocation(args);
@@ -539,6 +562,49 @@ async function withOperatorClient(
 function runCron(invocation: CronInvocation, config: LoadedConfig): Promise<void> {
   return withOperatorClient(config, (client, context) =>
     runCronCommand({ client, command: invocation.command, output: stdout, context }));
+}
+
+/**
+ * One bounded local push event. This process parses flags and reads its own payload; every
+ * authority question — which mapped chats exist, which triggers are armed, whether a match admits a
+ * run — stays with the gateway, and no chat is attached here.
+ */
+function runEvent(invocation: EventInvocation, config: LoadedConfig): Promise<void> {
+  return withOperatorClient(config, async (client, context) => {
+    const command = invocation.command;
+    const event = command.payloadFromStdin
+      ? { ...command.event, payload: await readBoundedStdin(stdin, EVENT_LIMITS.maxPayloadChars + 4_096) }
+      : command.event;
+    let result;
+    try {
+      result = await client.eventEmit(event, context);
+    } catch (error) {
+      // A refusal reached no admission commit, so its fixed host text is the whole answer. A lost
+      // response is reported as an unknown outcome instead of a made-up receipt.
+      if (error instanceof LocalRemoteError && (error.code === "invalid" || error.code === "unavailable")) {
+        throw new EventCommandError(error.message);
+      }
+      throw new EventCommandError(
+        "the gateway did not answer, so the outcome is unknown: the event may have been recorded. " +
+        "Re-run the identical emit with the same --key; an identical retry deduplicates.",
+      );
+    }
+    stdout.write(`${formatEventEmitReceipt(result)}\n`);
+  });
+}
+
+/**
+ * Read one bounded stdin payload for `--payload-stdin`. The cap stops a huge pipe before it can grow
+ * this process; an overlong payload keeps its head and the event parser marks the truncation.
+ */
+async function readBoundedStdin(stream: NodeJS.ReadableStream, maxChars: number): Promise<string> {
+  const decoder = new StringDecoder("utf8");
+  let text = "";
+  for await (const chunk of stream) {
+    text += typeof chunk === "string" ? chunk : decoder.write(chunk as Buffer);
+    if (text.length >= maxChars) return text.slice(0, maxChars);
+  }
+  return (text + decoder.end()).slice(0, maxChars);
 }
 
 /**
@@ -1040,6 +1106,10 @@ export function runCli(): Promise<void> {
       console.error(error.message);
     } else if (error instanceof CronCommandError) {
       console.error(`pedellus cron: ${error.message}`);
+    } else if (error instanceof EventUsageError) {
+      console.error(error.message);
+    } else if (error instanceof EventCommandError) {
+      console.error(`pedellus event: ${error.message}`);
     } else if (error instanceof AppUsageError) {
       console.error(error.message);
     } else if (error instanceof AppCommandError) {

@@ -22,6 +22,7 @@ import type { Gateway, GatewayMcpAdmin, GatewayModelSelectionRequest } from "../
 import { AskQuestionsDoc, pendingQuestionViews, type AskQuestionView } from "../questions/index.js";
 import { isTurnInterruptionNotice } from "../recovery/interruption.js";
 import { CRON_OPERATOR_LIMITS, CronOperatorInputError, type CronOperator } from "../automation/operator.js";
+import { LocalEventInputError, parseLocalEventInput, type NormalizedLocalEvent } from "../automation/events.js";
 import { RestartBusyError } from "../restart.js";
 import type { FollowUpMode } from "../config.js";
 import {
@@ -384,6 +385,24 @@ class LocalConnection {
         requireString(params, "id", CRON_OPERATOR_LIMITS.maxJobIdChars),
         this.scope.context,
       );
+    },
+    eventEmit: async (raw) => {
+      const params = requireObject(raw);
+      onlyKeys(params, ["event"]);
+      // The input's own bounded rules decide the refusal text, so a producer sees its fixed rule and
+      // never a raw value; an overlong payload is truncated there, not refused.
+      let event: NormalizedLocalEvent;
+      try {
+        event = parseLocalEventInput(params.event);
+      } catch (error) {
+        if (error instanceof LocalEventInputError) throw new LocalRequestError("invalid", error.message);
+        throw error;
+      }
+      const emitEvent = this.options.gateway.emitEvent;
+      if (typeof emitEvent !== "function") {
+        throw new LocalRequestError("unavailable", "local event intake is unavailable on this host");
+      }
+      return emitEvent(event, this.scope.context);
     },
     appPair: async (raw) => {
       const params = requireObject(raw ?? {});

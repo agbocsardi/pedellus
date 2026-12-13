@@ -31,7 +31,7 @@ const DEFAULT_CONFIG_FILE = "~/.pedellus/config.json";
 
 /** The one sentence the usage block adds after its synopses, because it is the only configuration default. */
 const DEFAULT_CONFIG_NOTE =
-  `Without --config, init, gateway, agent, login, logout, models, recovery, cron, app and doctor use ${DEFAULT_CONFIG_FILE}.`;
+  `Without --config, init, gateway, agent, login, logout, models, recovery, cron, event, app and doctor use ${DEFAULT_CONFIG_FILE}.`;
 
 const CONFIG_OPTION: HelpOption = {
   flags: "--config <path>",
@@ -169,6 +169,27 @@ export const COMMANDS: readonly CommandHelp[] = [
       "pedellus cron show <jobId>",
       "pedellus cron cancel <jobId>",
       "pedellus cron create --origin <sessionKey> --key wake-1 --after 600 --message \"Stretch\"",
+    ],
+  },
+  {
+    name: "event",
+    synopsis: "pedellus event emit --source <name> --key <dedupe-key> [--kind <name>] [options] [--config <path>]",
+    summary: "Push one bounded local event to the already-armed triggers of this store's chats",
+    options: [
+      CONFIG_OPTION,
+      { flags: "--source <name>", text: "Producer name (letters, digits, dot, dash, underscore); with --key it identifies the event." },
+      { flags: "--key <dedupe-key>", text: "Producer-chosen key; one (source, key) pair is admitted once per chat's bounded window." },
+      { flags: "--kind <name>", text: "Optional event kind; a trigger that names one accepts only an exact match." },
+      { flags: "--payload <text>", text: "Event text, treated as untrusted data; an overlong payload keeps its head and a truncation marker." },
+      { flags: "--payload-stdin", text: "Read the payload from stdin instead; exclusive with --payload." },
+    ],
+    details: [
+      "Needs the gateway running; it matches only already-armed triggers on mapped chats and schedules nothing itself.",
+      "A repeated (source, key) is deduplicated without a model turn; an event with no matching trigger is recorded only.",
+    ],
+    examples: [
+      "pedellus event emit --source ci --key run-1 --payload \"all green\"",
+      "git log -1 --format=%B | pedellus event emit --source git --key HEAD --payload-stdin",
     ],
   },
   {
