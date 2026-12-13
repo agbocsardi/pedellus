@@ -1331,9 +1331,12 @@ function jobStatusOf(
   if (job.disarmedReason === "max_fires") return "completed";
   if (job.disarmedReason === "expired") return "stopped";
   if (timer !== null) return TERMINAL_TASK.has(timer.status) ? "stopped" : "scheduled";
+  // An armed event watch has no clock timer of its own: once its latest run finishes, it stays
+  // listening until a fire bound, deadline, or cancellation retires it.
+  if (job.schedule.kind === "event") {
+    return execution === null || execution.status === "completed" ? "scheduled" : execution.status;
+  }
   if (execution !== null) return execution.status === "completed" ? "completed" : execution.status;
-  // An event watch arms no clock slot of its own: with no run and no timer it is listening.
-  if (job.schedule.kind === "event") return "scheduled";
   return job.schedule.kind === "at" && job.lastOutcome !== null ? "completed" : "stopped";
 }
 
@@ -2574,19 +2577,31 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
           job.timerTaskId = null;
           job.disarmedReason = "max_fires";
         }
-      } else if (job.disarmedReason == null && job.expiresAtMs !== undefined
+      }
+      let expiryDelivery: CronRunDelivery | null = null;
+      if (job.disarmedReason == null && job.expiresAtMs !== undefined
         && now >= job.expiresAtMs && job.timerTaskId === null) {
         // The deadline passed while this run was in flight: its expiry timer retired without starting
         // a second occurrence, so this terminal commit is what retires the watch. The notice the owner
         // asked for still reaches them when this run queued nothing of its own.
         job.disarmedReason = "expired";
-        if (job.onExpire === "notify" && job.silent !== true && settlement.suppressDelivery === true) {
-          settlement = {
-            ...settlement,
-            error: "watch expired",
-            suppressDelivery: false,
-            deliveryText: cronWatchExpiryText(job),
-          };
+        if (job.onExpire === "notify" && job.silent !== true) {
+          if (settlement.suppressDelivery === true) {
+            settlement = {
+              ...settlement,
+              error: "watch expired",
+              answerEntryId: null,
+              suppressDelivery: false,
+              deliveryText: cronWatchExpiryText(job),
+            };
+          } else if (settlement.status === "unknown") {
+            expiryDelivery = {
+              status: "ok",
+              error: null,
+              answerEntryId: null,
+              text: cronWatchExpiryText(job),
+            };
+          }
         }
       }
       job.lastOutcome = {
@@ -2608,14 +2623,16 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
         targetConversationId,
         copyJob(job),
         input,
-        intentOf(job) === "digest" || settlement.status === "unknown" || settlement.suppressDelivery === true
-          ? null
-          : {
-              status: settlement.status,
-              error: settlement.error,
-              answerEntryId: settlement.answerEntryId,
-              ...(settlement.deliveryText === undefined ? {} : { text: settlement.deliveryText }),
-            },
+        expiryDelivery ?? (
+          intentOf(job) === "digest" || settlement.status === "unknown" || settlement.suppressDelivery === true
+            ? null
+            : {
+                status: settlement.status,
+                error: settlement.error,
+                answerEntryId: settlement.answerEntryId,
+                ...(settlement.deliveryText === undefined ? {} : { text: settlement.deliveryText }),
+              }
+        ),
         context,
         origin,
       );
@@ -2894,7 +2911,9 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
           && job.lastOutcome !== null
           && job.timerTaskId === null
           && executionRecord?.state.status === "terminal";
-        if (settledOnce) return { status: "already_terminal", job: copyJob(job) } as const;
+        if (settledOnce || (!live && job.disarmedReason != null)) {
+          return { status: "already_terminal", job: copyJob(job) } as const;
+        }
         // An armed event watch has no timer and no run of its own, but it is still live: it must stay
         // cancellable until it retires itself or is cancelled here.
         const armedEventWatch = job.schedule.kind === "event" && job.disarmedReason == null;

@@ -74,7 +74,8 @@ export function cronMcpGrantIntact(
   servers: { readonly [server: string]: unknown } | undefined,
   mcp: McpIntegration["config"] | undefined,
 ): boolean {
-  if (servers === undefined || Array.isArray(servers) || mcp === undefined || !mcp.enabled) return false;
+  if (servers === undefined || servers === null || typeof servers !== "object"
+    || Array.isArray(servers) || mcp === undefined || !mcp.enabled) return false;
   const entries = Object.entries(servers);
   if (entries.length === 0) return false;
   return entries.every(([name, key]) => {
@@ -666,6 +667,11 @@ export function createCronHost(options: CronHostOptions) {
             ? `${body.slice(0, CRON_DELIVERY_MAX_TEXT_CHARS - 16)}\n\n[truncated]`
             : body;
       }
+      const rawOutput = delivery.answerEntryId === null && delivery.text !== undefined;
+      const expiryNotice = rawOutput && job.disarmedReason === "expired"
+        && delivery.text === cronWatchExpiryText(job);
+      const eventOutput = rawOutput && !expiryNotice
+        && (job.schedule.kind === "event" || job.intent === "notify");
       // A corrupt outbox must never fault the run's terminal commit. Invalid data is left as stored;
       // a full outbox records an actionable fault rather than implying lossless delivery.
       // A job whose route the configuration no longer defines is delivered to its origin, as an
@@ -675,7 +681,9 @@ export function createCronHost(options: CronHostOptions) {
       let admission: "admitted" | "duplicate" | "full" | "invalid" = "invalid";
       try {
         admission = admitCronDelivery(await tx.doc(CronDeliveriesDoc, originConversationId), {
-          id: `cron:${job.id}:${occurrence.scheduledAtMs}`,
+          id: expiryNotice
+            ? `cron-expire:${job.id}:${occurrence.scheduledAtMs}`
+            : `cron:${job.id}:${occurrence.scheduledAtMs}`,
           sessionKey: job.owner.sessionKey,
           text,
           createdAtMs: now(),
@@ -697,16 +705,13 @@ export function createCronHost(options: CronHostOptions) {
       // Raw output (a command job's stdout, a classifier `notify`, a push event's payload, or the host's
       // own expiry notice) is not in the origin transcript yet in either mode, so it is copied under
       // the label that says where it actually came from.
-      const rawOutput = delivery.answerEntryId === null && delivery.text !== undefined;
-      const expiryNotice = rawOutput && job.disarmedReason === "expired"
-        && delivery.text === cronWatchExpiryText(job);
-      const eventOutput = rawOutput && !expiryNotice
-        && (job.schedule.kind === "event" || job.intent === "notify");
       if (admission === "admitted" && (background || rawOutput) && origin !== null) {
         try {
           await origin.submit(tx, {
             type: "write",
-            requestId: `cron-result:${job.id}:${occurrence.scheduledAtMs}`,
+            requestId: expiryNotice
+              ? `cron-expire-result:${job.id}:${occurrence.scheduledAtMs}`
+              : `cron-result:${job.id}:${occurrence.scheduledAtMs}`,
             entry: {
               kind: CRON_RESULT_ENTRY_KIND,
               data: { jobId: job.id, scheduledAtMs: occurrence.scheduledAtMs },

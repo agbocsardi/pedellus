@@ -57,7 +57,7 @@ export interface LocalEventEmitResult {
   readonly deduplicated: number;
 }
 
-/** One admitted `(source, key)` pair and when the conversation first saw it. */
+/** One `(source, key)` pair seen by the conversation and when it was first recorded. */
 export interface EventDedupeEntry {
   readonly [key: string]: JsonValue;
   readonly source: string;

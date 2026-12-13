@@ -573,7 +573,7 @@ function runEvent(invocation: EventInvocation, config: LoadedConfig): Promise<vo
   return withOperatorClient(config, async (client, context) => {
     const command = invocation.command;
     const event = command.payloadFromStdin
-      ? { ...command.event, payload: await readBoundedStdin(stdin, EVENT_LIMITS.maxPayloadChars + 4_096) }
+      ? { ...command.event, payload: await readBoundedStdin(stdin, EVENT_LIMITS.maxPayloadChars + 4_096, context.abortSignal) }
       : command.event;
     let result;
     try {
@@ -594,17 +594,66 @@ function runEvent(invocation: EventInvocation, config: LoadedConfig): Promise<vo
 }
 
 /**
- * Read one bounded stdin payload for `--payload-stdin`. The cap stops a huge pipe before it can grow
- * this process; an overlong payload keeps its head and the event parser marks the truncation.
+ * Read one bounded stdin payload for `--payload-stdin`. Leading whitespace is dropped before
+ * counting so an indented pipe cannot starve the body, and reading stops once the remaining text
+ * exceeds `maxChars` (backing off a trailing lone high surrogate so the event parser can truncate
+ * cleanly). Honours `signal` so SIGINT exits promptly on an idle pipe.
  */
-async function readBoundedStdin(stream: NodeJS.ReadableStream, maxChars: number): Promise<string> {
+async function readBoundedStdin(
+  stream: NodeJS.ReadableStream,
+  maxChars: number,
+  signal?: AbortSignal,
+): Promise<string> {
+  if (signal?.aborted) throw new EventCommandError("event emit was interrupted.");
   const decoder = new StringDecoder("utf8");
   let text = "";
-  for await (const chunk of stream) {
-    text += typeof chunk === "string" ? chunk : decoder.write(chunk as Buffer);
-    if (text.length >= maxChars) return text.slice(0, maxChars);
-  }
-  return (text + decoder.end()).slice(0, maxChars);
+  let started = false;
+  return new Promise<string>((resolve, reject) => {
+    const finish = (value: string): void => {
+      cleanup();
+      let out = value;
+      if (out.length > maxChars) {
+        let end = maxChars;
+        const code = out.charCodeAt(end - 1);
+        if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+        out = out.slice(0, end);
+      }
+      resolve(out);
+    };
+    const onData = (chunk: Buffer | string): void => {
+      let piece = typeof chunk === "string" ? chunk : decoder.write(chunk);
+      if (!started) {
+        piece = piece.trimStart();
+        if (piece === "") return;
+        started = true;
+      }
+      text += piece;
+      if (text.length >= maxChars) finish(text);
+    };
+    const onEnd = (): void => {
+      let tail = decoder.end();
+      if (!started) tail = tail.trimStart();
+      finish(text + tail);
+    };
+    const onError = (): void => {
+      cleanup();
+      reject(new EventCommandError("could not read event payload from stdin."));
+    };
+    const onAbort = (): void => {
+      cleanup();
+      reject(new EventCommandError("event emit was interrupted."));
+    };
+    const cleanup = (): void => {
+      stream.off("data", onData);
+      stream.off("end", onEnd);
+      stream.off("error", onError);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    stream.on("data", onData);
+    stream.on("end", onEnd);
+    stream.on("error", onError);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 /**
