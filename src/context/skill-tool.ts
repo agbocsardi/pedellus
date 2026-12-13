@@ -131,6 +131,8 @@ export function createSkillTool(): SkillTool {
       })),
     }),
     outputLimits: { maxBytes: 96 * 1024, maxLines: 2_000, retain: "head" },
+    // Reads only the in-memory snapshot table: a rerun after a restart repeats a read.
+    replay: "safe",
     async execute(args, api) {
       const record = conversations.get(api.conversationId);
       if (record === undefined) {

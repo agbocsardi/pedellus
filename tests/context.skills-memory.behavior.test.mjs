@@ -13,6 +13,7 @@ import {
 } from "../dist/context/memory.js";
 import { SkillsContextInputError, loadSkillsContext } from "../dist/context/skills.js";
 import { MemoryContextFileError } from "../dist/context/memory.js";
+import { createSkillTool } from "../dist/context/skill-tool.js";
 import { createNotesBackend } from "../dist/memory/notes.js";
 
 async function tempRoot(t) {
@@ -28,6 +29,12 @@ async function writeFiles(root, files) {
     await writeFile(path, content);
   }
 }
+
+test("the skill tool is replay-safe because it reads only the snapshot table", () => {
+  const tool = createSkillTool().extension.tools[0];
+  assert.equal(tool.name, "skill");
+  assert.equal(tool.replay, "safe", "a rerun after recovery repeats a snapshot read");
+});
 
 test("a large skill body and description stay discoverable and loadable", async (t) => {
   const root = await tempRoot(t);

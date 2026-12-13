@@ -19,6 +19,7 @@ const { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } = await
 const { EPISODE_SUMMARY_SOURCE_LIMITS, renderEntry } = await import(
   pathToFileURL(`${pkg}/dist/history/summary-source.js`).href
 );
+const { createMemoryTools } = await import(pathToFileURL(`${pkg}/dist/memory/tools.js`).href);
 const { getCurrentSystemPrompt } = await import(
   pathToFileURL(`${ai}/utils/transcript.js`).href
 );
@@ -235,6 +236,26 @@ function buildProviders() {
 
   return { generation, summary, models, state, dispatcher };
 }
+
+test("read-only memory tools are replay-safe and document every filter field", () => {
+  const tools = createMemoryTools({ service: () => undefined, caller: () => true }).extension.tools;
+  assert.deepEqual(tools.map((tool) => tool.name), ["memory_search", "memory_browse", "memory_read"]);
+  for (const tool of tools) {
+    assert.equal(tool.replay, "safe", `${tool.name} repeats only a read, so recovery may rerun it`);
+  }
+  const fields = (name) => tools.find((tool) => tool.name === name).parameters.properties;
+  for (const [field, schema] of Object.entries(fields("memory_search").filter.properties)) {
+    assert.ok(
+      typeof schema.description === "string" && schema.description.length > 0,
+      `memory_search filter.${field} documents what it selects`,
+    );
+  }
+  assert.match(fields("memory_search").limit.description, /hits per page/i);
+  assert.match(
+    fields("memory_read").limit.description, /characters/i,
+    "memory_read pages by characters, unlike the per-page hit count of memory_search",
+  );
+});
 
 test("offline memory lifecycle preserves original evidence across compaction, reset and reopen", { timeout: 60_000 }, async (t) => {
   const root = await mkdtemp(resolve(tmpdir(), "nanobot-lifecycle-"));
