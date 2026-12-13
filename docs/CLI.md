@@ -420,7 +420,7 @@ git log -1 --format=%B | pedellus event emit --source git --key HEAD --payload-s
 The receipt is one terse line: `Event accepted: N matched, N admitted, N skipped, N deduplicated.`
 A matching watch that already has an occurrence in flight is not queued behind it; the receipt
 counts that event as skipped. A repeated pair prints `Event deduplicated.` and starts nothing, even
-after a gateway restart. With no armed trigger the line reads `Event recorded; no trigger matched.`;
+after a gateway restart. With no armed trigger the line reads `Event ignored; no trigger matched.`;
 nothing is admitted and no dedupe entry is written, so the same pair can still start a run once a
 matching watch is armed. A malformed invocation prints only the usage line. A refused event names
 the input rule, never the value, and a gateway that stops answering is reported as an unknown

@@ -122,7 +122,7 @@ export function formatEventEmitReceipt(result: LocalEventEmitResult): string {
   if (result.deduplicated > 0 && result.admitted === 0 && result.skipped === 0) {
     return "Event deduplicated.";
   }
-  if (result.matched === 0) return "Event recorded; no trigger matched.";
+  if (result.matched === 0) return "Event ignored; no trigger matched.";
   return `Event accepted: ${result.matched} matched, ${result.admitted} admitted, ` +
     `${result.skipped} skipped, ${result.deduplicated} deduplicated.`;
 }

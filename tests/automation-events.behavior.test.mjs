@@ -249,7 +249,7 @@ test("the emit receipt is terse and honest", () => {
   );
   assert.equal(
     formatEventEmitReceipt({ matched: 0, admitted: 0, skipped: 0, deduplicated: 0 }),
-    "Event recorded; no trigger matched.",
+    "Event ignored; no trigger matched.",
   );
   assert.equal(
     formatEventEmitReceipt({ matched: 2, admitted: 1, skipped: 1, deduplicated: 0 }),
