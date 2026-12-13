@@ -3,15 +3,23 @@
 The Discord adapter is opt-in, adds no tool authority and runs inside the same
 gateway process as the CLI and Telegram. It is a conversation surface: the
 Durable agent loop, storage, tool policy, cron, workers, memory and MCP authority
-are unchanged. `src/channels/discord.ts` owns ingress admission and the durable
-channel outbox; `src/channels/discord-js.ts` is the real discord.js transport;
-`src/channels/discord-transport.ts` is the narrow contract plus the pure text and
-failure rules both sides share. Host capabilities, the mutating-control engine,
-submission ordering, shared-answer grouping, typing/preview watching and the
-scheduled-outbox drainer are the shared channel core (`contracts.ts`,
-`controls.ts`, `turn-runtime.ts`, `outbox-drainer.ts`); Discord keeps its own
-authentication, write-ahead send fence, attachment ingestion, receipts and
-interaction acknowledgements.
+are unchanged. `src/channels/discord.ts` owns the adapter's lifetime, its durable
+state document, the scheduled outbox, the MCP/question/history surfaces,
+recovery and shutdown. Around it: `src/channels/discord-session.ts` is the typed
+session context every helper receives (lifecycle and rate-limit flags, feedback,
+submission order); `src/channels/discord-ingress.ts` owns admission and the
+serial order events reach it in; `src/channels/discord-delivery.ts` owns the
+dispatch loop, answers, host notices and previews behind the write-ahead intents;
+`src/channels/discord-controls.ts` owns the owner controls, their notice queue
+and the gating ledger. `src/channels/discord-js.ts` is the real discord.js
+transport; `src/channels/discord-transport.ts` is the narrow contract plus the
+pure text and failure rules both sides share. Host capabilities, the
+mutating-control engine, submission ordering, shared-answer grouping,
+typing/preview watching, the delivery bookkeeping and control commit shapes
+(`session-runtime.ts`) and the scheduled-outbox drainer are the shared channel
+core (`contracts.ts`, `controls.ts`, `turn-runtime.ts`, `session-runtime.ts`,
+`outbox-drainer.ts`); Discord keeps its own authentication, write-ahead send
+fence, attachment ingestion, receipts and interaction acknowledgements.
 
 Status: offline-verified only. No live bot login, guild, channel, DM, attachment
 download or rate-limit interaction has been exercised in this repository. Treat

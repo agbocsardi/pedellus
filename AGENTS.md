@@ -35,7 +35,7 @@ raw exceptions/payloads.
 - `src/runtime.ts`, `src/runtime/` — `openGateway`: authority registry, storage, model/context/cron hosts, restore.
 - `src/cli.ts` — `gateway` (sole runtime owner), `agent` (attaches), recovery.
 - `src/local/` — private Unix-socket CLI protocol; no public listener.
-- `src/channels/` — shared channel core (`contracts`, `controls`, `turn-runtime`, `outbox-drainer`, `markdown`) + Telegram, Discord, `app` (see `docs/TELEGRAM.md`, `docs/DISCORD.md`, `docs/APP.md`).
+- `src/channels/` — shared channel core (`contracts`, `controls`, `turn-runtime`, `session-runtime`, `outbox-drainer`, `markdown`) + Telegram, Discord, `app` (see `docs/TELEGRAM.md`, `docs/DISCORD.md`, `docs/APP.md`).
 - `src/mcp/`, `src/workers/`, `src/automation/`, `src/tasks/`, `src/history/`, `src/media/`,
   `src/context/`, `src/execution/`, `src/auth/`, `src/help/`, `src/init/`, `src/doctor/` — one subsystem each.
 - `pwa/` — the installable web app for the `app` channel and the shared wire

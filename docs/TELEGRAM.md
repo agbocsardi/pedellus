@@ -13,11 +13,31 @@ writes the token or token-bearing URL into an error message.
 
 ### Module layout and shared channel core
 
-`telegram.ts` keeps what is Telegram-specific: the durable `TelegramState`
-document and its migrations, private-chat `allowFrom` admission, the
-`update_id` offset, album coalescing, attachments, rich-markdown fallback and
-the chunked write-ahead `sendIntent` fencing. Around it:
+`telegram.ts` is the adapter itself: `TelegramOptions` and the public types, the
+strict validation of a configured adapter, the scheduled-run shell authority
+check, and `runTelegram`, which wires the session, attachment ingress, delivery,
+scheduled results, owner controls and update ingress together and owns the
+polling loop and its shutdown. The mechanics live in focused `telegram-*.ts`
+modules:
 
+- `telegram-session.ts` — the durable `TelegramState` document and its
+  migrations, the pending and control records it stores, and the session-key and
+  origin-binding helpers plus the typed context every other module receives. One
+  commit or one read of that document; nothing here dispatches, sends or polls.
+- `telegram-ingress.ts` — one polled `Update` becomes at most one durable
+  pending record and one `update_id` offset advance: private-chat `allowFrom`
+  admission, the durable origin binding, the replay cut-off below the committed
+  offset, and admission of every owner control.
+- `telegram-attachments.ts` — one admitted message's originals: download,
+  workspace storage and local audio transcription, resumed from the durable
+  record on reopen instead of fetched again.
+- `telegram-delivery.ts` — turns, replies and notices: the send and edit
+  primitives, the typing indicator, per-chat album coalescing, the dispatch loop
+  over the durable pending records, and the chunked write-ahead `sendIntent`
+  fencing that quarantines an ambiguous outcome as `unknown`.
+- `telegram-scheduled.ts` — the chunked write-ahead send of one stored
+  background result on the shared outbox drainer: no submission, no preview, no
+  model turn.
 - `telegram-transport.ts` — the `TelegramTransport` seam: grammY's `Api` behind
   the native-fetch bridge (`telegramFetch`), the bounded `apiCall` with the two
   flood gates (outbound sends; polling and file reads) and the safe-read outage
@@ -39,7 +59,10 @@ host capability detection and the offered command list
 restart requests and confirmations, `/status`, `/model`, `/digest status` and
 OAuth-callback interception (`controls.ts`), submission order, owner busy-mode,
 shared-answer ownership, the live-generation predicate and the preview watcher
-(`turn-runtime.ts`), and the scheduled outbox recovery, scan, origin hold and
+(`turn-runtime.ts`), the in-flight, failed-in-cycle and
+held-for-reconciliation delivery bookkeeping, the placement of inputs a control
+forced ahead of itself and the durable commit shapes of a mutating control
+(`session-runtime.ts`), and the scheduled outbox recovery, scan, origin hold and
 fault reports (`outbox-drainer.ts`). `TelegramGateway` is the shared
 `ChannelGateway` plus `telegramActions`; `TelegramRestartHost` is the shared
 `HostRestartController`.

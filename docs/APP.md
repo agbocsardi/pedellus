@@ -10,8 +10,13 @@ shared limits, close codes and hello/thread shapes from `src/channels/generated/
 (a generated mirror of `pwa/protocol/v2.ts`, refreshed by `npm run build` and checked by
 `npm run typecheck`) and adds the gateway-only bounds and pure validation;
 `src/channels/app-listener.ts` owns transport mechanics (sockets, bodies, cookies, MIME types,
-path safety); `src/channels/app.ts` owns admission, the durable event log and its framing, the
-socket request router, delivery and the control ledger, and wires the rest;
+path safety); `src/channels/app.ts` owns the durable event log and its framing, the control
+ledger, the adapter's lifetime and the wiring of every module here;
+`src/channels/app-commands.ts` is the authenticated client protocol — the device streams and
+every request frame, which admits work and never runs a turn;
+`src/channels/app-delivery.ts` is the delivery loop from admitted pending work to durable output;
+`src/channels/app-session.ts` is the typed context the request path and delivery share with the
+running adapter;
 `src/channels/app-devices.ts` owns pairing, device and shortcut authentication, revocation, the
 rate windows, the operator console and `POST /v1/ask`; `src/channels/app-threads.ts` owns thread
 create, fork, rename, archive/restore and the idle auto-archive; `src/channels/app-files.ts` owns
@@ -20,8 +25,10 @@ uploads, their durable records, attachment context and the download lookup;
 (`src/channels/app-actions.ts`) the adapter attaches. Control ordering, the read-only command
 renderers, startup control recovery, the restart request and OAuth callback interception are the
 shared channel engine (`src/channels/controls.ts`); submission order, owner busy-mode, shared
-answers and previews come from `src/channels/turn-runtime.ts`; the cron outbox is drained by
-`src/channels/outbox-drainer.ts`; workspace file reads use `src/media/outbound.ts`.
+answers and previews come from `src/channels/turn-runtime.ts`; the in-flight and held-delivery
+bookkeeping and the control commit shapes come from `src/channels/session-runtime.ts`; the cron
+outbox is drained by `src/channels/outbox-drainer.ts`; workspace file reads use
+`src/media/outbound.ts`.
 
 Status: supervised Linux deployment and iPhone/iPad pairing over `tailscale serve`
 succeeded; broader on-device streaming, Web Push delivery, kill/reopen replay and
