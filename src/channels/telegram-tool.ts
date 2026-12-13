@@ -105,6 +105,55 @@ function errorResult(text: string): { output: { type: "text"; text: string }[]; 
   return { output: [{ type: "text", text }], isError: true };
 }
 
+/**
+ * The tool schema. `kind`, `path` and `caption` exist only when the host has outbound-file
+ * authority, so a host without it never advertises a `send` surface the tool would refuse.
+ */
+function telegramParameters(fileSend: boolean) {
+  const parameters = Type.Object({
+    action: Type.Union([
+      Type.Literal("targets"),
+      Type.Literal("reply"),
+      Type.Literal("react"),
+      ...(fileSend ? [Type.Literal("send")] : []),
+    ], {
+      description: fileSend
+        ? "targets: list observed ids; reply: native reply; react: emoji reaction; " +
+          "send: upload one workspace file."
+        : "targets: list observed ids; reply: native reply; react: emoji reaction.",
+    }),
+    messageId: Type.Optional(Type.Integer({
+      minimum: 1,
+      description: fileSend
+        ? "Observed message id in this exact chat. Required for reply and react; optional reply target for send."
+        : "Observed message id in this exact chat. Required for action=reply and action=react.",
+    })),
+    text: Type.Optional(Type.String({
+      description: "Native reply text. Required for action=reply.",
+    })),
+    emoji: Type.Optional(Type.String({
+      description: "One emoji to set as the reaction. Required for action=react.",
+    })),
+    kind: Type.Optional(Type.Union([
+      ...TELEGRAM_FILE_KINDS.map((kind) => Type.Literal(kind)),
+    ], { description: "Optional native presentation for action=send: document (default), photo, audio, video or voice. Omit to send any file unchanged as a document." })),
+    path: Type.Optional(Type.String({
+      description: "Workspace-relative path of an existing regular file. Required for action=send.",
+    })),
+    caption: Type.Optional(Type.String({
+      description: `Optional bounded caption for action=send (at most ${TELEGRAM_ACTION_LIMITS.captionChars} characters).`,
+    })),
+  });
+  if (!fileSend) {
+    // The static type keeps these optional fields; the emitted schema must not offer them.
+    const properties = parameters.properties as Record<string, unknown>;
+    delete properties.kind;
+    delete properties.path;
+    delete properties.caption;
+  }
+  return parameters;
+}
+
 export function createTelegramTool(options: TelegramToolOptions): { readonly extension: Extension } {
   const fileSend = options.fileSend === true;
   const tool = defineTool({
@@ -116,52 +165,13 @@ export function createTelegramTool(options: TelegramToolOptions): { readonly ext
     // and task-id binding remain the authority; Code Mode adds no grant.
     callers: ["model", "tools"],
     description:
-      "Interact with the authenticated Telegram private chat this conversation belongs to. Ordinary answers " +
-      "are already delivered automatically and unthreaded; use this tool only when a native reply, a " +
-      "reaction or a file delivery is clearly useful. action=targets lists the recent observed message ids " +
-      "in this chat. action=reply sends an additional short native reply, not a replacement for the " +
-      "ordinary answer; the substantive answer must still be ordinary turn text. action=react sets one " +
-      "standard reaction emoji on one observed message id. " +
-      (fileSend
-        ? "action=send uploads one existing file from the configured workspace into this chat. Any " +
-          "workspace file can be sent unchanged as a document; kind optionally selects a native photo, " +
-          "audio, video or voice presentation when that is useful, and that kind must match the file " +
-          "because no conversion or extraction is performed. action=send accepts an optional bounded " +
-          "caption and optional observed reply target. "
-        : "Outbound files are not enabled in this host. ") +
-      "Never guess an id: only ids listed by targets, named in the current Telegram context, or returned " +
-      "by an earlier action are valid. This tool cannot choose another chat, cannot fetch a remote URL, " +
-      "cannot reuse a Telegram file id and cannot forward messages. If an earlier reply, reaction or file " +
-      "in this chat with the same kind, target and content has no definite outcome, the repeat is refused " +
-      "rather than sent again: do not retry that effect with a new call id or slightly different wording, " +
-      "because only an identical repeat is recognised and a reworded one may deliver the effect twice.",
-    parameters: Type.Object({
-      action: Type.Union([
-        Type.Literal("targets"),
-        Type.Literal("reply"),
-        Type.Literal("react"),
-        ...(fileSend ? [Type.Literal("send")] : []),
-      ], { description: "targets: list observed ids; reply: native reply; react: emoji reaction; send: upload one workspace file." }),
-      messageId: Type.Optional(Type.Integer({
-        minimum: 1,
-        description: "Observed message id in this exact chat. Required for reply and react; optional reply target for send.",
-      })),
-      text: Type.Optional(Type.String({
-        description: "Native reply text. Required for action=reply.",
-      })),
-      emoji: Type.Optional(Type.String({
-        description: "One emoji to set as the reaction. Required for action=react.",
-      })),
-      kind: Type.Optional(Type.Union([
-        ...TELEGRAM_FILE_KINDS.map((kind) => Type.Literal(kind)),
-      ], { description: "Optional native presentation for action=send: document (default), photo, audio, video or voice. Omit to send any file unchanged as a document." })),
-      path: Type.Optional(Type.String({
-        description: "Workspace-relative path of an existing regular file. Required for action=send.",
-      })),
-      caption: Type.Optional(Type.String({
-        description: `Optional bounded caption for action=send (at most ${TELEGRAM_ACTION_LIMITS.captionChars} characters).`,
-      })),
-    }),
+      "Interact with this conversation's authenticated Telegram private chat. Ordinary answers are " +
+      "already delivered automatically, so use this tool only for a native reply, a reaction, or a " +
+      "workspace file upload when the schema offers one; the substantive answer must still be ordinary " +
+      "turn text. action=targets lists recent observed message ids. Never guess an id: use one listed by " +
+      "targets or named in the current context. If an action's outcome is unknown, do not retry it or " +
+      "reword it, because a repeat may deliver the effect twice.",
+    parameters: telegramParameters(fileSend),
     outputLimits: { maxBytes: 16 * 1024, maxLines: 200, retain: "head" },
     async execute(args, api, context) {
       const sessionKey = options.sessionKeyFor(api.conversationId);

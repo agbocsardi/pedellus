@@ -783,3 +783,40 @@ test('stateless 2026-07-28 MCP form elicitation delivers an owner question card 
     await env.cleanup();
   }
 });
+
+test('the mcp tool schema types the server entry and offers no configure alias', async () => {
+  const { createMcpSurfaceRegistry } = await import(join(testRoot, 'dist/mcp/surface.js'));
+  const admin = createMcpAdmin({
+    context,
+    edit: { configFile: join(tmpdir(), 'synthetic-mcp-config.json'), workspace: tmpdir() },
+    dataDir: tmpdir(),
+    config: () => undefined,
+    applyConfig: async () => {},
+    reconnect: async () => {},
+    servers: () => [],
+    sessionKeyFor: () => undefined,
+    surfaces: createMcpSurfaceRegistry(),
+    isAuthorizedChat: () => false,
+  });
+  try {
+    const tool = admin.extension.tools.find((entry) => entry.name === MCP_ADMIN_TOOL_NAME);
+    assert.ok(tool, 'the mcp tool is registered');
+    const properties = tool.parameters.properties;
+    assert.deepEqual(properties.action.enum, ['status', 'add', 'login', 'logout', 'remove'],
+      'the configure alias is not offered');
+    const server = properties.server;
+    assert.equal(server.type, 'object', 'server is a typed object, not an unsafe record');
+    assert.equal(server.additionalProperties, true,
+      'extra keys still reach runtime validation for a friendly refusal');
+    assert.deepEqual(Object.keys(server.properties).sort(), [
+      'args', 'command', 'cwd', 'description', 'elicitation', 'enabled',
+      'env', 'headers', 'oauth', 'timeoutSeconds', 'url',
+    ]);
+    assert.equal(server.properties.command.type, 'string');
+    assert.equal(server.properties.oauth.anyOf[0].type, 'boolean');
+    assert.match(server.properties.env.description, /host env var NAME/);
+    assert.match(server.properties.headers.description, /host env var NAME/);
+  } finally {
+    await admin.close();
+  }
+});

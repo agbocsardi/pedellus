@@ -565,26 +565,45 @@ export function createMcpAdmin(options: McpAdminOptions): McpAdmin {
           replay: "unsafe",
           description:
             "MCP server management, directly executed for this authenticated owner chat. `status` reports " +
-            "configured servers and any login waiting for a callback. `add` (alias `configure`) writes or " +
-            "updates one server entry and activates it now; `login` starts an OAuth login and sends its " +
-            "one-time URL directly to this owner surface; `logout` deletes a stored grant; `remove` deletes " +
-            "an entry. A stdio command runs as a local process on this host. No separate approval command is " +
-            "needed, and this tool never returns a credential or authorization URL.",
+            "configured servers and any login waiting for a callback. `add` writes or updates one server entry " +
+            "and activates it now; `login` starts an OAuth login and sends its one-time URL directly to this " +
+            "owner surface; `logout` deletes a stored grant; `remove` deletes an entry. A stdio command runs as " +
+            "a local process on this host. No separate approval command is needed, and this tool never returns a " +
+            "credential or authorization URL.",
           parameters: Type.Object({
             action: Type.Unsafe<string>({
               type: "string",
-              enum: ["status", "add", "configure", "login", "logout", "remove"],
+              enum: ["status", "add", "login", "logout", "remove"],
             }),
             name: Type.Optional(Type.String({
               description: "Server name: letters, digits, _ and - only.",
             })),
-            server: Type.Optional(Type.Unsafe<Record<string, unknown>>({
-              type: "object",
+            server: Type.Optional(Type.Object({
+              command: Type.Optional(Type.String({ description: "Stdio executable path or command name." })),
+              args: Type.Optional(Type.Array(Type.String(), { description: "Arguments for stdio command." })),
+              cwd: Type.Optional(Type.String({ description: "Working directory for stdio command." })),
+              url: Type.Optional(Type.String({ description: "Streamable HTTP server URL." })),
+              env: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "Map of server env var -> host env var NAME (never secrets)." })),
+              headers: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "Map of HTTP header -> host env var NAME (never secrets)." })),
+              oauth: Type.Optional(Type.Union([
+                Type.Boolean(),
+                Type.Object({
+                  clientIdEnv: Type.String(),
+                  clientSecretEnv: Type.Optional(Type.String()),
+                  scopes: Type.Optional(Type.Array(Type.String())),
+                  callbackPort: Type.Optional(Type.Integer()),
+                }, { additionalProperties: true }),
+              ], { description: "Enable OAuth (true) or configure static client env var names." })),
+              elicitation: Type.Optional(Type.Boolean({ description: "HTTP only: allow server elicitation prompts." })),
+              description: Type.Optional(Type.String({ description: "Short description of the server." })),
+              timeoutSeconds: Type.Optional(Type.Number({ description: "Request timeout in seconds." })),
+              enabled: Type.Optional(Type.Boolean({ description: "Whether the server is enabled." })),
+            }, {
               additionalProperties: true,
               description:
-                "MCP config entry for `add`: exactly one of `command` (stdio) or `url` (HTTP), plus " +
-                "optional `args`, `cwd`, `env`, `headers`, `oauth` (boolean or `{ clientIdEnv, clientSecretEnv?, scopes?, callbackPort? }`), `elicitation` (boolean, HTTP only), `description`, `timeoutSeconds`, `enabled`. " +
-                "`env`, `headers`, `clientIdEnv`, and `clientSecretEnv` values are host environment variable NAMES, never secrets.",
+                "MCP config entry for `add`: exactly one of `command` (stdio) or `url` (HTTP), plus the " +
+                "optional fields. `env`, `headers`, `clientIdEnv` and `clientSecretEnv` values are host " +
+                "environment variable NAMES, never secrets.",
             })),
           }),
           outputLimits: { maxBytes: 32 * 1024, maxLines: 500, retain: "head" },
@@ -594,11 +613,11 @@ export function createMcpAdmin(options: McpAdminOptions): McpAdmin {
               if (action === "status") {
                 return { output: [{ type: "text" as const, text: await statusText() }] };
               }
-              if (action !== "add" && action !== "configure" && action !== "login" && action !== "logout" && action !== "remove") {
+              if (action !== "add" && action !== "login" && action !== "logout" && action !== "remove") {
                 return {
                   output: [{
                     type: "text" as const,
-                    text: "action must be \"status\", \"add\", \"configure\", \"login\", \"logout\" or \"remove\".",
+                    text: "action must be \"status\", \"add\", \"login\", \"logout\" or \"remove\".",
                   }],
                   isError: true,
                 };
@@ -610,10 +629,10 @@ export function createMcpAdmin(options: McpAdminOptions): McpAdmin {
                   isError: true,
                 };
               }
-              if (action === "add" || action === "configure") {
+              if (action === "add") {
                 if (!isRecord(args.server)) {
                   return {
-                    output: [{ type: "text" as const, text: "`server` is required for add/configure." }],
+                    output: [{ type: "text" as const, text: "`server` is required for add." }],
                     isError: true,
                   };
                 }

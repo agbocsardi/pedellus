@@ -206,7 +206,7 @@ for that exact session:
 | action | what it does |
 | --- | --- |
 | `status` | bounded read-only listing: configured servers with live connection state, plus any login waiting for a callback |
-| `add` (alias `configure`) | validates and writes one MCP config entry (`command`→stdio or `url`→HTTP, plus optional `args`, `cwd`, `env`, `headers`, `oauth`, `description`, `timeoutSeconds`, `enabled`), then applies it live |
+| `add` | validates and writes one MCP config entry (`command`→stdio or `url`→HTTP, plus optional `args`, `cwd`, `env`, `headers`, `oauth`, `elicitation`, `description`, `timeoutSeconds`, `enabled`), then applies it live |
 | `login` | starts one native OAuth login for a configured, enabled HTTP entry |
 | `logout` | deletes the stored grant and retires its live tools |
 | `remove` | deletes the configured entry and retires its live tools |

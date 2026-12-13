@@ -105,17 +105,13 @@ export function createAppTool(options: AppToolOptions): { readonly extension: Ex
     // The host re-authorizes every call against its own thread state; Code Mode adds no grant.
     callers: ["model", "tools"],
     description:
-      "Deliver one existing file from the configured workspace into the app thread this conversation " +
-      "belongs to. action=send attaches any regular workspace file (at most " +
-      `${APP_LIMITS.uploadBytes / (1024 * 1024)} MiB) to a new assistant message, with an optional caption; ` +
-      "images and audio show inline, other files as a download. " +
+      "Deliver one workspace file into this app thread; ordinary answers are delivered " +
+      "automatically. action=send attaches any regular workspace file (at most " +
+      `${APP_LIMITS.uploadBytes / (1024 * 1024)} MiB) with an optional caption; images and audio show inline. ` +
       `action=artifact delivers one .html, .htm or .svg file (at most ${APP_LIMITS.artifactBytes / (1024 * 1024)} MiB) ` +
-      "as a sandboxed artifact the app previews in an isolated frame, with an optional title used as the " +
-      "message text. The path is resolved inside the configured workspace: absolute paths, `..` " +
-      "segments, symlink escapes, directories and special files are refused, and nothing outside the " +
-      "workspace can be sent. The file's bytes are copied unchanged; nothing is converted, fetched " +
-      "from a URL or read back to you. The thread is fixed by this conversation and cannot be chosen. " +
-      "This tool only delivers files; ordinary answers are already delivered automatically.",
+      "as a sandboxed artifact with an optional title. Paths must stay inside the configured workspace: " +
+      "absolute paths, `..` segments, symlink escapes, directories and special files are refused. Bytes are " +
+      "copied unchanged.",
     parameters: Type.Object({
       action: Type.Union([
         Type.Literal("send"),

@@ -1172,3 +1172,37 @@ test(`a durable question accepts one authenticated ${answerMethod} answer`, { ti
   }
 });
 }
+
+test('outbound-file schema fields exist only when the host allows file sends', async () => {
+  const { createTelegramTool, createTelegramActionRegistry } = await import(
+    new URL('../dist/channels/telegram-tool.js', import.meta.url).href
+  );
+  const schemaFor = (fileSend) => {
+    const { extension } = createTelegramTool({
+      registry: createTelegramActionRegistry(),
+      sessionKeyFor: () => undefined,
+      fileSend,
+    });
+    const tool = extension.tools.find((entry) => entry.name === 'telegram');
+    assert.ok(tool, 'the telegram tool is registered');
+    return tool.parameters;
+  };
+  const actions = (parameters) => parameters.properties.action.anyOf.map((entry) => entry.const);
+
+  const withoutFiles = schemaFor(false);
+  assert.deepEqual(Object.keys(withoutFiles.properties).sort(), ['action', 'emoji', 'messageId', 'text'],
+    'kind, path and caption are absent when outbound files are disabled');
+  assert.deepEqual(actions(withoutFiles), ['targets', 'reply', 'react'], 'no send action is offered');
+  assert.doesNotMatch(withoutFiles.properties.action.description, /\bsend\b/,
+    'the action description never mentions send');
+  assert.doesNotMatch(withoutFiles.properties.messageId.description, /\bsend\b/,
+    'the messageId description omits the reply-target-for-send clause');
+
+  const withFiles = schemaFor(true);
+  assert.deepEqual(Object.keys(withFiles.properties).sort(),
+    ['action', 'caption', 'emoji', 'kind', 'messageId', 'path', 'text'],
+    'kind, path and caption are declared when outbound files are enabled');
+  assert.deepEqual(actions(withFiles), ['targets', 'reply', 'react', 'send']);
+  assert.match(withFiles.properties.action.description, /send: upload one workspace file/);
+  assert.match(withFiles.properties.messageId.description, /optional reply target for send/);
+});

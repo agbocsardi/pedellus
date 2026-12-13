@@ -200,15 +200,11 @@ export function createWorkerTool(options: WorkerToolOptions): WorkerTool {
   const tool = defineTool({
     name: WORKER_TOOL_NAME,
     description:
-      "Start and manage bounded background workers for this conversation. A worker is an ordinary " +
-      "background task with its own conversation: it keeps working while you continue, and its result " +
-      "comes back to you later as one internal event in this conversation. Nothing a worker produces is " +
-      "sent to the user directly; you decide what, if anything, to relay. Actions: `start` launches one " +
-      "worker and returns immediately; `list` shows this conversation's workers; `inspect` shows one " +
-      "worker's bounded result; `transcript` reads one worker's own committed conversation in bounded, " +
-      "paginated pages; `steer` sends one bounded direction to a live worker at its next tool-round " +
-      "boundary; `cancel` aborts one worker. A worker inherits this conversation's currently enabled " +
-      "tools (never more) and has no way to start further workers or use channels.",
+      "Start and manage bounded background workers for this conversation. A worker runs in its own " +
+      "conversation while you continue; it inherits this conversation's enabled tools (never more) and " +
+      "cannot start further workers or use channels. Its result arrives later as one internal event you may " +
+      "relay; nothing it produces reaches the user directly. `start` launches one and returns immediately; " +
+      "`list`, `inspect`, `transcript`, `steer` and `cancel` manage this conversation's workers.",
     parameters: Type.Object({
       action: Type.Union([
         Type.Literal("start"),

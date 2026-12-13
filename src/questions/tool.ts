@@ -60,10 +60,10 @@ export function createAskUserTool(options: AskUserToolOptions): { readonly exten
     callers: ["model"],
     description:
       "Ask the owner of this authenticated chat one or more genuine decisions and end this turn. The question is " +
-      "delivered to that owner's live surface with buttons (Telegram) or numbered options (local terminal). The " +
-      "owner's answer arrives later as a separate follow-up message; it is never available in this tool result. " +
-      "Use only for real decisions that need the owner: never for credentials, secrets, routine confirmations, or " +
-      "status you could check yourself. If the owner can reasonably proceed without an answer, do not ask.",
+      "delivered to that owner's live surface as interactive choices. The owner's answer arrives later as a " +
+      "separate follow-up message; it is never available in this tool result. Use only for real decisions that " +
+      "need the owner: never for credentials, secrets, routine confirmations, or status you could check " +
+      "yourself. If the owner can reasonably proceed without an answer, do not ask.",
     parameters: Type.Object({
       questions: Type.Array(Type.Object({
         question: Type.String({
