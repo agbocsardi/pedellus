@@ -30,17 +30,17 @@
  * undefined, that border falls back to currentColor (a white frame in dark).
  */
 @theme {
-  --color-background: #f7f6f3;
-  --color-foreground: #22211e;
-  --color-card: #ffffff;
-  --color-card-foreground: #22211e;
-  --color-muted: #ecebe5;
-  --color-muted-foreground: #6e6c64;
-  --color-border: #e3e1d9;
-  --color-sidebar: #f2f1ec;
-  --color-primary: #0e7a6a;
-  --color-primary-foreground: #ffffff;
-  --color-destructive: #b3403a;
+  --color-background: #faf6e9;
+  --color-foreground: #34473b;
+  --color-card: #fffaeb;
+  --color-card-foreground: #34473b;
+  --color-muted: #e5e5d4;
+  --color-muted-foreground: #646a58;
+  --color-border: #bfc1a9;
+  --color-sidebar: #fffaeb;
+  --color-primary: #48683d;
+  --color-primary-foreground: #fffaeb;
+  --color-destructive: #b33328;
   --font-sans:
     -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
     "Helvetica Neue", Arial, sans-serif;
@@ -49,17 +49,17 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --color-background: #171917;
-    --color-foreground: #eae8e2;
-    --color-card: #212422;
-    --color-card-foreground: #eae8e2;
-    --color-muted: #2a2d2b;
-    --color-muted-foreground: #9a988f;
-    --color-border: #2e322f;
-    --color-sidebar: #1d201e;
-    --color-primary: #4fbfa9;
-    --color-primary-foreground: #0f201b;
-    --color-destructive: #e0756e;
+    --color-background: #1d2924;
+    --color-foreground: #e7ebdc;
+    --color-card: #293831;
+    --color-card-foreground: #e7ebdc;
+    --color-muted: #2f3d32;
+    --color-muted-foreground: #bdc7b5;
+    --color-border: #4e6256;
+    --color-sidebar: #293831;
+    --color-primary: #b3cd98;
+    --color-primary-foreground: #1d2924;
+    --color-destructive: #ff8274;
   }
 }
 
@@ -68,32 +68,24 @@
 :root {
   --accent: var(--color-primary);
   --danger: var(--color-destructive);
-  --amber: #8c6519;
+  --heading: #243529;
+  --amber: #904729;
   --line: var(--color-border);
   --ink: var(--color-foreground);
   --muted-ink: var(--color-muted-foreground);
   --muted: var(--color-muted);
   --bg: var(--color-background);
   --card: var(--color-card);
-  --bubble: #0e7a6a;
-  --bubble-ink: #ffffff;
+  --bubble: #dadcca;
+  --bubble-ink: var(--ink);
   --shadow: 0 1px 2px rgb(30 25 15 / 0.05), 0 8px 28px rgb(30 25 15 / 0.08);
-  /* default robot avatar materials */
-  --steel: #c3cfd4;
-  --steel-shine: #eef4f6;
-  --steel-shade: #9aafb9;
-  --brass: #d3a54e;
   --gutter: max(16px, env(safe-area-inset-left), env(safe-area-inset-right));
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --amber: #d9ad55;
-    --bubble: #2b7d6f;
-    --steel: #5b6c74;
-    --steel-shine: #9fb3bb;
-    --steel-shade: #43545e;
-    --brass: #c7983f;
-    --bubble-ink: #f1fbf8;
+    --heading: #faf6e9;
+    --amber: #f0ac84;
+    --bubble: #374b40;
     --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 10px 30px rgb(0 0 0 / 0.35);
   }
 }
@@ -150,36 +142,17 @@ svg {
 .dim {
   color: var(--muted-ink);
 }
-/* Keep pairing and navigation on paper without recoloring messages. */
-body:has(.screen .card.pair), .sheet-layer, .sidebar {
-  --card: #fffaeb;
-  --bg: #faf6e9;
-  --ink: #243529;
-  --line: #bfc1a9;
-  --accent: #48683d;
-  --color-primary-foreground: #fffaeb;
-  --muted-ink: #646a58;
+.pair h1, .empty h2, .card.update h1, .sheet-heading {
+  font-family: ui-serif, Georgia, serif;
+  font-weight: 600;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+  letter-spacing: -.025em;
+  color: var(--heading);
 }
-@media (prefers-color-scheme: dark) {
-  body:has(.screen .card.pair), .sheet-layer, .sidebar {
-    --card: #293831;
-    --bg: #1d2924;
-    --ink: #faf6e9;
-    --line: #4e6256;
-    --accent: #b3cd98;
-    --color-primary-foreground: #1d2924;
-    --muted-ink: #bdc7b5;
-  }
-}
-body:has(.screen .card.pair) .pwa-status-bar-backdrop { background: var(--bg); }
-.card.pair h1 { font-size: 1.8rem; line-height: 1.2; }
-.card.pair input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.card.pair h1, .empty h2 {
-  font-family: Georgia, serif;
-  font-weight: 500;
-  letter-spacing: -.035em;
-}
-.who h1, .card h1 {
+.pair h1 { font-size: 1.75rem; text-wrap: balance; }
+.who h1 {
+  color: var(--heading);
   font-family: ui-rounded, var(--font-sans);
 }
 
@@ -201,11 +174,6 @@ body:has(.screen .card.pair) .pwa-status-bar-backdrop { background: var(--bg); }
   height: 100%;
   color: var(--ink);
 }
-.avatar svg {
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-}
 .avatar .sprite {
   position: absolute;
   inset: 0;
@@ -215,141 +183,24 @@ body:has(.screen .card.pair) .pwa-status-bar-backdrop { background: var(--bg); }
   pointer-events: none;
   user-select: none;
 }
-.avatar :is(path, circle, rect) {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.95;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.avatar .shell {
-  fill: var(--steel);
-}
-.avatar .ear {
-  fill: var(--steel-shade);
-  stroke-width: 1.65;
-}
-.avatar .shade {
-  fill: var(--steel-shade);
-  stroke: none;
-  opacity: 0.45;
-}
-.avatar .fine {
-  stroke-width: 1.5;
-}
-.avatar .shine {
-  stroke: var(--steel-shine);
-}
-.avatar .visor {
-  fill: #172024;
-  stroke-width: 1.6;
-}
-.avatar .lid {
-  fill: #172024;
-  stroke: none;
-}
-.avatar .iris {
-  fill: var(--accent);
-  stroke: none;
-}
-.avatar .eye-line {
-  stroke: var(--accent);
-  stroke-width: 2.1;
-}
-.avatar .eye-shut {
-  stroke: var(--steel-shine);
-  stroke-width: 1.9;
-  opacity: 0.7;
-}
-.avatar .eye-alarm {
-  stroke: #fa8474;
-  stroke-width: 2.2;
-}
-.avatar .glint {
-  fill: #f4fbf9;
-  stroke: none;
-}
-.avatar .beacon {
-  fill: var(--accent);
-  stroke-width: 1.6;
-}
-.avatar .beacon-bright {
-  fill: var(--brass);
-  stroke-width: 1.6;
-}
-.avatar .beacon-alert {
-  fill: #fa8474;
-  stroke-width: 1.6;
-}
-.avatar .beacon-off {
-  fill: var(--steel-shade);
-  stroke-width: 1.6;
-}
-.avatar .brass {
-  fill: var(--brass);
-  stroke-width: 1.5;
-}
-.avatar .pip {
-  fill: var(--accent);
-  stroke: none;
-  opacity: 0.85;
-}
-.avatar .sleep {
-  opacity: 0.7;
-}
-@media (prefers-color-scheme: dark) {
-  .avatar {
-    color: #b9c5c9;
-  }
-  .avatar .visor {
-    stroke: #27343b;
-  }
-}
-.avatar[data-state="offline"] {
-  --steel: color-mix(in oklab, var(--steel-shade), var(--muted) 45%);
-  --brass: var(--steel-shade);
+.avatar .face {
+  background: url("./Carpathians.xcassets/Observer.imageset/Observer.svg?inline") no-repeat;
+  background-size: 600% 200%;
 }
 .avatar .avatar-accent {
   visibility: hidden;
+  background-position-y: bottom;
 }
-
-/* Switch whole drawings at the two keys. No JS ticks, tweening, or perpetual
- * recoil/settle animation. Without motion the expressive hold is the default. */
+.avatar[data-smiling="true"][data-state="idle"] .avatar-hold { visibility: hidden; }
+.avatar[data-smiling="true"][data-state="idle"] .avatar-accent { visibility: visible; }
+/* One response on a status change. No idle timer, including for custom sprites. */
 @media (prefers-reduced-motion: no-preference) {
-  .avatar .avatar-hold {
-    --hold: visible;
-    --accent-pose: hidden;
-  }
-  .avatar .avatar-accent {
-    --hold: hidden;
-    --accent-pose: visible;
-  }
-  .avatar[data-animated="true"]:is([data-state="idle"], [data-state="queued"]) :is(svg > g, img.sprite) {
-    animation: avatar-glance 6.8s step-end infinite;
-  }
-  .avatar[data-animated="true"][data-state="queued"] :is(svg > g, img.sprite) {
-    animation-duration: 4.4s;
-  }
-  .avatar[data-animated="true"]:is([data-state="thinking"], [data-state="tool"]) :is(svg > g, img.sprite) {
-    animation: avatar-effort 2.8s step-end infinite;
-  }
-  .avatar[data-animated="true"][data-state="tool"] :is(svg > g, img.sprite) {
-    animation-duration: 1.45s;
-  }
-  .avatar[data-animated="true"]:is([data-state="error"], [data-state="offline"]) :is(svg > g, img.sprite) {
+  .avatar[data-animated="true"]:not([data-state="idle"]) .sprite {
     animation: avatar-settle 260ms step-end;
   }
-  @keyframes avatar-glance {
-    0%, 100% { visibility: var(--hold); }
-    96% { visibility: var(--accent-pose); }
-  }
-  @keyframes avatar-effort {
-    0%, 100% { visibility: var(--hold); }
-    66% { visibility: var(--accent-pose); }
-  }
+  .avatar .avatar-accent { --initial-frame: visible; }
   @keyframes avatar-settle {
-    from { visibility: var(--accent-pose); }
-    to { visibility: var(--hold); }
+    from { visibility: var(--initial-frame, hidden); }
   }
 }
 
@@ -412,6 +263,7 @@ input {
   font: inherit;
   font-size: 1rem;
 }
+input::placeholder { color: var(--muted-ink); opacity: 1; }
 input:focus {
   border-color: var(--accent);
   outline: none;
@@ -444,6 +296,128 @@ input#pair-code {
   margin: 6px 0 0 !important;
 }
 
+/* One cut-paper landscape. All positions scale with the drawing, including
+   the stable hit target. The observer sits in front of both discoveries. */
+.woodland {
+  position: relative;
+  width: min(100%, 360px);
+  aspect-ratio: 360 / 154;
+  margin-inline: auto;
+  flex: none;
+  background: radial-gradient(circle closest-side at 38% 50%, #efb2543d, transparent);
+}
+.woodland > img {
+  position: absolute;
+  pointer-events: none;
+  user-select: none;
+}
+.ridge { width: 100%; inset: 0; }
+.bullfinch, .undergrowth {
+  opacity: 0;
+  bottom: 14%;
+  transition: opacity 130ms ease-out, transform 180ms ease-in;
+  transform-origin: bottom center;
+  filter: drop-shadow(0 2px 1px #182f2940);
+}
+.bullfinch { width: 22%; right: 12%; transform: translate(-58%, 12%) rotate(-12deg); }
+.undergrowth { width: 19%; left: 18%; transform: translate(60%, 16%) rotate(28deg); }
+.woodland[data-open="true"] > :is(.bullfinch, .undergrowth) {
+  opacity: 1;
+  transform: none;
+  transition: opacity 160ms 65ms, transform 230ms 45ms ease-out;
+}
+.woodland button {
+  position: absolute;
+  inset: auto 31.5% 7%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  touch-action: manipulation;
+}
+.woodland button > * {
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(1px 3px 2px #172a2538);
+  transition: transform 110ms ease-out;
+  transform-origin: 50% 90%;
+}
+.woodland button[aria-pressed="true"] > * { transform: rotate(4deg); }
+.woodland button:active > * { transform: translateY(2px); }
+.woodland button:focus-visible { outline-color: var(--ink); }
+.app:has(textarea:focus, textarea:not(:placeholder-shown), .recording, .picks) .woodland {
+  display: none;
+}
+.pair {
+  width: min(100%, 420px);
+  min-width: 0;
+  text-align: center;
+}
+.screen:has(.pair) { background: radial-gradient(ellipse at 45% 28%, #edb95612, transparent 60%), var(--bg); }
+.pair .lede { margin: 8px auto 20px !important; max-width: 36ch; text-wrap: pretty; }
+.pair .hint { margin-bottom: 16px; text-align: left; }
+.pair-fields {
+  padding: 16px;
+  text-align: left;
+  box-shadow: 0 1px 2px #1f28181a, 0 8px 18px #1f28180d;
+}
+.pair-fields label { display: block; margin: 0 0 6px 2px; }
+.pair-fields input + label { margin-top: 16px; }
+.pair-fields input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pair .primary {
+  display: block;
+  width: 100%;
+  position: relative;
+  margin-top: 28px;
+  background: none;
+  padding: 0;
+}
+.pair-face {
+  display: block;
+  position: relative;
+  background: var(--accent);
+  border-radius: inherit;
+  padding: 12px 16px;
+  min-height: 44px;
+  box-shadow: 0 2px 3px #16221929;
+  transition: transform 80ms, box-shadow 80ms;
+}
+.pair .primary:active .pair-face { transform: translateY(2px); box-shadow: none; }
+.blossom {
+  position: absolute;
+  right: 15%;
+  top: -25px;
+  width: 26px;
+  height: 32px;
+  background: url("./Carpathians.xcassets/Edelweiss.imageset/Edelweiss.svg") center / contain no-repeat;
+  filter: drop-shadow(0 1px 1px #26341f52);
+  transform-origin: bottom center;
+  transform: translateY(28px) rotate(24deg);
+  transition: transform 180ms ease-out 45ms;
+  pointer-events: none;
+}
+.primary:active .blossom, .blossom[data-bloom="true"] { transform: rotate(8deg); }
+.pair .primary::before {
+  content: "";
+  position: absolute;
+  right: calc(15% + 13px);
+  top: -9px;
+  width: 18px;
+  height: 13px;
+  background: url("./Carpathians.xcassets/Tip.imageset/Tip.svg") center / contain no-repeat;
+  pointer-events: none;
+}
+.recovery {
+  margin-top: 12px !important;
+  padding: 12px 16px;
+  border-radius: 16px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: reduce) {
+  .woodland button > *, .pair .primary:active .pair-face { transform: none !important; }
+  .woodland *, .blossom, .pair-face { transition: none !important; }
+}
+
 /* Chat screen */
 
 /* The modal is in the top layer, so it tracks the viewport separately. */
@@ -465,9 +439,10 @@ input#pair-code {
 }
 
 .top {
+  color: var(--ink);
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   padding: calc(var(--inset-top) + 8px) var(--gutter) 10px;
   border-bottom: 1px solid color-mix(in oklab, var(--line) 70%, transparent);
   /* Solid, no backdrop-filter: nothing scrolls under the header, and in the installed iOS app a
@@ -506,6 +481,7 @@ input#pair-code {
   text-align: left;
   max-width: 100%;
 }
+.thread-switch { min-width: 44px; }
 .thread-switch:focus-visible {
   outline-offset: -2px;
 }
@@ -513,7 +489,7 @@ input#pair-code {
   flex: 0 1 auto;
   max-width: 27%;
   min-width: 44px;
-  min-height: 38px;
+  min-height: 44px;
   color: var(--accent);
   font-size: 0.85rem;
 }
@@ -548,8 +524,8 @@ input#pair-code {
 }
 
 .icon-btn {
-  width: 38px;
-  height: 38px;
+  width: 44px;
+  height: 44px;
   flex: none;
   border-radius: 50%;
   border: 0;
@@ -571,7 +547,7 @@ input#pair-code {
   flex: 0 3 auto;
   min-width: 44px;
   max-width: 34%;
-  height: 32px;
+  min-height: 44px;
   padding: 0 10px;
   border: 1px solid var(--line);
   border-radius: 16px;
@@ -597,17 +573,27 @@ input#pair-code {
 .model-chip:disabled {
   opacity: 0.5;
 }
-/* Narrow phones: tighter header so the back link and title keep room. */
+/* With Back, a model picker and voice, one row can leave just a single
+   letter for the destination. Keep the navigation row together. */
+@media (max-width: 29rem) {
+  .top:has(.thread-back):has(.model-chip) {
+    display: grid;
+    grid-template-columns: minmax(44px, 24%) minmax(0, 1fr) auto auto;
+    row-gap: 4px;
+  }
+  .top:has(.model-chip) .thread-back { max-width: 100%; }
+  .thread-back + .who { grid-column: 2 / -1; }
+  .thread-back ~ .model-chip {
+    grid-column: 1 / 3;
+    justify-self: start;
+    max-width: 100%;
+  }
+  .thread-back ~ .icon-btn:last-child { grid-column: 4; }
+}
 @media (max-width: 360px) {
-  .top {
-    gap: 8px;
-  }
-  .model-chip {
-    padding: 0 8px;
-  }
-  .model-chip > :last-child {
-    display: none;
-  }
+  .who { gap: 6px; }
+  .model-chip { padding: 0 8px; }
+  .model-chip > :last-child { display: none; }
 }
 @keyframes pulse {
   to { opacity: 0.45; }
@@ -946,7 +932,7 @@ input#pair-code {
   align-items: center;
   justify-content: center;
   text-align: center;
-  gap: 4px;
+  gap: 8px;
   padding-bottom: 6vh;
   overflow-wrap: anywhere;
 }
@@ -1179,7 +1165,7 @@ input#pair-code {
   flex: none;
 }
 .empty h2 {
-  margin: 14px 0 0;
+  margin: 8px 0 0;
   font-size: 1.4rem;
 }
 .empty p {
@@ -1387,9 +1373,10 @@ input#pair-code {
   margin: 0 auto;
   padding: 6px 8px 8px;
   background: var(--card);
+  border: 1px solid var(--line);
   border-radius: 26px;
   box-shadow: var(--shadow);
-  animation: rise 0.26s cubic-bezier(0.2, 0.9, 0.3, 1.1);
+  animation: rise 180ms ease-out;
 }
 .sheet-grip {
   width: 36px;
@@ -1453,7 +1440,7 @@ input#pair-code {
 .sheet-cancel {
   display: block;
   width: 100%;
-  margin-top: 6px;
+  margin-top: 12px;
   border: 0;
   border-radius: 16px;
   background: var(--muted);
@@ -1461,14 +1448,10 @@ input#pair-code {
   font-weight: 600;
   font-size: 1rem;
 }
-.sheet-layer, .sidebar {
-  color: var(--ink);
-  --muted: color-mix(in srgb, var(--accent) 12%, var(--bg));
-}
+.sheet-layer { color: var(--ink); }
 .sheet-heading {
-  margin: 8px 10px;
-  font: 500 1.4rem/1.2 Georgia, serif;
-  letter-spacing: -.025em;
+  margin: 12px 10px 16px;
+  font-size: 1.4rem;
 }
 .thread-row[aria-current="true"] { box-shadow: inset 3px 0 var(--accent); }
 .thread-empty { padding: 20px 12px; text-align: center; color: var(--muted-ink); }
@@ -1547,8 +1530,10 @@ input#pair-code {
 .thread-form .sheet-heading {
   margin-inline: 0;
 }
+.thread-search:focus-visible { outline: 2px solid var(--accent); }
 .thread-form input,
 .thread-search {
+  min-height: 44px;
   min-width: 0;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -1780,7 +1765,7 @@ input#pair-code {
   grid-area: comp;
 }
 .sidebar .sheet-heading {
-  margin: 14px 14px 6px;
+  margin: 24px 16px 16px;
 }
 .sidebar .thread-search {
   width: calc(100% - 28px);
@@ -2694,7 +2679,7 @@ input#pair-code {
   width: 72px;
   height: 72px;
   background: var(--danger);
-  color: #fff;
+  color: var(--bg);
 }
 /* Three controls on a narrow phone (mute, interrupt, hang up): tighten the gap rather than push
    past the safe-area padding. */

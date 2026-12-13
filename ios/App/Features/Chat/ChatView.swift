@@ -3,7 +3,6 @@ import SwiftUI
 struct ChatView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var palette
-    @Environment(\.colorScheme) private var scheme
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showThreads = false
@@ -22,7 +21,6 @@ struct ChatView: View {
 
     var body: some View {
         @Bindable var model = model
-        let panel = palette.forNavigation(scheme)
         VStack(spacing: 0) {
             ChatHeader(
                 title: model.selectedThread.isMain ? model.agentName : model.selectedThread.title,
@@ -70,13 +68,9 @@ struct ChatView: View {
         }
         .sheet(isPresented: $showThreads) {
             ThreadsSheet()
-                .environment(\.palette, panel)
-                .tint(panel.accent)
         }
         .sheet(isPresented: $showSettings) {
             SettingsSheet()
-                .environment(\.palette, panel)
-                .tint(panel.accent)
         }
     }
 
@@ -111,17 +105,8 @@ struct ChatView: View {
                                     model.jumpMessage = message
                                 }
                             }
-                            if model.session == .live && model.selectedThread.items.isEmpty &&
-                                model.selectedThread.origin == nil && model.liveStatus == .online {
-                                VStack(spacing: 6) {
-                                    Image(systemName: "bubble.left").font(.title2).foregroundStyle(palette.accent)
-                                    Text("What’s on your mind?").font(.system(.title3, design: .serif))
-                                    Text("Write a message whenever you’re ready.").font(.callout)
-                                        .foregroundStyle(palette.secondaryInk)
-                                }
-                                .multilineTextAlignment(.center)
-                                .padding(.vertical, 30)
-                                .frame(maxWidth: .infinity)
+                            if showWelcome {
+                                emptyConversation
                             }
                         }
                         let days = ChatFormatting.dayStarts(in: items.suffix(count))
@@ -169,7 +154,7 @@ struct ChatView: View {
 
                 }
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .defaultScrollAnchor(.bottom, for: .alignment)
+                .defaultScrollAnchor(showWelcome ? .center : .bottom, for: .alignment)
                 // Let SwiftUI keep the bottom fixed during keyboard and preview resizing.
                 .defaultScrollAnchor(isPinned && !userScrolling ? .bottom : nil, for: .sizeChanges)
                 .id(model.selectedThreadID)
@@ -281,8 +266,13 @@ struct ChatView: View {
                             }
                             .accessibilityLabel("Dismiss notice")
                         }
-                        .padding(.horizontal)
-                        .background(palette.card)
+                        .padding(.leading, 12)
+                        .padding(.trailing, 4)
+                        .foregroundStyle(palette.ink)
+                        .background(palette.card, in: RoundedRectangle(cornerRadius: 16))
+                        .overlay(RoundedRectangle(cornerRadius: 16).stroke(palette.border))
+                        .padding(.horizontal, Layout.gutter)
+                        .padding(.vertical, 4)
                     }
                     if model.session == .live {
                         QueuedMediaStrip(composer: model.mediaComposer, thread: model.selectedThreadID)
@@ -303,6 +293,42 @@ struct ChatView: View {
                 }
             }
         }
+    }
+
+    private var showWelcome: Bool {
+        let thread = model.selectedThread
+        guard thread.items.isEmpty, thread.origin == nil, !thread.isArchived,
+              model.logins[thread.id] == nil, model.previews[thread.id] == nil,
+              model.activities[thread.id] == nil, model.gateway?.state != .replaying else { return false }
+        return model.session == .demo || (model.liveStatus == .online && model.avatarState == .idle)
+            || model.liveStatus == .offline || model.liveStatus == .connecting
+    }
+
+    private var emptyConversation: some View {
+        let interrupted = model.liveStatus == .offline || model.liveStatus == .connecting
+        return VStack(spacing: 8) {
+            if interrupted {
+                Label(model.connectionSubtitle, systemImage: "wifi.slash")
+                    .font(.headline)
+                Text("Messages will wait for a connection.")
+                    .font(.callout)
+                    .foregroundStyle(palette.secondaryInk)
+                    .padding(12)
+                    .background(palette.card, in: RoundedRectangle(cornerRadius: 16))
+            } else {
+                if !composing && model.selectedThread.draft.isEmpty && model.mediaComposer?.recording == nil &&
+                    model.mediaComposer?.hasPicks(thread: model.selectedThreadID) != true {
+                    Woodland()
+                }
+                Text("What’s on your mind?").font(Typography.sheetTitle)
+                Text("Write a message whenever you’re ready.").font(.callout)
+                    .foregroundStyle(palette.secondaryInk)
+            }
+        }
+        .foregroundStyle(palette.heading)
+        .multilineTextAlignment(.center)
+        .padding(.vertical, 16)
+        .frame(maxWidth: .infinity)
     }
 
     private func markVisible() {

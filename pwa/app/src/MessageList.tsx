@@ -2,7 +2,7 @@ import { memo, useEffect, useRef, useState, useSyncExternalStore, type HTMLAttri
 import { Streamdown } from "streamdown";
 import { ActivitySteps } from "./ActivitySteps";
 import { AttachmentList, messageViews, pendingViews, Viewer, type AttachmentView } from "./Attachments";
-import { Avatar } from "./Avatar";
+import { Woodland } from "./Woodland";
 import { clock, isRunning, presence } from "./chat-shared";
 import type { Connection } from "./conn";
 import { LoginCard } from "./LoginCard";
@@ -99,7 +99,7 @@ export const MessageList = memo(function MessageList({
   rows.forEach((r, i) => {
     if (r.kind === "pending" || (r.ev.event === "message" && r.ev.role === "user")) lastUser = i;
   });
-  const empty = !rows.some((r) => r.kind === "pending" || r.ev.event === "message");
+  const empty = rows.length === 0 && !login && !origin && !running && !replaying;
 
   const onScroll = useAnchoredScroll({
     scroller, thread, covered, wide, pinned, jumpCursor, replaying,
@@ -121,15 +121,14 @@ export const MessageList = memo(function MessageList({
         jumpCursor.current = cursor;
         store.selectThread(origin.thread);
       }} />}
-      {!origin && empty && !running && (
+      {empty && (
         <div className="empty">
-          <div className="avatar-slot big">
-            <Avatar state={p.avatar} />
-          </div>
+          {writable && !archived && p.avatar === "idle" && <Woodland key={thread} />}
           <h2>{title}</h2>
-          <p>{archived ? "No messages in this thread." : main
-            ? "What’s on your mind? Write a message whenever you’re ready."
-            : "Write the first message in this thread."}</p>
+          {archived ? <p>No messages in this thread.</p> : p.avatar === "offline" ? (
+            <p className="recovery" role="status">{p.text} · Messages will wait for a connection.</p>
+          ) : <p>{main ? "What’s on your mind? Write a message whenever you’re ready."
+            : "Write the first message in this thread."}</p>}
         </div>
       )}
       {rows.map((r, i) =>

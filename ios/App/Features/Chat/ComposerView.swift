@@ -34,7 +34,7 @@ struct ComposerView: View {
                     .id(threadID)
             }
             if media?.recording?.thread != threadID {
-                TextField("Message \(model.agentName)…", text: draft, axis: .vertical)
+                TextField("Message \(model.agentName)…", text: draft, prompt: Text("Message \(model.agentName)…").foregroundColor(palette.secondaryInk), axis: .vertical)
                     .lineLimit(1...5)
                     .font(Typography.prose)
                     .foregroundStyle(palette.ink)

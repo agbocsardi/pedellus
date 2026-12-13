@@ -84,18 +84,10 @@ model.state) }`) rebuilds it on every state change.
 | Manifest fetch fails (404, network, redirect, bad JSON) | keep the manifest already shown | same |
 | Sprite while its bytes are still loading | fallback | empty slot (see gaps) |
 
-Cadence (`AvatarCadence`, derived from the CSS):
-
-| State | CSS | Hold | Accent |
-| --- | --- | --- | --- |
-| idle | `avatar-glance 6.8s step-end infinite` | 6.528s | 0.272s |
-| queued | `avatar-glance 4.4s` | 4.224s | 0.176s |
-| thinking | `avatar-effort 2.8s` | 1.848s | 0.952s |
-| tool | `avatar-effort 1.45s` | 0.957s | 0.493s |
-| error, offline | `avatar-settle 260ms step-end` once | 260ms (accent first) | — |
-
-The cadence restarts on state, sprite or Reduce Motion changes, exactly where the
-PWA remounts its frame element.
+`AvatarCadence` keeps idle still. The built-in robot smiles when someone
+opens the optional woodland scene. For queued, thinking, tool, error and
+offline, a supplied accent appears once for 260 ms before the hold frame.
+Reduce Motion shows the hold directly. Neither client repeats the animation.
 
 ## Security rules
 
@@ -180,7 +172,7 @@ sprite/origin eviction, `start()` restoring from cache with no request, a clean
 keeping the last good manifest, `{ "custom": false }` clearing the cache, unsafe
 paths reported while safe entries survive, sprite cache hits without a request,
 forged foreign-origin targets refused before any request, 404s, oversized sprite
-bodies, single-flight sprite fetches, bounded diagnostics, and the cadence table.
+bodies, single-flight sprite fetches, bounded diagnostics, and avatar timing.
 
 The paired simulator displayed custom SVG frames from the isolated fixture.
 The app renders SVGs in temporary, isolated WebKit views. It checks an

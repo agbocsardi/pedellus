@@ -171,7 +171,7 @@ public struct VoiceCallScreen<Avatar: View>: View {
                         .font(.system(size: 26, weight: .semibold))
                         .frame(width: 72, height: 72)
                         .background(Circle().fill(palette.destructive))
-                        .foregroundStyle(Color.white)
+                        .foregroundStyle(palette.background)
                 }
                 .accessibilityLabel("Hang up")
             }
@@ -251,25 +251,25 @@ struct VoicePalette {
         switch scheme {
         case .dark:
             return VoicePalette(
-                background: hex(0x171917),
-                foreground: hex(0xEAE8E2),
-                muted: hex(0x2A2D2B),
-                mutedForeground: hex(0x9A988F),
-                border: hex(0x2E322F),
-                card: hex(0x212422),
-                primary: hex(0x4FBFA9),
-                destructive: hex(0xE0756E)
+                background: hex(0x1D2924),
+                foreground: hex(0xE7EBDC),
+                muted: hex(0x2F3D32),
+                mutedForeground: hex(0xBDC7B5),
+                border: hex(0x4E6256),
+                card: hex(0x293831),
+                primary: hex(0xB3CD98),
+                destructive: hex(0xFF8274)
             )
         default:
             return VoicePalette(
-                background: hex(0xF7F6F3),
-                foreground: hex(0x22211E),
-                muted: hex(0xECEBE5),
-                mutedForeground: hex(0x6E6C64),
-                border: hex(0xE3E1D9),
-                card: hex(0xFFFFFF),
-                primary: hex(0x0E7A6A),
-                destructive: hex(0xB3403A)
+                background: hex(0xFAF6E9),
+                foreground: hex(0x34473B),
+                muted: hex(0xE5E5D4),
+                mutedForeground: hex(0x646A58),
+                border: hex(0xBFC1A9),
+                card: hex(0xFFFAEB),
+                primary: hex(0x48683D),
+                destructive: hex(0xB33328)
             )
         }
     }

@@ -17,7 +17,7 @@ public struct ConversationPalette: Sendable, Equatable {
     public var mutedInk: Color
     /// Hairlines and card borders (`--line` / `--color-border`).
     public var hairline: Color
-    /// Teal accent (`--accent` / `--color-primary`).
+    /// Moss accent (`--accent` / `--color-primary`).
     public var accent: Color
     /// Text and glyphs on accent fills (`--color-primary-foreground`).
     public var onAccent: Color
@@ -54,30 +54,30 @@ public struct ConversationPalette: Sendable, Equatable {
 
     /// `prefers-color-scheme: light`.
     public static let light = ConversationPalette(
-        canvas: .pwa(0xF7F6F3),
-        card: .pwa(0xFFFFFF),
-        ink: .pwa(0x22211E),
-        mutedInk: .pwa(0x6E6C64),
-        hairline: .pwa(0xE3E1D9),
-        accent: .pwa(0x0E7A6A),
-        onAccent: .pwa(0xFFFFFF),
-        muted: .pwa(0xECEBE5),
-        danger: .pwa(0xB3403A),
-        amber: .pwa(0x8C6519)
+        canvas: .pwa(0xFAF6E9),
+        card: .pwa(0xFFFAEB),
+        ink: .pwa(0x34473B),
+        mutedInk: .pwa(0x646A58),
+        hairline: .pwa(0xBFC1A9),
+        accent: .pwa(0x48683D),
+        onAccent: .pwa(0xFFFAEB),
+        muted: .pwa(0xE5E5D4),
+        danger: .pwa(0xB33328),
+        amber: .pwa(0x904729)
     )
 
     /// `prefers-color-scheme: dark`.
     public static let dark = ConversationPalette(
-        canvas: .pwa(0x171917),
-        card: .pwa(0x212422),
-        ink: .pwa(0xEAE8E2),
-        mutedInk: .pwa(0x9A988F),
-        hairline: .pwa(0x2E322F),
-        accent: .pwa(0x4FBFA9),
-        onAccent: .pwa(0x0F201B),
-        muted: .pwa(0x2A2D2B),
-        danger: .pwa(0xE0756E),
-        amber: .pwa(0xD9AD55)
+        canvas: .pwa(0x1D2924),
+        card: .pwa(0x293831),
+        ink: .pwa(0xE7EBDC),
+        mutedInk: .pwa(0xBDC7B5),
+        hairline: .pwa(0x4E6256),
+        accent: .pwa(0xB3CD98),
+        onAccent: .pwa(0x1D2924),
+        muted: .pwa(0x2F3D32),
+        danger: .pwa(0xFF8274),
+        amber: .pwa(0xF0AC84)
     )
 
     /// `color-mix(in oklab, var(--accent) 6%, var(--card))`, the open question card's tint.

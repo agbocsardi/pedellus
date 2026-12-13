@@ -160,7 +160,7 @@ struct CallSetupView<Avatar: View>: View {
                     .font(.system(size: 26, weight: .semibold))
                     .frame(width: 72, height: 72)
                     .background(Circle().fill(palette.destructive))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(palette.background)
             }
             .accessibilityLabel("Cancel the call")
             .frame(minHeight: 72)

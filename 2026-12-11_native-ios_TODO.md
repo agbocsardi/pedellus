@@ -121,3 +121,4 @@ Optional integrations beyond PWA parity remain deferred until provisioning is kn
 
 - [x] Match pairing fields, labels and focus colors on iOS and web. Built both clients and compared the iOS form with credential restore disabled in a temporary fixture.
 - [x] Match thread navigation and settings to pairing. Verified Clear search in an offline iOS demo.
+- [x] Carry the studio day and dusk colors through both clients. Share the website robot's six full-body poses, the Carpathian ridge, a flower on press and optional wildlife on pairing and empty chat. Checked local builds, synthetic browser flows, avatar checks and the isolated simulator demo.

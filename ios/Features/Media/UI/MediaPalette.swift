@@ -38,36 +38,36 @@ public struct MediaPalette: Sendable, Equatable {
         self.destructive = destructive
     }
 
-    /// Warm canvas, white cards, ink `#22211E`, teal `#0E7A6A`.
+    /// Paper and moss, day.
     public static let pwaLight = MediaPalette(
-        background: Color(mediaHex: 0xF7F6F3),
-        card: Color(mediaHex: 0xFFFFFF),
-        foreground: Color(mediaHex: 0x22211E),
-        muted: Color(mediaHex: 0xECEBE5),
-        mutedForeground: Color(mediaHex: 0x6E6C64),
-        border: Color(mediaHex: 0xE3E1D9),
-        primary: Color(mediaHex: 0x0E7A6A),
-        primaryForeground: Color(mediaHex: 0xFFFFFF),
-        bubble: Color(mediaHex: 0x0E7A6A),
-        bubbleInk: Color(mediaHex: 0xFFFFFF),
-        amber: Color(mediaHex: 0x8C6519),
-        destructive: Color(mediaHex: 0xB3403A)
+        background: Color(mediaHex: 0xFAF6E9),
+        card: Color(mediaHex: 0xFFFAEB),
+        foreground: Color(mediaHex: 0x34473B),
+        muted: Color(mediaHex: 0xE5E5D4),
+        mutedForeground: Color(mediaHex: 0x646A58),
+        border: Color(mediaHex: 0xBFC1A9),
+        primary: Color(mediaHex: 0x48683D),
+        primaryForeground: Color(mediaHex: 0xFFFAEB),
+        bubble: Color(mediaHex: 0xDADCCA),
+        bubbleInk: Color(mediaHex: 0x34473B),
+        amber: Color(mediaHex: 0x904729),
+        destructive: Color(mediaHex: 0xB33328)
     )
 
-    /// Forest canvas, cards `#212422`, ink `#EAE8E2`, teal `#4FBFA9`.
+    /// Paper and moss, dusk.
     public static let pwaDark = MediaPalette(
-        background: Color(mediaHex: 0x171917),
-        card: Color(mediaHex: 0x212422),
-        foreground: Color(mediaHex: 0xEAE8E2),
-        muted: Color(mediaHex: 0x2A2D2B),
-        mutedForeground: Color(mediaHex: 0x9A988F),
-        border: Color(mediaHex: 0x2E322F),
-        primary: Color(mediaHex: 0x4FBFA9),
-        primaryForeground: Color(mediaHex: 0x0F201B),
-        bubble: Color(mediaHex: 0x2B7D6F),
-        bubbleInk: Color(mediaHex: 0xF1FBF8),
-        amber: Color(mediaHex: 0xD9AD55),
-        destructive: Color(mediaHex: 0xE0756E)
+        background: Color(mediaHex: 0x1D2924),
+        card: Color(mediaHex: 0x293831),
+        foreground: Color(mediaHex: 0xE7EBDC),
+        muted: Color(mediaHex: 0x2F3D32),
+        mutedForeground: Color(mediaHex: 0xBDC7B5),
+        border: Color(mediaHex: 0x4E6256),
+        primary: Color(mediaHex: 0xB3CD98),
+        primaryForeground: Color(mediaHex: 0x1D2924),
+        bubble: Color(mediaHex: 0x374B40),
+        bubbleInk: Color(mediaHex: 0xE7EBDC),
+        amber: Color(mediaHex: 0xF0AC84),
+        destructive: Color(mediaHex: 0xFF8274)
     )
 
     /// The PWA palette for a system appearance, before any app injection.

@@ -42,27 +42,31 @@ full native parity, especially push, is not already implemented.
 A calm little companion, not a generic glass chat demo. Port the PWA's visual
 identity, but use native safe areas, keyboard physics, sheets and accessibility.
 
-- Warm canvas `#F7F6F3`, white cards, ink `#22211E`, secondary `#6E6C64`,
-  hairlines `#E3E1D9`, teal `#0E7A6A`, outgoing bubbles `#0E7A6A` / white.
-- Forest dark canvas `#171917`, cards `#212422`, ink `#EAE8E2`, secondary
-  `#9A988F`, hairlines `#2E322F`, teal `#4FBFA9`, outgoing `#2B7D6F` / `#F1FBF8`.
-- SF Rounded for titles, SF Pro for prose, SF Mono for code; Dynamic Type,
+- Day uses paper `#FAF6E9`, cards `#FFFAEB`, ink `#34473B`, secondary `#646A58`,
+  hairlines `#BFC1A9`, moss `#48683D` and outgoing bubbles `#DADCCA`.
+- Dusk uses forest `#1D2924`, cards `#293831`, ink `#E7EBDC`, secondary
+  `#BDC7B5`, hairlines `#4E6256`, moss `#B3CD98` and outgoing bubbles `#374B40`.
+- System serif for welcome and sheet titles, SF Rounded in the header,
+  SF Pro for prose and SF Mono for code. Support Dynamic Type,
   selectable text, 44pt minimum interactive targets, VoiceOver labels.
-- Compact header: expressive steel/brass robot, agent name and honest connection
+- Compact header with the website's brass robot, agent name and honest connection
   subtitle, explicit thread/settings buttons. No fake availability dot.
-- Assistant prose rests directly on the canvas; owner messages use soft teal
+- Assistant prose rests directly on the canvas. Owner messages use soft moss
   bubbles with a restrained asymmetric corner and quiet delivery captions.
   Notices are distinct, centered, and never impersonate assistant replies.
 - Floating rounded composer on a card surface, hairline and soft shadow, generous
-  text inset, teal send circle. Empty composer becomes Stop only during live work;
+  text inset, moss send circle. Empty composer becomes Stop only during live work;
   text can still be queued while a turn is running. No nonfunctional mic/attach
   buttons. Preserve drafts by thread. Sending produces a small haptic, not a show.
 - Bottom safe-area inset owns composer placement; interactive keyboard dismissal.
   Pin live text only when already at the bottom, otherwise keep reading position
   and offer a labelled jump-to-latest pill. Do not animate every streaming token.
-- Pairing is welcoming: large robot, rounded title, short explanation, visibly
+- Pairing has a large robot, serif title, short explanation, visibly
   labelled gateway/code/device fields, monospaced code, useful fixed errors.
   Never display or log the device token. Pairing has no unsolicited network work.
+- Pairing and idle chat share the Carpathian ridge. Pressing Connect reveals a
+  flower behind its rim. Tapping the robot toggles the wildlife. Neither
+  interaction delays an action. Keep illustrations out of active conversations.
 - Native sheets for threads/settings/commands. Confirm destructive local unpairing,
   including unsent drafts. Respect Reduce Motion; no perpetual ornamental animation.
 - A deliberately local demo mode may showcase realistic chat without a server;

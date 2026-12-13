@@ -3,8 +3,6 @@ import SwiftUI
 struct PairingView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var palette
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var scheme
     @FocusState private var focusedField: Field?
 
     private enum Field: Hashable {
@@ -15,39 +13,23 @@ struct PairingView: View {
 
     var body: some View {
         @Bindable var model = model
-        let invitation = InvitationColors(scheme)
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 18) {
-                    ZStack {
-                        Circle()
-                            .fill(invitation.moss.opacity(0.10))
-                            .frame(width: 132, height: 132)
-                        Circle()
-                            .trim(from: 0, to: CGFloat(model.pairingCode.count) / 8)
-                            .stroke(invitation.moss, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                            .frame(width: 132, height: 132)
-                            .rotationEffect(.degrees(-90))
-                            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.pairingCode.count)
-                            .accessibilityHidden(true)
-                        AvatarView(state: model.isPairing ? .thinking : .idle)
-                            .frame(width: 108, height: 108)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.bottom, 4)
-
-                    VStack(alignment: .leading, spacing: 6) {
+            VStack(spacing: 20) {
+                VStack(spacing: 8) {
+                    Woodland(pairing: true, busy: model.isPairing, progress: Double(model.pairingCode.count) / 8)
+                    VStack(spacing: 6) {
                         Text("Welcome to Pedellus")
                             .font(Typography.pairingTitle)
-                            .foregroundStyle(invitation.ink)
+                            .foregroundStyle(palette.heading)
                             .textSelection(.enabled)
                         Text("Pair this iPhone with your gateway to pick up your conversations.")
                             .font(.subheadline)
-                            .foregroundStyle(invitation.secondary)
+                            .foregroundStyle(palette.secondaryInk)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                .multilineTextAlignment(.center)
 
                 VStack(spacing: 16) {
                     PairingField(
@@ -55,7 +37,7 @@ struct PairingView: View {
                         help: "Your private gateway's HTTPS address.",
                         isFocused: focusedField == .gateway
                     ) {
-                        TextField("https://…", text: $model.gatewayAddress)
+                        TextField("https://…", text: $model.gatewayAddress, prompt: Text("https://…").foregroundColor(palette.secondaryInk))
                             .keyboardType(.URL)
                             .textContentType(.URL)
                             .textInputAutocapitalization(.never)
@@ -71,7 +53,7 @@ struct PairingView: View {
                         help: "Eight characters. Run pedellus app pair on your gateway to create one.",
                         isFocused: focusedField == .code
                     ) {
-                        TextField("XXXXXXXX", text: pairingCodeBinding)
+                        TextField("XXXXXXXX", text: pairingCodeBinding, prompt: Text("XXXXXXXX").foregroundColor(palette.secondaryInk))
                             .keyboardType(.asciiCapable)
                             .textInputAutocapitalization(.characters)
                             .autocorrectionDisabled()
@@ -89,7 +71,7 @@ struct PairingView: View {
                         help: "How this iPhone appears to your gateway.",
                         isFocused: focusedField == .device
                     ) {
-                        TextField("iPhone", text: $model.deviceName)
+                        TextField("iPhone", text: $model.deviceName, prompt: Text("iPhone").foregroundColor(palette.secondaryInk))
                             .textInputAutocapitalization(.words)
                             .focused($focusedField, equals: .device)
                             .submitLabel(.done)
@@ -97,16 +79,17 @@ struct PairingView: View {
                             .accessibilityLabel("Device name")
                     }
                 }
-                .padding(18)
+                .padding(16)
                 .background(
                     RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .fill(invitation.card)
+                        .fill(palette.card)
+                        .shadow(color: palette.shadow, radius: 2, y: 1)
+                        .shadow(color: palette.shadow, radius: 12, y: 6)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .stroke(invitation.rule, lineWidth: 1)
+                        .stroke(palette.border, lineWidth: 1)
                 )
-                .shadow(color: palette.shadow, radius: 18, x: 0, y: 8)
                 .disabled(model.isPairing)
 
                 VStack(spacing: 10) {
@@ -114,19 +97,20 @@ struct PairingView: View {
                         HStack(spacing: 8) {
                             if model.isPairing {
                                 ProgressView()
-                                    .tint(invitation.onMoss)
+                                    .tint(palette.accentInk)
                             }
                             Text(model.isPairing ? "Connecting…" : "Connect securely")
                                 .font(.body.weight(.semibold))
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
-                        .foregroundStyle(invitation.onMoss)
-                        .background(Capsule().fill(invitation.moss))
+                        .foregroundStyle(palette.accentInk)
+                        .background(Capsule().fill(palette.accent))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PaperPress(flower: true))
                     .disabled(model.isPairing)
                     .accessibilityLabel(model.isPairing ? "Connecting to gateway" : "Connect securely")
+                    .padding(.top, 8)
                     .accessibilityHint("Pairs this iPhone with your gateway over HTTPS.")
 
                     if model.canRetryRestore {
@@ -134,14 +118,18 @@ struct PairingView: View {
                             .disabled(model.isPairing)
                     }
                     if let notice = model.pairingNotice {
-                        Text(notice.text)
+                        Label(notice.text, systemImage: notice.tone == .error ? "exclamationmark.circle" : "info.circle")
                             .font(.footnote)
                             .multilineTextAlignment(.center)
                             .foregroundStyle(
-                                notice.tone == .error ? palette.destructive : invitation.secondary
+                                notice.tone == .error ? palette.destructive : palette.secondaryInk
                             )
                             .frame(maxWidth: .infinity)
+                            .padding(12)
+                            .background(palette.card, in: RoundedRectangle(cornerRadius: 16))
+                            .overlay(RoundedRectangle(cornerRadius: 16).stroke(palette.border, lineWidth: 1))
                             .accessibilityLabel(notice.text)
+                            .onAppear { AccessibilityNotification.Announcement(notice.text).post() }
                     }
                 }
 
@@ -155,14 +143,14 @@ struct PairingView: View {
                             .font(.body.weight(.medium))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
-                            .foregroundStyle(invitation.ink)
+                            .foregroundStyle(palette.ink)
                             .background(
                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .fill(invitation.card)
+                                    .fill(palette.card)
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .stroke(invitation.rule, lineWidth: 1)
+                                    .stroke(palette.border, lineWidth: 1)
                             )
                     }
                     .buttonStyle(.plain)
@@ -170,7 +158,7 @@ struct PairingView: View {
 
                     Text("A completely local demo. No gateway is contacted and no credentials are saved.")
                         .font(.caption2)
-                        .foregroundStyle(invitation.secondary)
+                        .foregroundStyle(palette.secondaryInk)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity)
                 }
@@ -181,20 +169,20 @@ struct PairingView: View {
                     Text("Your tools and credentials stay on your gateway.")
                 }
                 .font(.caption)
-                .foregroundStyle(invitation.secondary)
+                .foregroundStyle(palette.secondaryInk)
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.top, 4)
                 .accessibilityElement(children: .combine)
             }
             .frame(maxWidth: Layout.pairingMaxWidth)
-            .padding(.horizontal, 20)
-            .padding(.top, 36)
+            .padding(.horizontal, Layout.gutter)
+            .padding(.top, 8)
             .padding(.bottom, 28)
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
-        .background(invitation.paper)
-        .tint(invitation.moss)
+        .background(palette.background)
+        .tint(palette.accent)
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
                 Button("Previous field", systemImage: "chevron.up") {
@@ -241,7 +229,7 @@ private struct PairingField<Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let content: Content
 
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.palette) private var palette
 
     init(
         label: String,
@@ -256,30 +244,29 @@ private struct PairingField<Content: View>: View {
     }
 
     var body: some View {
-        let invitation = InvitationColors(scheme)
         VStack(alignment: .leading, spacing: 6) {
             Text(label)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(isFocused ? invitation.moss : invitation.secondary)
+                .foregroundStyle(isFocused ? palette.accent : palette.secondaryInk)
                 .padding(.leading, 2)
 
             content
                 .font(.body)
-                .foregroundStyle(invitation.ink)
+                .foregroundStyle(palette.ink)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
                 .background(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(invitation.paper)
+                        .fill(palette.background)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(isFocused ? invitation.moss : invitation.rule, lineWidth: isFocused ? 1.5 : 1)
+                        .stroke(isFocused ? palette.accent : palette.border, lineWidth: isFocused ? 1.5 : 1)
                 )
 
             Text(help)
-                .font(.caption2)
-                .foregroundStyle(invitation.secondary)
+                .font(.caption)
+                .foregroundStyle(palette.secondaryInk)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 2)
         }

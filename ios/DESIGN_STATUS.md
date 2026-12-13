@@ -1,8 +1,8 @@
 # Native iOS design verification
 
-The app uses the PWA palette, including the robot materials and the owner
-bubble colors. The app icon is rendered from the PWA robot generator at
-1024 pixels. The built-in robot is the fallback for the configured avatar.
+Both clients use the same day and dusk palette. The 1024-pixel icon uses
+the idle pose of the shared SVG sprite sheet. The website's brass robot
+remains the fallback for a configured avatar.
 
 ## Local demo
 
@@ -69,3 +69,16 @@ The final pass did not exercise live copy announcements, incoming unread
 messages, VoiceOver or Reduce Motion on a device. Physical haptic feel still
 needs an iPhone. The simulator was returned to light appearance and default
 text size, then shut down.
+
+## Carpathian scenes, 2026-12-13
+
+The iPhone 17 simulator ran the local demo in a separate build with credential
+restore disabled and an empty Main thread. The review covered pairing, missing
+address feedback, both wildlife reveals, typing, switching threads, settings,
+and a local send. The ridge cleared when typing started. The send receipt
+remained explicitly local. Large text and Reduce Motion were exercised on
+the simulator. Day and dusk use the same colors across the header, message
+list and composer. The lowest contrast across the 28 checked text and
+background pairs was 5.10 to 1.
+
+Native live reconnect, VoiceOver and physical device behavior remain open.

@@ -71,8 +71,8 @@ struct ThreadsSheet: View {
             }
             .scrollDismissesKeyboard(.interactively)
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 18)
+        .padding(.horizontal, Layout.gutter)
+        .padding(.top, 16)
         .padding(.bottom, 12)
         .background(palette.background)
         .presentationDetents([.medium, .large])
@@ -125,7 +125,7 @@ struct ThreadsSheet: View {
         HStack {
             Text("Threads")
                 .font(Typography.sheetTitle)
-                .foregroundStyle(palette.ink)
+                .foregroundStyle(palette.heading)
             Spacer()
             Button("Done") { dismiss() }
                 .font(.body.weight(.medium))
@@ -162,7 +162,7 @@ struct ThreadsSheet: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(palette.secondaryInk)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -171,11 +171,14 @@ struct ThreadsSheet: View {
         }
         .font(.subheadline)
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(palette.muted)
-        )
+        .padding(.vertical, 4)
+        .frame(minHeight: 48)
+        .background(palette.card, in: RoundedRectangle(cornerRadius: 14))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(searchFocused ? palette.accent : palette.border, lineWidth: searchFocused ? 2 : 1)
+                .allowsHitTesting(false)
+        }
     }
 
     // MARK: Browse
@@ -551,7 +554,7 @@ private struct ThreadRenameSheet: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Rename thread")
                     .font(Typography.sheetTitle)
-                    .foregroundStyle(palette.ink)
+                    .foregroundStyle(palette.heading)
 
                 TextField("New thread", text: $title)
                     .textInputAutocapitalization(.sentences)

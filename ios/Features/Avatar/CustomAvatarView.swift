@@ -168,23 +168,13 @@ public struct CustomAvatarView<Fallback: View>: View {
         "\(state.rawValue)|\(sprite.hold.name)|\(sprite.accent?.name ?? "-")|\(hasAccent)|\(reduceMotion)"
     }
 
-    /// `step-end` visibility: the hold is drawn for its slice, then the accent for
-    /// its slice. Reduce Motion draws the hold only, as `prefers-reduced-motion`
-    /// does in the PWA.
+    /// A non-idle accent appears once before the hold. Reduce Motion skips it.
     private func runCadence(hasAccent: Bool) async {
         accentVisible = false
         guard hasAccent, !reduceMotion else { return }
 
         switch AvatarCadence.forState(state).mode {
-        case .loop(let hold, let accent):
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(hold))
-                guard !Task.isCancelled else { return }
-                accentVisible = true
-                try? await Task.sleep(for: .seconds(accent))
-                guard !Task.isCancelled else { return }
-                accentVisible = false
-            }
+        case .still: return
         case .settle(let duration):
             accentVisible = true
             try? await Task.sleep(for: .seconds(duration))

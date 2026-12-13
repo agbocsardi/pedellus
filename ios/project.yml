@@ -25,6 +25,7 @@ targets:
     platform: iOS
     sources:
       - path: App
+      - path: ../pwa/app/src/Carpathians.xcassets
       - path: Features
         excludes:
           - "**/Checks"

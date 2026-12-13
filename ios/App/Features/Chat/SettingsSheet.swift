@@ -14,7 +14,7 @@ struct SettingsSheet: View {
             HStack {
                 Text("Settings")
                     .font(Typography.sheetTitle)
-                    .foregroundStyle(palette.ink)
+                    .foregroundStyle(palette.heading)
                 Spacer()
                 Button("Done") { dismiss() }
                     .font(.body.weight(.medium))
@@ -24,7 +24,7 @@ struct SettingsSheet: View {
             }
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 24) {
                     infoCard
                     if model.session == .live {
                         Button { showTasks = true } label: {
@@ -48,15 +48,7 @@ struct SettingsSheet: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    .padding(14)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(palette.card)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(palette.border, lineWidth: 0.5)
-                    )
+                    .padding(.horizontal, 4)
                     .accessibilityElement(children: .combine)
 
                     Text(storageNote)
@@ -76,8 +68,8 @@ struct SettingsSheet: View {
                 .padding(.bottom, 16)
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 18)
+        .padding(.horizontal, Layout.gutter)
+        .padding(.top, 16)
         .padding(.bottom, 16)
         .background(palette.background)
         .presentationDetents([.large])
@@ -183,10 +175,11 @@ struct SettingsSheet: View {
             rowDivider
             SettingsRow(label: "Appearance", value: "Follows system")
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(palette.card)
+                .shadow(color: palette.shadow, radius: 6, y: 3)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -218,7 +211,7 @@ private struct SettingsRow: View {
                 .foregroundStyle(palette.ink)
                 .multilineTextAlignment(.trailing)
         }
-        .padding(.vertical, 11)
+        .padding(.vertical, 12)
         .accessibilityElement(children: .combine)
     }
 }

@@ -57,6 +57,18 @@ The block is strict: an unrecognized key is refused at startup instead of being 
 Discord block. The listener ignores Tailscale identity headers by construction: any local process
 can reach the loopback port and forge them, so the device token is the only authority.
 
+### Built-in artwork
+
+The PWA and iOS app share editable SVGs in `pwa/app/src/Carpathians.xcassets`.
+The website's brass robot has six full-body poses. Idle is still. Other states
+show one 260 ms response when available, then hold. Reduce Motion skips that
+response. The same timing applies to custom sprites.
+
+On pairing and quiet empty chats, activate the robot to reveal or hide a
+bullfinch and wild blueberries or chanterelles. The pairing button briefly
+reveals an edelweiss on press. The landscape stays out of typing, message
+history, approvals and reconnect notices.
+
 ### Custom avatar sprites (`app.avatarDir`)
 
 When `app.avatarDir` is configured, the listener serves allowlisted sprites from that directory at

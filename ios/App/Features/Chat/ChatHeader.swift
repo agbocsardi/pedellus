@@ -22,7 +22,7 @@ struct ChatHeader: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
                     .font(Typography.headerTitle)
-                    .foregroundStyle(palette.ink)
+                    .foregroundStyle(palette.heading)
                     .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                     .truncationMode(.tail)
 

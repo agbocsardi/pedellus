@@ -534,10 +534,10 @@ struct AvatarHarness {
     static func cadenceTests(_ harness: Harness) {
         harness.section("cadence")
         let expectations: [AvatarState: AvatarCadence.Mode] = [
-            .idle: .loop(hold: 6.8 * 0.96, accent: 6.8 * 0.04),
-            .queued: .loop(hold: 4.4 * 0.96, accent: 4.4 * 0.04),
-            .thinking: .loop(hold: 2.8 * 0.66, accent: 2.8 * 0.34),
-            .tool: .loop(hold: 1.45 * 0.66, accent: 1.45 * 0.34),
+            .idle: .still,
+            .queued: .settle(0.26),
+            .thinking: .settle(0.26),
+            .tool: .settle(0.26),
             .error: .settle(0.26),
             .offline: .settle(0.26),
         ]
