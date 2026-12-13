@@ -463,7 +463,7 @@ export function createCronTool(options: CronToolOptions): CronTool {
       })),
       allow_quiet: Type.Optional(Type.Boolean({
         description:
-          "add, with intent `message` and `check`: true lets a run whose answer starts with the line " +
+          "add, with intent `message` and `check` or `event_source`: true lets a run whose answer starts with the line " +
           "[QUIET] skip its own delivery. Only when the user asks for it.",
       })),
       ...(routeNames.length === 0 ? {} : {

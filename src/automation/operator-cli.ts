@@ -144,6 +144,9 @@ export function parseCronInvocation(args: readonly string[]): CronInvocation {
     }
     const value = rest[index + 1];
     if (!allowed.has(flag) || value === undefined || flags.has(flag)) throw usage();
+    if (!["--message", "--command", "--check"].includes(flag) && (allowed.has(value) || booleanFlags.has(value))) {
+      throw usage();
+    }
     flags.set(flag, value);
     index += 2;
   }

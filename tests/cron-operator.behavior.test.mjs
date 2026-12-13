@@ -703,6 +703,12 @@ test("create carries event triggers and watch lifetimes through the CLI, operato
       },
     );
   }
+  for (const args of [
+    ["--event-source", "ci", "--event-kind", "--silent", "--message", "m"],
+    ["--event-source", "--notify", "--message", "m"],
+  ]) {
+    assert.throws(() => parseCronInvocation(["create", "--origin", CLI_CHAT, "--key", "bad", ...args]), /Usage:/);
+  }
 });
 
 /** A bounded raw owner request, used to exercise the server's strict selector validation. */

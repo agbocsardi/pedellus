@@ -647,6 +647,7 @@ async function readBoundedStdin(
       stream.off("data", onData);
       stream.off("end", onEnd);
       stream.off("error", onError);
+      stream.pause();
       signal?.removeEventListener("abort", onAbort);
     };
     stream.on("data", onData);

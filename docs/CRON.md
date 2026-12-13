@@ -391,14 +391,15 @@ One record per job in the origin conversation's `nanobot.cron.jobs` document, fi
   lastOutcome, lastSkip, lastFault, intent?, preset?, command?, check?,
   timeoutSeconds?, mcpTools?, mcpServers?, mcpRevokedAtMs?, classify?,
   classifierModelKey?, classifierRevokedAtMs?, shellRevokedAtMs?, silent?,
-  allowQuiet?, route?, conversationId? }
+  allowQuiet?, route?, conversationId?, maxFires?, firesCount?,
+  expiresAtMs?, onExpire?, disarmedReason? }
 ```
 
 `route` is the job's optional [delivery route](#delivery-routes), `{ name, mode }`, absent on every
 historical record and on every job that never chose one.
 
 `intent` is `"message"` (also the meaning of an absent field on a historical
-record), `"digest"`, or `"command"`.
+record), `"digest"`, `"command"`, or `"notify"`.
 
 `preset` is an optional configured model preset name for a `message` job
 (refused for `digest` and `command`). Each run resolves it against the live
@@ -961,7 +962,7 @@ Supported request kinds are Python-like `at`, `every`, and `cron`, plus a relati
 `after` and the clockless push `event`:
 
 - `at` is one absolute epoch-millisecond instant. `once` is accepted and normalized to `at` for
-  callers written against the first foundation. Stored jobs use `at`, `every`, or `cron`; a stored
+  callers written against the first foundation. Stored jobs use `at`, `every`, `cron`, or `event`; a stored
   `once` record from an unshipped probe is not migrated. The instant must be in the future when
   the job is created.
 - `after` is a one-shot elapsed delay (`afterMs`). It is not an interval and not a date-parsing
