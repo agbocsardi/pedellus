@@ -8,7 +8,7 @@
  */
 
 import type { Cursor } from "@earendil-works/pi-durable";
-import type { CronOperatorCancelOutcome, CronOperatorCreateOutcome, CronOperatorJob, CronOperatorListing, CronOperatorRow } from "../automation/operator.js";
+import type { CronOperatorCancelOutcome, CronOperatorCreateOutcome, CronOperatorJob, CronOperatorListing } from "../automation/operator.js";
 import { CRON_OPERATOR_LIMITS } from "../automation/operator.js";
 import { CRON_DIAGNOSTIC_LIMITS, CRON_DIAGNOSTIC_REFUSALS, type CronDiagnosticResult } from "../automation/cron-diagnostics.js";
 import { sanitizeTerminalText } from "../terminal/text.js";
@@ -233,18 +233,8 @@ function safeId(value: unknown, what: string): number {
   return typeof value === "number" && Number.isSafeInteger(value) ? value : unexpected(what);
 }
 
-function revokeResult(what: string) {
-  return (value: unknown): { readonly result: LocalRevokeResult } => {
-    const result = resultObject(value, what).result;
-    if (result !== "revoked" && result !== "missing") unexpected(what);
-    return { result };
-  };
-}
-
-// The one shared renderable-time bound (cron-schedule's `MAX_DATE_MS`): the producer refuses it
-// at admission and arming and sanitizes legacy records to null, so a timestamp beyond it in a
-// reply is malformed, not a same-version value, and is rejected before any success receipt —
-// the operator renderer prints `new Date(ms).toISOString()`, which would throw on it.
+// The one shared renderable-time bound (cron-schedule's `MAX_DATE_MS`): the operator renderer
+// prints `new Date(ms).toISOString()`, which throws past it, so a later timestamp is malformed.
 const RENDERABLE_DATE_MS = MAX_DATE_MS;
 
 /** Count text in Unicode code points: the producer's `projectedLine` truncates by code point, so
@@ -262,101 +252,156 @@ function cronTimestamp(value: unknown, what: string): number | null {
   return value;
 }
 
-/** One projected text line, bounded in code points at the producer's own limit. Projected text
- * can legitimately be empty (control characters collapse), so only the bound is enforced. */
-function projectedText(value: unknown, maxCodePoints: number, what: string): string {
-  if (typeof value !== "string" || codePointCount(value) > maxCodePoints) unexpected(what);
-  return value;
-}
+/*
+ * The result decoder toolkit. One field decoder either accepts a value or fails the whole reply
+ * with the enclosing result's own name, so a malformed reply is refused before any success receipt
+ * and never reaches the terminal. Every bound here is the producer's own bound.
+ */
+type Decoder<T> = (value: unknown, what: string) => T;
+
+const bool: Decoder<boolean> = (value, what) => typeof value === "boolean" ? value : unexpected(what);
+const num: Decoder<number> = (value, what) => typeof value === "number" ? value : unexpected(what);
+/** Any safe integer, negative included: only the wire's `taskId` fields are bounded this loosely. */
+const anyInt: Decoder<number> = (value, what) => safeId(value, what);
+const str: Decoder<string> = (value, what) => typeof value === "string" ? value : unexpected(what);
+const nonEmpty: Decoder<string> = (value, what) =>
+  typeof value === "string" && value.length > 0 ? value : unexpected(what);
+
+const integer = (min: number, max: number = Number.MAX_SAFE_INTEGER): Decoder<number> => (value, what) => {
+  const accepted = safeId(value, what);
+  if (accepted < min || accepted > max) unexpected(what);
+  return accepted;
+};
+
+/** One projected text line, bounded in code points at the producer's own limit. Projected text can
+ * legitimately be empty (control characters collapse), so only the bound is enforced. */
+const line = (maxCodePoints: number): Decoder<string> => (value, what) =>
+  typeof value === "string" && codePointCount(value) <= maxCodePoints ? value : unexpected(what);
 
 /** A generated or operator-supplied identifier: bounded in code points and never empty. */
-function boundedId(value: unknown, maxCodePoints: number, what: string): string {
-  if (typeof value !== "string" || codePointCount(value) === 0 || codePointCount(value) > maxCodePoints) {
-    unexpected(what);
-  }
-  return value;
+const identifier = (maxCodePoints: number): Decoder<string> => (value, what) =>
+  typeof value === "string" && codePointCount(value) >= 1 && codePointCount(value) <= maxCodePoints
+    ? value
+    : unexpected(what);
+
+/** One value from a closed set the producer itself can emit; anything else is not renderable. */
+const oneOf = <const T extends readonly string[]>(values: T): Decoder<T[number]> => (value, what) => {
+  if (typeof value !== "string" || !(values as readonly string[]).includes(value)) unexpected(what);
+  return value as T[number];
+};
+
+const arrayOf = <T>(decode: Decoder<T>, maxLength: number = Number.MAX_SAFE_INTEGER): Decoder<T[]> =>
+  (value, what) => {
+    if (!Array.isArray(value) || value.length > maxLength) unexpected(what);
+    return value.map((entry) => decode(entry, what));
+  };
+
+/** An absent optional field stays absent; a present one must still decode. */
+const optional = <T>(decode: Decoder<T>): Decoder<T | undefined> => (value, what) =>
+  value === undefined ? undefined : decode(value, what);
+
+/** Both spellings of "not sent" — omitted, or the wire's `null` — mean the field is absent. */
+const omitted = <T>(decode: Decoder<T>): Decoder<T | undefined> => (value, what) =>
+  value === undefined || value === null ? undefined : decode(value, what);
+
+/** `null` is the wire spelling of "none"; every other value must decode. */
+const nullable = <T>(decode: Decoder<T>): Decoder<T | null> => (value, what) =>
+  value === null ? null : decode(value, what);
+
+/** A timestamp that must be placed; `null` is only legal where the producer may omit it. */
+const placedAt: Decoder<number> = (value, what) => cronTimestamp(value, what) ?? unexpected(what);
+
+type ShapeValue<D> = D extends Decoder<infer T> ? T : never;
+/** A decoded record keeps required fields required and turns a possibly-absent field into `?`. */
+type DecodedShape<S> = {
+  [K in keyof S as undefined extends ShapeValue<S[K]> ? never : K]: ShapeValue<S[K]>;
+} & {
+  [K in keyof S as undefined extends ShapeValue<S[K]> ? K : never]?: Exclude<ShapeValue<S[K]>, undefined>;
+};
+
+/**
+ * One flat record decoder from its field table: only the listed fields are read, and a field that
+ * decodes to `undefined` is left out, because JSON has no `undefined` and the producer never emits it.
+ */
+function shape<S extends Record<string, Decoder<unknown>>>(spec: S): Decoder<DecodedShape<S>> {
+  const fields = Object.entries(spec) as [string, Decoder<unknown>][];
+  return (value, what) => {
+    const source = resultObject(value, what);
+    const accepted: Record<string, unknown> = {};
+    for (const [key, decode] of fields) {
+      const field = decode(source[key], what);
+      if (field !== undefined) accepted[key] = field;
+    }
+    return accepted as unknown as DecodedShape<S>;
+  };
 }
+
+/** Every task status the producer's job state machine can report, and every job-level one. */
+const CRON_TASK_STATUSES = [
+  "pending", "running", "waiting", "sleeping", "completing",
+  "completed", "failed", "aborted", "faulted", "orphaned", "parked", "missing",
+] as const;
+const CRON_JOB_STATUSES = [...CRON_TASK_STATUSES, "scheduled", "queued", "cancelled", "stopped"] as const;
+
+/** The producer's own bounds as ready-made field decoders, so every view below reads as a shape. */
+const jobIdText = identifier(CRON_OPERATOR_LIMITS.maxJobIdChars);
+const sessionKeyText = identifier(CRON_OPERATOR_LIMITS.maxSessionKeyChars);
+const nameLine = line(CRON_OPERATOR_LIMITS.maxNameChars);
+const bodyLine = line(CRON_OPERATOR_LIMITS.maxMessageLineChars);
+const errorLine = line(CRON_OPERATOR_LIMITS.maxErrorLineChars);
+const nullErrorLine = nullable(errorLine);
+const taskStatus = oneOf(CRON_TASK_STATUSES);
+const jobStatus = oneOf(CRON_JOB_STATUSES);
+
+/** Every failure the producer itself reports for a failed run. */
+const CRON_DIAGNOSTIC_FAILURES = ["reported-failure", "execution-error", "failed", "faulted", "orphaned"] as const;
+
+/** Receipt prose is already sanitized by the producer: sanitizing it again must change nothing. */
+const sanitizedText = (maxChars: number): Decoder<string> => (value, what) => {
+  if (typeof value !== "string" || value.length > maxChars || sanitizeTerminalText(value) !== value) unexpected(what);
+  return value;
+};
+
+/** One tool name from a prior run: a bounded identifier the runtime itself emitted, never prose. */
+const toolName: Decoder<string> = (value, what) => {
+  if (typeof value !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,119}$/.test(value)) unexpected(what);
+  return value;
+};
+
+const cronDiagnosticReady = shape({
+  jobId: jobIdText,
+  runTaskId: integer(1),
+  scheduledAtMs: placedAt,
+  startedAtMs: cronTimestamp,
+  finishedAtMs: cronTimestamp,
+  failure: oneOf(CRON_DIAGNOSTIC_FAILURES),
+  receipt: nullable(shape({ text: sanitizedText(CRON_DIAGNOSTIC_LIMITS.receiptChars), truncated: bool })),
+  execution: nullable(shape({
+    scannedEntries: integer(1, CRON_DIAGNOSTIC_LIMITS.entries),
+    generations: integer(1, CRON_DIAGNOSTIC_LIMITS.entries),
+    toolsOmitted: integer(0),
+    tools: arrayOf(shape({ entryId: integer(1), name: toolName, isError: bool }), CRON_DIAGNOSTIC_LIMITS.tools),
+  })),
+});
 
 function cronDiagnostic(value: unknown): CronDiagnosticResult {
   const what = "cron diagnostic";
-  const record = resultObject(value, what);
-  if (record.status === "unavailable") {
-    if (!(CRON_DIAGNOSTIC_REFUSALS as readonly unknown[]).includes(record.reason)) unexpected(what);
-    return { status: "unavailable", reason: record.reason as typeof CRON_DIAGNOSTIC_REFUSALS[number] };
+  const result = resultObject(value, what);
+  if (result.status === "unavailable") {
+    return { status: "unavailable", reason: oneOf(CRON_DIAGNOSTIC_REFUSALS)(result.reason, what) };
   }
-  if (record.status !== "ready") unexpected(what);
-  const number = (value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): number => {
-    const result = safeId(value, what);
-    if (result < min || result > max) unexpected(what);
-    return result;
-  };
-  if (!["reported-failure", "execution-error", "failed", "faulted", "orphaned"].includes(record.failure as string)) unexpected(what);
-  let receipt: Extract<CronDiagnosticResult, { status: "ready" }>["receipt"] = null;
-  if (record.receipt !== null) {
-    const r = resultObject(record.receipt, what);
-    if (typeof r.text !== "string" || r.text.length > CRON_DIAGNOSTIC_LIMITS.receiptChars
-      || sanitizeTerminalText(r.text) !== r.text || typeof r.truncated !== "boolean") unexpected(what);
-    receipt = { text: r.text, truncated: r.truncated };
-  }
-  let execution: Extract<CronDiagnosticResult, { status: "ready" }>["execution"] = null;
-  if (record.execution !== null) {
-    const e = resultObject(record.execution, what);
-    if (!Array.isArray(e.tools) || e.tools.length > CRON_DIAGNOSTIC_LIMITS.tools) unexpected(what);
-    execution = {
-      scannedEntries: number(e.scannedEntries, 1, CRON_DIAGNOSTIC_LIMITS.entries),
-      generations: number(e.generations, 1, CRON_DIAGNOSTIC_LIMITS.entries),
-      toolsOmitted: number(e.toolsOmitted, 0),
-      tools: e.tools.map((value) => {
-        const tool = resultObject(value, what);
-        if (typeof tool.name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,119}$/.test(tool.name)
-          || typeof tool.isError !== "boolean") unexpected(what);
-        return { entryId: number(tool.entryId, 1), name: tool.name, isError: tool.isError };
-      }),
-    };
-  }
-  const scheduledAtMs = cronTimestamp(record.scheduledAtMs, what);
-  if (scheduledAtMs === null) unexpected(what);
-  return {
-    status: "ready", jobId: boundedId(record.jobId, CRON_OPERATOR_LIMITS.maxJobIdChars, what),
-    runTaskId: number(record.runTaskId, 1), scheduledAtMs,
-    startedAtMs: cronTimestamp(record.startedAtMs, what), finishedAtMs: cronTimestamp(record.finishedAtMs, what),
-    failure: record.failure as Extract<CronDiagnosticResult, { status: "ready" }>["failure"], receipt, execution,
-  };
+  if (result.status !== "ready") unexpected(what);
+  return { status: "ready", ...cronDiagnosticReady(result, what) };
 }
 
-/** Every status the producer's job state machine can report; anything else is not renderable. */
-const CRON_JOB_STATUSES = new Set([
-  "pending", "running", "waiting", "sleeping", "completing", "completed", "failed", "aborted",
-  "faulted", "orphaned", "parked", "missing", "scheduled", "queued", "cancelled", "stopped",
-] as const);
-
-function cronStatus(value: unknown, what: string): CronOperatorJob["status"] {
-  if (typeof value !== "string" || !CRON_JOB_STATUSES.has(value as never)) unexpected(what);
-  return value as CronOperatorJob["status"];
-}
-
-/** Optional projected error/reason text: `null` when absent, otherwise a bounded line. */
-function cronOptionalText(value: unknown, what: string): string | null {
-  if (value === null) return null;
-  return projectedText(value, CRON_OPERATOR_LIMITS.maxErrorLineChars, what);
-}
-
-/** Task summaries a job view may carry; `null` means the task does not exist, and a task that
+/** A task summary a job view may carry; `null` means the task does not exist, and a task that
  * exists may not be placed yet (`scheduledAtMs: null`). */
-function cronTaskSummary(value: unknown, what: string): CronOperatorJob["timer"] {
-  if (value === null) return null;
-  const task = resultObject(value, what);
-  const taskId = cronTimestamp(task.taskId, what);
-  if (taskId === null) unexpected(what);
-  const scheduledAtMs = cronTimestamp(task.scheduledAtMs, what);
-  return {
-    taskId,
-    status: cronStatus(task.status, what) as NonNullable<CronOperatorJob["timer"]>["status"],
-    scheduledAtMs,
-    error: cronOptionalText(task.error, what),
-    reason: cronOptionalText(task.reason, what),
-  };
-}
+const taskSummary = shape({
+  taskId: placedAt, status: taskStatus, scheduledAtMs: cronTimestamp, error: nullErrorLine, reason: nullErrorLine,
+});
+
+/** True only when the producer marked the run quiet-capable; any other value is simply absent. */
+const allowQuiet: Decoder<true | undefined> = (value) => value === true ? true : undefined;
 
 /**
  * A job view exactly as the terminal renders it: every required field is checked against the
@@ -365,113 +410,68 @@ function cronTaskSummary(value: unknown, what: string): CronOperatorJob["timer"]
  * the call and the operator command holds its outcome as unknown instead of rendering a success
  * built from garbage.
  */
-function cronJobView(value: unknown, what: string): CronOperatorJob {
-  const job = resultObject(value, what);
-  const lastOutcome = job.lastOutcome === null ? null : (() => {
-    const record = resultObject(job.lastOutcome, what);
-    if (record.status !== "ok" && record.status !== "error" && record.status !== "unknown") unexpected(what);
-    const outcomeStatus: "ok" | "error" | "unknown" = record.status;
-    return {
-      status: outcomeStatus,
-      finishedAtMs: cronTimestamp(record.finishedAtMs, what) ?? unexpected(what),
-      error: cronOptionalText(record.error, what),
-    };
-  })();
-  const lastSkip = job.lastSkip === null ? null : (() => {
-    const record = resultObject(job.lastSkip, what);
-    return {
-      skippedAtMs: cronTimestamp(record.skippedAtMs, what) ?? unexpected(what),
-      reason: projectedText(record.reason, CRON_OPERATOR_LIMITS.maxErrorLineChars, what),
-    };
-  })();
-  const lastFault = job.lastFault === null ? null : (() => {
-    const record = resultObject(job.lastFault, what);
-    return {
-      taskId: safeId(record.taskId, what),
-      recordedAtMs: cronTimestamp(record.recordedAtMs, what) ?? unexpected(what),
-      error: projectedText(record.error, CRON_OPERATOR_LIMITS.maxErrorLineChars, what),
-    };
-  })();
-  const deliveryFault = job.deliveryFault === null ? null : (() => {
-    const record = resultObject(job.deliveryFault, what);
-    return {
-      recordedAtMs: cronTimestamp(record.recordedAtMs, what) ?? unexpected(what),
-      message: projectedText(record.message, CRON_OPERATOR_LIMITS.maxErrorLineChars, what),
-    };
-  })();
-  const target = job.target === null ? null : (() => {
-    const record = resultObject(job.target, what);
-    const taskId = cronTimestamp(record.taskId, what);
-    if (taskId === null) unexpected(what);
-    return {
-      taskId,
-      status: cronStatus(record.status, what) as NonNullable<CronOperatorJob["target"]>["status"],
-      error: cronOptionalText(record.error, what),
-      reason: cronOptionalText(record.reason, what),
-    };
-  })();
-  const mode = job.mode;
-  if (mode !== "background" && mode !== "origin") unexpected(what);
-  const intent = job.intent;
-  if (intent !== "message" && intent !== "digest" && intent !== "command") unexpected(what);
-  const preset = job.preset === undefined ? undefined : projectedText(job.preset, CRON_OPERATOR_LIMITS.maxNameChars, what);
-  const command = job.command === undefined ? undefined : projectedText(job.command, CRON_OPERATOR_LIMITS.maxMessageLineChars, what);
-  const check = job.check === undefined ? undefined : projectedText(job.check, CRON_OPERATOR_LIMITS.maxMessageLineChars, what);
-  const classify = job.classify === undefined ? undefined : projectedText(job.classify, CRON_OPERATOR_LIMITS.maxMessageLineChars, what);
-  let timeoutSeconds: number | undefined;
-  if (job.timeoutSeconds !== undefined) {
-    if (typeof job.timeoutSeconds !== "number" || !Number.isSafeInteger(job.timeoutSeconds)
-      || job.timeoutSeconds < 1 || job.timeoutSeconds > 600) {
-      unexpected(what);
-    }
-    timeoutSeconds = job.timeoutSeconds;
-  }
-  return {
-    id: boundedId(job.id, CRON_OPERATOR_LIMITS.maxJobIdChars, what),
-    origin: boundedId(job.origin, CRON_OPERATOR_LIMITS.maxSessionKeyChars, what),
-    name: projectedText(job.name, CRON_OPERATOR_LIMITS.maxNameChars, what),
-    mode,
-    intent,
-    ...(preset === undefined ? {} : { preset }),
-    ...(command === undefined ? {} : { command }),
-    ...(check === undefined ? {} : { check }),
-    ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
-    ...(classify === undefined ? {} : { classify }),
-    ...(job.allowQuiet === true ? { allowQuiet: true as const } : {}),
-    schedule: projectedText(job.schedule, CRON_OPERATOR_LIMITS.maxMessageLineChars, what),
-    status: cronStatus(job.status, what),
-    nextAtMs: cronTimestamp(job.nextAtMs, what),
-    message: projectedText(job.message, CRON_OPERATOR_LIMITS.maxMessageLineChars, what),
-    lastOutcome,
-    lastSkip,
-    lastFault,
-    deliveryFault,
-    timer: cronTaskSummary(job.timer, what),
-    execution: cronTaskSummary(job.execution, what),
-    target,
-  };
-}
+const cronJobView: Decoder<CronOperatorJob> = shape({
+  id: jobIdText,
+  origin: sessionKeyText,
+  name: nameLine,
+  mode: oneOf(["background", "origin"] as const),
+  intent: oneOf(["message", "digest", "command"] as const),
+  preset: optional(nameLine),
+  command: optional(bodyLine),
+  check: optional(bodyLine),
+  timeoutSeconds: optional(integer(1, 600)),
+  classify: optional(bodyLine),
+  allowQuiet,
+  schedule: bodyLine,
+  status: jobStatus,
+  nextAtMs: cronTimestamp,
+  message: bodyLine,
+  lastOutcome: nullable(shape({
+    status: oneOf(["ok", "error", "unknown"] as const), finishedAtMs: placedAt, error: nullErrorLine,
+  })),
+  lastSkip: nullable(shape({ skippedAtMs: placedAt, reason: errorLine })),
+  lastFault: nullable(shape({ taskId: anyInt, recordedAtMs: placedAt, error: errorLine })),
+  deliveryFault: nullable(shape({ recordedAtMs: placedAt, message: errorLine })),
+  timer: nullable(taskSummary),
+  execution: nullable(taskSummary),
+  // The target summary is the task summary without a placement time of its own.
+  target: nullable(shape({ taskId: placedAt, status: taskStatus, error: nullErrorLine, reason: nullErrorLine })),
+});
 
-function cronJobOrNull(value: unknown, what: string): CronOperatorJob | null {
-  return value === null ? null : cronJobView(value, what);
-}
+/** One listing row: the bounded subset of a job view that `list` renders. */
+const cronRowView = shape({
+  id: jobIdText, origin: sessionKeyText, name: nameLine, schedule: bodyLine, status: jobStatus, nextAtMs: cronTimestamp,
+});
 
-/** The create reply's required fields; a wrong shape fails the call instead of printing a success. */
+/** One bounded page of mapped-chat jobs, plus the chats a selector can name. */
+const cronListingView = shape({
+  origins: arrayOf(sessionKeyText),
+  // The producer pages `list` at its own row bound; `show` is unbounded by design.
+  jobs: arrayOf(cronRowView, CRON_OPERATOR_LIMITS.maxListRows),
+  total: integer(0),
+  nextOffset: optional(nullable(integer(0))),
+});
+
+/** A job view or `null` when the producer could not read it back after the change. */
+const cronJobOrNull = nullable(cronJobView);
+
+const cronCreateScheduledView = shape({
+  job: cronJobOrNull, jobId: jobIdText, nextAtMs: cronTimestamp, deduplicated: bool,
+});
+
+/** The create reply's required fields, per outcome. */
 function cronCreateOutcome(value: unknown, what: string): CronOperatorCreateOutcome {
-  const result = resultObject(value, what);
-  if (result.status === "unknown_origin") return { status: "unknown_origin" };
-  if (result.status !== "scheduled") unexpected(what);
-  const jobId = boundedId(result.jobId, CRON_OPERATOR_LIMITS.maxJobIdChars, what);
-  const nextAtMs = cronTimestamp(result.nextAtMs, what);
-  if (typeof result.deduplicated !== "boolean") unexpected(what);
-  return {
-    status: "scheduled",
-    job: cronJobOrNull(result.job, what),
-    jobId,
-    nextAtMs,
-    deduplicated: result.deduplicated,
-  };
+  const status = resultObject(value, what).status;
+  if (status === "unknown_origin") return { status: "unknown_origin" };
+  if (status !== "scheduled") unexpected(what);
+  return { status: "scheduled", ...cronCreateScheduledView(value, what) };
 }
+
+const cronCancelledView = shape({
+  job: cronJobOrNull,
+  withdrawn: optional(nullable(oneOf(["aborted", "already_placed", "settled", "not_found"] as const))),
+  abortError: optional(nullable(errorLine)),
+});
 
 /** The cancel reply's required fields, per outcome. */
 function cronCancelOutcome(value: unknown, what: string): CronOperatorCancelOutcome {
@@ -484,21 +484,12 @@ function cronCancelOutcome(value: unknown, what: string): CronOperatorCancelOutc
     case "already_terminal":
       return { status: "already_terminal", job: cronJobView(result.job, what) };
     case "cancelled": {
-      const withdrawn = result.withdrawn;
-      if (withdrawn !== null && withdrawn !== undefined
-        && withdrawn !== "aborted" && withdrawn !== "already_placed" && withdrawn !== "settled" && withdrawn !== "not_found") {
-        unexpected(what);
-      }
-      const abortError = result.abortError;
-      if (abortError !== null && abortError !== undefined
-        && (typeof abortError !== "string" || codePointCount(abortError) > CRON_OPERATOR_LIMITS.maxErrorLineChars)) {
-        unexpected(what);
-      }
+      const cancelled = cronCancelledView(value, what);
       return {
         status: "cancelled",
-        job: cronJobOrNull(result.job, what),
-        withdrawn: withdrawn ?? null,
-        abortError: abortError ?? null,
+        job: cancelled.job,
+        withdrawn: cancelled.withdrawn ?? null,
+        abortError: cancelled.abortError ?? null,
       };
     }
     default:
@@ -506,24 +497,54 @@ function cronCancelOutcome(value: unknown, what: string): CronOperatorCancelOutc
   }
 }
 
-function labelledRows<T>(key: string, what: string) {
-  return (value: unknown): T[] => {
-    const rows = resultObject(value, what)[key];
-    if (!Array.isArray(rows) || rows.some((entry) => {
-      const row = asObject(entry);
-      return row === undefined || typeof row.label !== "string" || typeof row.createdAtMs !== "number";
-    })) unexpected(what);
-    return rows as T[];
-  };
-}
+/** The revoke reply: the one closed set of outcomes, or the call fails. */
+const revokeResult = (what: string) => {
+  const check = shape({ result: oneOf(["revoked", "missing"] as const) });
+  return (value: unknown): { readonly result: LocalRevokeResult } => check(value, what);
+};
+
+/** One console listing: every row carries a label and a creation time; the rest is presentation. */
+const consoleRows = <T>(key: string): Decoder<T[]> => (value, what) => {
+  const rows = resultObject(value, what)[key];
+  if (!Array.isArray(rows) || rows.some((entry) => {
+    const row = asObject(entry);
+    return row === undefined || typeof row.label !== "string" || typeof row.createdAtMs !== "number";
+  })) unexpected(what);
+  return rows as T[];
+};
 
 /**
  * A result whose detailed shape is presentation data the terminal renders defensively; the
  * transport only requires the JSON object the server always sends.
  */
-function objectResult<T>(what: string) {
-  return (value: unknown): T => resultObject(value, what) as T;
-}
+const objectResult = <T>(what: string) => (value: unknown): T => resultObject(value, what) as T;
+
+/** One question admitted before this attachment and still open for this exact conversation. */
+const askQuestionView: Decoder<AskQuestionView> = (value, what) =>
+  validAskQuestionView(value) ? value : unexpected(what);
+
+/** Owner app-console refusals, printed as a fixed reason instead of a result. */
+const APP_PAIRING_REFUSALS = ["label-in-use", "device-limit", "pairing-limit", "invalid-label"] as const;
+const APP_SHORTCUT_REFUSALS = ["invalid-label", "label-in-use", "shortcut-limit"] as const;
+
+/** One host notice: an exact record id and one bounded, non-blank line of text. */
+const attachNoticeView = shape({
+  id: nonEmpty,
+  text: (value, what) => {
+    if (typeof value !== "string" || value.trim() === "" || value.length > LOCAL_PROTOCOL_LIMITS.maxNoticeTextChars) {
+      unexpected(what);
+    }
+    return value;
+  },
+});
+
+const attachHandshakeView = shape({
+  sessionKey: nonEmpty,
+  conversationId: anyInt,
+  tools: arrayOf(str),
+  questions: omitted(arrayOf(askQuestionView)),
+  notices: omitted(arrayOf(attachNoticeView, LOCAL_PROTOCOL_LIMITS.maxNoticeIds)),
+});
 
 function attachResult(value: unknown): LocalAttachResult {
   const what = "attach result";
@@ -531,19 +552,12 @@ function attachResult(value: unknown): LocalAttachResult {
   if (result.protocol !== LOCAL_PROTOCOL_VERSION) {
     throw new LocalGatewayError("unavailable", "local gateway protocol mismatch");
   }
-  if (typeof result.sessionKey !== "string" || result.sessionKey.length === 0
-    || !Number.isSafeInteger(result.conversationId)) unexpected(what);
-  const tools = result.tools;
-  if (!Array.isArray(tools) || tools.some((tool) => typeof tool !== "string")) unexpected(what);
-  const questions = result.questions ?? [];
-  if (!Array.isArray(questions) || questions.some((entry) => !validAskQuestionView(entry))) unexpected(what);
-  const notices = result.notices ?? [];
-  if (!Array.isArray(notices) || notices.length > LOCAL_PROTOCOL_LIMITS.maxNoticeIds) unexpected(what);
+  const attach = attachHandshakeView(result, what);
   return {
     protocol: LOCAL_PROTOCOL_VERSION,
-    sessionKey: result.sessionKey as string,
-    conversationId: result.conversationId as number,
-    tools: tools as string[],
+    sessionKey: attach.sessionKey,
+    conversationId: attach.conversationId,
+    tools: attach.tools,
     contextRefresh: result.contextRefresh === true,
     presets: result.presets === true,
     reload: result.reload === true,
@@ -551,14 +565,8 @@ function attachResult(value: unknown): LocalAttachResult {
     digest: result.digest === true,
     mcp: result.mcp === true,
     restart: result.restart === true,
-    questions: questions as AskQuestionView[],
-    notices: notices.map((entry) => {
-      const notice = asObject(entry);
-      if (notice === undefined || typeof notice.id !== "string" || notice.id.length === 0
-        || typeof notice.text !== "string" || notice.text.trim() === ""
-        || notice.text.length > LOCAL_PROTOCOL_LIMITS.maxNoticeTextChars) unexpected(what);
-      return { id: notice.id as string, text: notice.text as string };
-    }),
+    questions: attach.questions ?? [],
+    notices: attach.notices ?? [],
   };
 }
 
@@ -569,96 +577,39 @@ function attachResult(value: unknown): LocalAttachResult {
 export const LOCAL_RESULT_CHECKS: { readonly [M in LocalMethod]: (value: unknown) => LocalResult<M> } = Object.freeze({
   attach: attachResult,
   cronList: (value: unknown) => {
-    const what = "job listing";
-    const result = resultObject(value, what);
-    if (!Array.isArray(result.origins)
-      || result.origins.some((entry) => typeof entry !== "string"
-        || codePointCount(entry) === 0 || codePointCount(entry) > CRON_OPERATOR_LIMITS.maxSessionKeyChars)) {
-      unexpected(what);
-    }
-    // The producer pages `list` at its own row bound; `show` below is unbounded by design.
-    if (!Array.isArray(result.jobs) || result.jobs.length > CRON_OPERATOR_LIMITS.maxListRows) {
-      unexpected(what);
-    }
-    const total = result.total;
-    if (typeof total !== "number" || !Number.isSafeInteger(total) || total < 0) unexpected(what);
-    const nextOffset = result.nextOffset;
-    if (nextOffset !== null && nextOffset !== undefined
-      && (typeof nextOffset !== "number" || !Number.isSafeInteger(nextOffset) || nextOffset < 0)) unexpected(what);
-    return {
-      origins: result.origins as string[],
-      jobs: result.jobs.map((row) => {
-        const record = resultObject(row, what);
-        return {
-          id: boundedId(record.id, CRON_OPERATOR_LIMITS.maxJobIdChars, what),
-          origin: boundedId(record.origin, CRON_OPERATOR_LIMITS.maxSessionKeyChars, what),
-          name: projectedText(record.name, CRON_OPERATOR_LIMITS.maxNameChars, what),
-          schedule: projectedText(record.schedule, CRON_OPERATOR_LIMITS.maxMessageLineChars, what),
-          status: cronStatus(record.status, what) as CronOperatorRow["status"],
-          nextAtMs: cronTimestamp(record.nextAtMs, what),
-        };
-      }),
-      total,
-      nextOffset: nextOffset ?? null,
-    };
+    const listing = cronListingView(value, "job listing");
+    return { ...listing, nextOffset: listing.nextOffset ?? null };
   },
-  cronShow: (value: unknown) => {
-    // One exact job id can be recorded under several origins, so the producer caps nothing here.
-    const jobs = resultObject(value, "job listing").jobs;
-    if (!Array.isArray(jobs)) unexpected("job listing");
-    return { jobs: jobs.map((job) => cronJobView(job, "job listing")) };
-  },
+  // One exact job id can be recorded under several origins, so the producer caps nothing here.
+  cronShow: (value: unknown) => shape({ jobs: arrayOf(cronJobView) })(value, "job listing"),
   cronDiagnose: (value: unknown) => cronDiagnostic(value),
   cronCreate: (value: unknown) => cronCreateOutcome(value, "job result"),
   cronCancel: (value: unknown) => cronCancelOutcome(value, "job result"),
   appPair: (value: unknown) => {
     const what = "pairing result";
     const result = resultObject(value, what);
-    if (typeof result.refused === "string") {
-      if (result.refused !== "label-in-use" && result.refused !== "device-limit"
-        && result.refused !== "pairing-limit" && result.refused !== "invalid-label") unexpected(what);
-      return { refused: result.refused as AppPairingRefusal };
-    }
-    if (typeof result.code !== "string" || typeof result.expiresAtMs !== "number") unexpected(what);
-    return { code: result.code, expiresAtMs: result.expiresAtMs };
+    if (typeof result.refused === "string") return { refused: oneOf(APP_PAIRING_REFUSALS)(result.refused, what) };
+    return { code: str(result.code, what), expiresAtMs: num(result.expiresAtMs, what) };
   },
-  appDevices: (value: unknown) => ({ devices: labelledRows<AppDeviceListing>("devices", "device listing")(value) }),
+  appDevices: (value: unknown) => ({ devices: consoleRows<AppDeviceListing>("devices")(value, "device listing") }),
   appRevoke: revokeResult("revoke result"),
   appShortcutAdd: (value: unknown) => {
     const what = "shortcut result";
     const result = resultObject(value, what);
-    if (typeof result.refused === "string") {
-      if (result.refused !== "invalid-label" && result.refused !== "label-in-use"
-        && result.refused !== "shortcut-limit") unexpected(what);
-      return { refused: result.refused as AppShortcutRefusal };
-    }
-    if (typeof result.token !== "string" || typeof result.label !== "string"
-      || typeof result.createdAtMs !== "number") unexpected(what);
-    return { label: result.label, token: result.token, createdAtMs: result.createdAtMs };
+    if (typeof result.refused === "string") return { refused: oneOf(APP_SHORTCUT_REFUSALS)(result.refused, what) };
+    return { label: str(result.label, what), token: str(result.token, what), createdAtMs: num(result.createdAtMs, what) };
   },
   appShortcutList: (value: unknown) => ({
-    shortcuts: labelledRows<AppShortcutListing>("shortcuts", "shortcut listing")(value),
+    shortcuts: consoleRows<AppShortcutListing>("shortcuts")(value, "shortcut listing"),
   }),
   appShortcutRevoke: revokeResult("shortcut revoke result"),
   watch: objectResult<LocalEmpty>("watch result"),
-  submit: (value: unknown) => ({ id: safeId(resultObject(value, "submission").id, "submission") }),
-  submitAttachment: (value: unknown) => {
-    const what = "attachment submission";
-    const result = resultObject(value, what);
-    const id = result.id;
-    if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1) unexpected(what);
-    const attachment = asObject(result.attachment);
-    const relativePath = attachment?.relativePath;
-    const bytes = attachment?.bytes;
-    if (typeof relativePath !== "string" || relativePath.length === 0
-      || typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes < 0) unexpected(what);
-    return { id, attachment: { relativePath, bytes } };
-  },
-  submissionStatus: (value: unknown) => {
-    const status = resultObject(value, "submission status").status;
-    if (typeof status !== "string") unexpected("submission status");
-    return { status };
-  },
+  submit: (value: unknown) => shape({ id: anyInt })(value, "submission"),
+  submitAttachment: (value: unknown) => shape({
+    id: integer(1),
+    attachment: shape({ relativePath: nonEmpty, bytes: integer(0) }),
+  })(value, "attachment submission"),
+  submissionStatus: (value: unknown) => shape({ status: str })(value, "submission status"),
   answer: (value: unknown) => {
     const result = resultObject(value, "answer");
     if (typeof result.text !== "string") unexpected("answer");
@@ -785,6 +736,29 @@ export function requireObject(value: unknown): Record<string, unknown> {
   const record = asObject(value);
   if (record === undefined) throw new LocalRequestError("invalid", "request parameters must be an object");
   return record;
+}
+
+/**
+ * A request's parameters as a strict record: they must be the object the protocol declares and
+ * carry no field the handler does not read, so a stray selector is refused instead of ignored.
+ */
+export function strictParams(raw: unknown, allowed: readonly string[]): Record<string, unknown> {
+  const params = requireObject(raw);
+  for (const key of Object.keys(params)) {
+    if (!allowed.includes(key)) throw new LocalRequestError("invalid", "request has an unsupported field");
+  }
+  return params;
+}
+
+/** A request whose `params` the wire may leave out; both spellings of "not sent" are `{}`. */
+export function optionalParams(raw: unknown, allowed: readonly string[]): Record<string, unknown> {
+  return strictParams(raw ?? {}, allowed);
+}
+
+/** A request that carries no parameters of its own. */
+export function emptyParams(raw: unknown): LocalEmpty {
+  optionalParams(raw, []);
+  return {};
 }
 
 export function requireString(record: Record<string, unknown>, key: string, maxChars: number): string {

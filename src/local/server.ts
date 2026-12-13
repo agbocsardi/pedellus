@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { Context } from "@earendil-works/chord";
 import { withCancel, withTelemetry } from "@earendil-works/chord/context";
-import type { TelemetryContext } from "@earendil-works/pi-telemetry";
+import type { TelemetryContext, TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { journalEvent, journalTelemetry, observeOperation } from "../observability.js";
 import type { Conversation, ConversationId, Cursor, EntryId, Tx } from "@earendil-works/pi-durable";
 import type { HistoryEpisodeQuery } from "../history/episodes.js";
@@ -12,6 +12,7 @@ import type { BackgroundStatus } from "../background-status.js";
 import type { HistoryQuery } from "../history/index.js";
 import type { MemoryDigestStatusView, MemoryDigestWriter } from "../history/memory-digest.js";
 import type { MediaStore } from "../media/attachments.js";
+import type { AppConsole } from "../channels/app.js";
 import {
   LocalAttachmentError,
   prepareLocalAttachment,
@@ -28,6 +29,7 @@ import {
   inProcessTerminalConversation,
   projectEntry,
   type TerminalEntryQuery,
+  type TerminalInput,
   type TerminalSettlement,
   type TerminalSubmission,
   type TerminalWatch,
@@ -38,14 +40,16 @@ import {
   LocalGatewayError,
   LocalRequestError,
   conversationToken,
+  emptyParams,
   errorBody,
   noticeIds,
   optionalCursor,
+  optionalParams,
   optionalString,
   parseRequestLine,
   requireInteger,
-  requireObject,
   requireString,
+  strictParams,
   isLocalOperatorMethod,
   type LocalOperatorMethod,
   type LocalRequestEnvelope,
@@ -69,6 +73,12 @@ interface AttachedRequest {
 function revokeOutcome(result: LocalRevokeResult | "invalid-label"): LocalRevokeResult {
   if (result === "invalid-label") throw new LocalRequestError("invalid", "label is not accepted");
   return result;
+}
+
+/** One optional owner console: absent means this gateway was opened without that capability. */
+function consoleOrRefuse<T>(value: T | undefined, refusal: string): T {
+  if (value === undefined) throw new LocalRequestError("unavailable", refusal);
+  return value;
 }
 
 export interface LocalGatewayHostOptions {
@@ -340,24 +350,13 @@ class LocalConnection {
   /** One handler per operator method; the table's type makes a missing or mistyped method a compile error. */
   private readonly operatorHandlers: { readonly [M in LocalOperatorMethod]: (params: unknown) => Promise<LocalResult<M>> } = {
     cronList: async (raw) => {
-      const params = requireObject(raw ?? {});
-      onlyKeys(params, ["offset"]);
+      const params = optionalParams(raw, ["offset"]);
       const offset = params.offset === undefined ? 0 : requireInteger(params, "offset", 0, Number.MAX_SAFE_INTEGER);
       return this.cronOperator().list(this.scope.context, offset);
     },
-    cronShow: async (raw) => {
-      const params = requireObject(raw);
-      onlyKeys(params, ["id"]);
-      return {
-        jobs: await this.cronOperator().show(
-          requireString(params, "id", CRON_OPERATOR_LIMITS.maxJobIdChars),
-          this.scope.context,
-        ),
-      };
-    },
+    cronShow: async (raw) => ({ jobs: await this.cronOperator().show(jobIdParam(raw), this.scope.context) }),
     cronDiagnose: async (raw) => {
-      const params = requireObject(raw);
-      onlyKeys(params, ["id", "runTaskId"]);
+      const params = strictParams(raw, ["id", "runTaskId"]);
       return this.cronOperator().diagnose(
         requireString(params, "id", CRON_OPERATOR_LIMITS.maxJobIdChars),
         requireInteger(params, "runTaskId", 1, LOCAL_PROTOCOL_LIMITS.maxEntryId),
@@ -365,55 +364,34 @@ class LocalConnection {
       );
     },
     cronCreate: async (raw) => {
-      const params = requireObject(raw);
-      onlyKeys(params, ["origin", "request"]);
-      const operator = this.cronOperator();
+      const params = strictParams(raw, ["origin", "request"]);
       const origin = requireString(params, "origin", CRON_OPERATOR_LIMITS.maxSessionKeyChars);
       try {
-        return await operator.create(origin, params.request, this.scope.context);
+        return await this.cronOperator().create(origin, params.request, this.scope.context);
       } catch (error) {
         // A refused request carries the host's own fixed text; it reached no scheduling commit.
         if (error instanceof CronOperatorInputError) throw new LocalRequestError("invalid", error.message);
         throw error;
       }
     },
-    cronCancel: async (raw) => {
-      const params = requireObject(raw);
-      onlyKeys(params, ["id"]);
-      return this.cronOperator().cancel(
-        requireString(params, "id", CRON_OPERATOR_LIMITS.maxJobIdChars),
-        this.scope.context,
-      );
-    },
+    cronCancel: async (raw) => this.cronOperator().cancel(jobIdParam(raw), this.scope.context),
     appPair: async (raw) => {
-      const params = requireObject(raw ?? {});
-      onlyKeys(params, ["label"]);
-      const label = params.label === undefined ? undefined : requireString(params, "label", 40);
-      return this.appConsole().pair(label);
+      const params = optionalParams(raw, ["label"]);
+      return this.appConsole().pair(optionalLabel(params));
     },
     appDevices: async (raw) => {
-      onlyKeys(requireObject(raw ?? {}), []);
+      emptyParams(raw);
       return { devices: await this.appConsole().devices() };
     },
-    appRevoke: async (raw) => {
-      const params = requireObject(raw);
-      onlyKeys(params, ["label"]);
-      return { result: revokeOutcome(await this.appConsole().revoke(requireString(params, "label", 40))) };
-    },
-    appShortcutAdd: async (raw) => {
-      const params = requireObject(raw ?? {});
-      onlyKeys(params, ["label"]);
-      return this.appConsole().shortcutAdd(requireString(params, "label", 40));
-    },
+    appRevoke: async (raw) => ({ result: revokeOutcome(await this.appConsole().revoke(labelParam(raw))) }),
+    appShortcutAdd: async (raw) => this.appConsole().shortcutAdd(labelParam(raw, true)),
     appShortcutList: async (raw) => {
-      onlyKeys(requireObject(raw ?? {}), []);
+      emptyParams(raw);
       return { shortcuts: await this.appConsole().shortcuts() };
     },
-    appShortcutRevoke: async (raw) => {
-      const params = requireObject(raw);
-      onlyKeys(params, ["label"]);
-      return { result: revokeOutcome(await this.appConsole().shortcutRevoke(requireString(params, "label", 40))) };
-    },
+    appShortcutRevoke: async (raw) => ({
+      result: revokeOutcome(await this.appConsole().shortcutRevoke(labelParam(raw))),
+    }),
   };
 
   /** One handler per attached-conversation method; each runs only after a successful attach. */
@@ -425,8 +403,7 @@ class LocalConnection {
     submitAttachment: async (raw) => this.submitAttachment(raw),
     submissionStatus: async (raw) => this.submissionStatus(raw),
     answer: async (raw, { surface }) => {
-      const params = requireObject(raw);
-      onlyKeys(params, ["entryId"]);
+      const params = strictParams(raw, ["entryId"]);
       return surface.answer(requireInteger(params, "entryId", 1, LOCAL_PROTOCOL_LIMITS.maxEntryId), this.scope.context);
     },
     status: async (_raw, { surface, sessionKey }) => {
@@ -445,20 +422,12 @@ class LocalConnection {
     ackNotices: async (raw) => {
       // The CLI prints the notices carried by its attach, then acknowledges exactly those records.
       // A failed acknowledgement leaves them pending, so a later attach repeats rather than loses them.
-      const params = requireObject(raw);
-      onlyKeys(params, ["ids"]);
-      await this.ackHostNotices(noticeIds(params.ids));
+      await this.ackHostNotices(noticeIds(strictParams(raw, ["ids"]).ids));
       return {};
     },
     entries: async (raw, { surface }) => {
-      const params = requireObject(raw);
-      onlyKeys(params, ["query", "limit", "cursor"]);
-      return surface.entries(
-        entryQuery(params.query),
-        requireInteger(params, "limit", 1, LOCAL_PROTOCOL_LIMITS.maxEntryPage),
-        optionalCursor(params, "cursor") as Cursor | undefined,
-        this.scope.context,
-      );
+      const selector = pageParams(strictParams(raw, ["query", "limit", "cursor"]));
+      return surface.entries(selector.query, selector.limit, selector.cursor, this.scope.context);
     },
     compact: async (_raw, { surface }) => ({ taskId: await surface.compact(this.scope.context) }),
     abort: async (_raw, { surface }) => {
@@ -467,7 +436,7 @@ class LocalConnection {
     },
     reset: async (_raw, { sessionKey }) => this.options.gateway.resetSession(sessionKey, this.scope.context),
     restart: async (raw, { requestId }) => {
-      onlyKeys(requireObject(raw ?? {}), []);
+      emptyParams(raw);
       if (!this.options.restart?.supported) {
         throw new LocalRequestError("unavailable", "gateway process restart is unavailable on this host");
       }
@@ -491,13 +460,11 @@ class LocalConnection {
     },
     listModels: async (_raw, { sessionKey }) => this.options.gateway.listModels(sessionKey, this.scope.context),
     selectModel: async (raw, { sessionKey }) => {
-      const params = requireObject(raw);
-      onlyKeys(params, ["selection"]);
+      const params = strictParams(raw, ["selection"]);
       return this.options.gateway.selectModel(sessionKey, modelSelection(params.selection), this.scope.context);
     },
     selectModelPreset: async (raw, { sessionKey }) => {
-      const params = requireObject(raw);
-      onlyKeys(params, ["name"]);
+      const params = strictParams(raw, ["name"]);
       return this.options.gateway.selectModelPreset(
         sessionKey,
         requireString(params, "name", LOCAL_PROTOCOL_LIMITS.maxLabelChars),
@@ -505,7 +472,7 @@ class LocalConnection {
       );
     },
     reloadModels: async (raw) => {
-      onlyKeys(requireObject(raw ?? {}), []);
+      emptyParams(raw);
       if (typeof this.options.gateway.reloadModels !== "function") {
         throw new LocalRequestError("unavailable", "live model reload is unavailable on this host");
       }
@@ -518,12 +485,11 @@ class LocalConnection {
       return this.options.gateway.refreshContext(sessionKey, this.scope.context);
     },
     mcpList: async (raw) => {
-      onlyKeys(requireObject(raw ?? {}), []);
+      emptyParams(raw);
       return { listing: await this.mcpAdmin().list(this.scope.context) };
     },
     mcpCallback: async (raw, { sessionKey }) => {
-      const params = requireObject(raw);
-      onlyKeys(params, ["text"]);
+      const params = strictParams(raw, ["text"]);
       return this.mcpAdmin().submitCallback(sessionKey, requireString(params, "text", 8_192), this.scope.context);
     },
     digestStart: async () => this.options.gateway.memoryDigest.start(this.digestWriter(), this.scope.context),
@@ -544,13 +510,11 @@ class LocalConnection {
       return projected;
     },
     historySearch: async (raw) => {
-      const params = requireObject(raw);
-      onlyKeys(params, ["query"]);
+      const params = strictParams(raw, ["query"]);
       return this.options.gateway.historySearch(historyQuery(params.query), this.scope.context);
     },
     historyEpisodes: async (raw, { sessionKey }) => {
-      const params = requireObject(raw);
-      onlyKeys(params, ["session", "query"]);
+      const params = strictParams(raw, ["session", "query"]);
       return this.options.gateway.listHistoryEpisodes(
         historySession(params.session, sessionKey),
         episodeQuery(params.query),
@@ -558,8 +522,7 @@ class LocalConnection {
       );
     },
     historyEpisode: async (raw, { sessionKey }) => {
-      const params = requireObject(raw);
-      onlyKeys(params, ["session", "startEntryId"]);
+      const params = strictParams(raw, ["session", "startEntryId"]);
       const episode = await this.options.gateway.historyEpisode(
         historySession(params.session, sessionKey),
         requireInteger(params, "startEntryId", 1, LOCAL_PROTOCOL_LIMITS.maxEntryId),
@@ -569,13 +532,13 @@ class LocalConnection {
       return episode ?? null;
     },
     historyEntries: async (raw, { sessionKey }) => {
-      const params = requireObject(raw);
-      onlyKeys(params, ["session", "query", "limit", "cursor"]);
+      const params = strictParams(raw, ["session", "query", "limit", "cursor"]);
+      const selector = pageParams(params);
       const page = await this.options.gateway.historyEntries(
         historySession(params.session, sessionKey),
-        entryQuery(params.query),
-        requireInteger(params, "limit", 1, LOCAL_PROTOCOL_LIMITS.maxEntryPage),
-        optionalCursor(params, "cursor") as Cursor | undefined,
+        selector.query,
+        selector.limit,
+        selector.cursor,
         this.scope.context,
       );
       return {
@@ -590,8 +553,7 @@ class LocalConnection {
     if (this.gatewayConversation !== undefined) {
       throw new LocalRequestError("invalid", "connection is already attached");
     }
-    const record = params === undefined ? {} : requireObject(params);
-    onlyKeys(record, ["conversation"]);
+    const record = optionalParams(params, ["conversation"]);
     const token = conversationToken(record.conversation);
     const sessionKey = `cli:${token}`;
     const conversation = await this.options.gateway.conversationFor(sessionKey, this.scope.context);
@@ -705,11 +667,7 @@ class LocalConnection {
    * opened without an on-disk configuration file, so it has nothing to write.
    */
   private mcpAdmin(): GatewayMcpAdmin {
-    const admin = this.options.gateway.mcpAdmin;
-    if (admin === undefined) {
-      throw new LocalRequestError("unavailable", "MCP management is unavailable in this gateway");
-    }
-    return admin;
+    return consoleOrRefuse(this.options.gateway.mcpAdmin, "MCP management is unavailable in this gateway");
   }
 
   /**
@@ -717,11 +675,7 @@ class LocalConnection {
    * an origin or an owner: it only names a mapped chat. Absent means cron is disabled here.
    */
   private cronOperator(): CronOperator {
-    const operator = this.options.gateway.cronOperator;
-    if (operator === undefined) {
-      throw new LocalRequestError("unavailable", "scheduling is not enabled in this gateway");
-    }
-    return operator;
+    return consoleOrRefuse(this.options.gateway.cronOperator, "scheduling is not enabled in this gateway");
   }
 
   /**
@@ -729,12 +683,8 @@ class LocalConnection {
    * this terminal never creates a device or a pairing code itself. Absent means the app channel is
    * not running (or not configured) in this gateway.
    */
-  private appConsole(): import("../channels/app.js").AppConsole {
-    const console = this.options.gateway.appConsole?.console();
-    if (console === undefined) {
-      throw new LocalRequestError("unavailable", "the app channel is not running in this gateway");
-    }
-    return console;
+  private appConsole(): AppConsole {
+    return consoleOrRefuse(this.options.gateway.appConsole?.console(), "the app channel is not running in this gateway");
   }
 
   /** The attached conversation is the digest origin; no other conversation is addressable here. */
@@ -762,15 +712,22 @@ class LocalConnection {
 
   private async submit(params: unknown): Promise<{ readonly id: number }> {
     if (this.surface === undefined) throw new LocalRequestError("unavailable", "attach must be the first request");
-    const record = params === undefined ? {} : requireObject(params);
-    onlyKeys(record, ["content"]);
+    const record = optionalParams(params, ["content"]);
     const content = requireString(record, "content", LOCAL_PROTOCOL_LIMITS.maxInputChars);
-    return observeOperation("gateway.local.submit", { "conversation.id": this.gatewayConversation!.id }, async (span) => {
-      const submission = await this.surface!.submit(content, withTelemetry(span, this.scope.context));
-      this.submissions.set(submission.id, submission);
-      this.observe(submission, span);
-      return { id: submission.id };
-    });
+    return observeOperation("gateway.local.submit", { "conversation.id": this.gatewayConversation!.id }, async (span) => ({
+      id: (await this.admit(content, span)).id,
+    }));
+  }
+
+  /**
+   * Admit one input on the attached surface and start observing its settlement. The submission is
+   * durably the gateway's; this only tracks it for the local `submissionStatus`/`settled` reply.
+   */
+  private async admit(content: TerminalInput, span: TelemetrySpan): Promise<TerminalSubmission> {
+    const submission = await this.surface!.submit(content, withTelemetry(span, this.scope.context));
+    this.submissions.set(submission.id, submission);
+    this.observe(submission, span);
+    return submission;
   }
 
   /**
@@ -785,8 +742,7 @@ class LocalConnection {
     if (ingress === undefined) {
       throw new LocalRequestError("unavailable", "local attachments are not configured");
     }
-    const record = requireObject(params);
-    onlyKeys(record, ["path", "content"]);
+    const record = strictParams(params, ["path", "content"]);
     const path = requireString(record, "path", LOCAL_PROTOCOL_LIMITS.maxAttachmentPathChars);
     const content = optionalString(record, "content", LOCAL_PROTOCOL_LIMITS.maxInputChars);
 
@@ -808,9 +764,7 @@ class LocalConnection {
     }
 
     return observeOperation("gateway.local.submit", { "conversation.id": this.gatewayConversation!.id }, async (span) => {
-      const submission = await this.surface!.submit(prepared.content, withTelemetry(span, this.scope.context));
-      this.submissions.set(submission.id, submission);
-      this.observe(submission, span);
+      const submission = await this.admit(prepared.content, span);
       return {
         id: submission.id,
         attachment: { relativePath: prepared.relativePath, bytes: prepared.bytes },
@@ -842,8 +796,7 @@ class LocalConnection {
   }
 
   private async submissionStatus(params: unknown): Promise<{ readonly status: string }> {
-    const record = requireObject(params);
-    onlyKeys(record, ["id"]);
+    const record = strictParams(params, ["id"]);
     const id = requireInteger(record, "id", 1, LOCAL_PROTOCOL_LIMITS.maxEntryId);
     const cached = this.settled.get(id);
     if (cached !== undefined) return { status: cached.status };
@@ -885,15 +838,32 @@ function historySession(value: unknown, fallback: string): string {
   return value;
 }
 
-function onlyKeys(record: Record<string, unknown>, allowed: readonly string[]): void {
-  for (const key of Object.keys(record)) {
-    if (!allowed.includes(key)) throw new LocalRequestError("invalid", "request has an unsupported field");
-  }
+/** One exact cron job id selector, shared by the operator reads that name a job. */
+function jobIdParam(raw: unknown): string {
+  return requireString(strictParams(raw, ["id"]), "id", CRON_OPERATOR_LIMITS.maxJobIdChars);
+}
+
+/** One console label selector, bounded exactly like the console's own label check. */
+function labelParam(raw: unknown, optional = false): string {
+  return requireString(optional ? optionalParams(raw, ["label"]) : strictParams(raw, ["label"]), "label", 40);
+}
+
+/** The console's optional label: absent keeps the console's own default. */
+function optionalLabel(params: Record<string, unknown>): string | undefined {
+  return params.label === undefined ? undefined : requireString(params, "label", 40);
+}
+
+/** One bounded entry-page selector, shared by the attached and history entry reads. */
+function pageParams(params: Record<string, unknown>) {
+  return {
+    query: entryQuery(params.query),
+    limit: requireInteger(params, "limit", 1, LOCAL_PROTOCOL_LIMITS.maxEntryPage),
+    cursor: optionalCursor(params, "cursor") as Cursor | undefined,
+  };
 }
 
 function modelSelection(value: unknown): GatewayModelSelectionRequest {
-  const record = requireObject(value);
-  onlyKeys(record, ["provider", "modelId", "thinkingLevel"]);
+  const record = strictParams(value, ["provider", "modelId", "thinkingLevel"]);
   const provider = requireString(record, "provider", LOCAL_PROTOCOL_LIMITS.maxLabelChars);
   const modelId = requireString(record, "modelId", LOCAL_PROTOCOL_LIMITS.maxLabelChars);
   if (record.thinkingLevel === undefined) return { provider, modelId };
@@ -906,8 +876,7 @@ function modelSelection(value: unknown): GatewayModelSelectionRequest {
 
 function entryQuery(value: unknown): TerminalEntryQuery {
   if (value === undefined) return {};
-  const record = requireObject(value);
-  onlyKeys(record, ["minEntryId", "maxEntryId", "order"]);
+  const record = strictParams(value, ["minEntryId", "maxEntryId", "order"]);
   const order = record.order;
   if (order !== undefined && order !== "ascending" && order !== "descending") {
     throw new LocalRequestError("invalid", "query order is not accepted");
@@ -924,8 +893,7 @@ function entryQuery(value: unknown): TerminalEntryQuery {
 }
 
 function historyQuery(value: unknown): HistoryQuery {
-  const record = requireObject(value);
-  onlyKeys(record, ["text", "scope", "roles", "limit", "cursor"]);
+  const record = strictParams(value, ["text", "scope", "roles", "limit", "cursor"]);
   const scope = record.scope;
   if (scope !== undefined && scope !== "messages" && scope !== "tools" && scope !== "all") {
     throw new LocalRequestError("invalid", "search scope is not accepted");
@@ -951,8 +919,7 @@ function historyQuery(value: unknown): HistoryQuery {
 
 function episodeQuery(value: unknown): HistoryEpisodeQuery {
   if (value === undefined) return {};
-  const record = requireObject(value);
-  onlyKeys(record, ["limit", "before"]);
+  const record = strictParams(value, ["limit", "before"]);
   return {
     ...(record.limit === undefined ? {} : { limit: requireInteger(record, "limit", 1, 50) }),
     ...(record.before === undefined
