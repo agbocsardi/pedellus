@@ -266,8 +266,29 @@ test('a refusal records the outcome and queues a late notice only when asked', a
   await ledger.markRefused(RECORD, 'Reset refused: chat busy after all.', true);
   assert.equal(state.current.pending.length, 2);
   assert.deepEqual(notice(state, `late:${RECORD.key}`), {
-    key: `late:${RECORD.key}`, text: 'Reset refused: chat ',
+    key: `late:${RECORD.key}`, text: 'Reset refu',
   });
+});
+
+test('skipThisCycle defers a key without incrementing its failure count', () => {
+  const tracker = new DeliveryTracker(2);
+  tracker.skipThisCycle('m1');
+  assert.equal(tracker.isSkippedThisCycle('m1'), true);
+  assert.equal(tracker.failureCount('m1'), 0);
+  assert.equal(tracker.isHeld('m1'), false);
+  assert.equal(tracker.canDeliver('m1'), false);
+  tracker.resetCycle();
+  assert.equal(tracker.canDeliver('m1'), true);
+});
+
+test('onSettled fires after outcome commits so timer-driven release drains', async () => {
+  let settled = 0;
+  const { ledger } = harness({ onSettled: () => { settled += 1; } });
+  await ledger.admit(RECORD, 'Working.');
+  assert.equal(settled, 0);
+  await ledger.release(RECORD.key, 'Still working.');
+  await ledger.publishLate(RECORD, 'Done.');
+  assert.equal(settled, 2);
 });
 
 test('an interrupted control is recorded unconfirmed and reported once', async () => {

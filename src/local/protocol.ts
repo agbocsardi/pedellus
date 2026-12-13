@@ -750,9 +750,9 @@ export function strictParams(raw: unknown, allowed: readonly string[]): Record<s
   return params;
 }
 
-/** A request whose `params` the wire may leave out; both spellings of "not sent" are `{}`. */
+/** A request whose `params` the wire may omit; `undefined` becomes `{}`, while `null` is refused. */
 export function optionalParams(raw: unknown, allowed: readonly string[]): Record<string, unknown> {
-  return strictParams(raw ?? {}, allowed);
+  return strictParams(raw === undefined ? {} : raw, allowed);
 }
 
 /** A request that carries no parameters of its own. */
