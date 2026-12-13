@@ -90,8 +90,8 @@ export function FirstRun({ store, conn }: { store: Store; conn: Connection }) {
         <div className="avatar-slot big">
           <Avatar state={busy ? "thinking" : "idle"} />
         </div>
-        <h1>Pedellus</h1>
-        <p className="lede">Enter the one-time code from your host to pair this device.</p>
+        <h1>Welcome to Pedellus</h1>
+        <p className="lede">Enter the one-time code from your gateway to pair this device.</p>
         {showHint && <p className="hint">{HINT}</p>}
         <label htmlFor="pair-code">Pairing code</label>
         <input

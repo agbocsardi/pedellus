@@ -109,8 +109,8 @@ struct ChatView: View {
                                 model.selectedThread.origin == nil && model.liveStatus == .online {
                                 VStack(spacing: 6) {
                                     Image(systemName: "bubble.left").font(.title2).foregroundStyle(palette.accent)
-                                    Text("Start a conversation").font(.headline)
-                                    Text("Write a message below to get started.").font(.callout)
+                                    Text("What’s on your mind?").font(.system(.title3, design: .serif))
+                                    Text("Write a message whenever you’re ready.").font(.callout)
                                         .foregroundStyle(palette.secondaryInk)
                                 }
                                 .multilineTextAlignment(.center)

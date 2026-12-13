@@ -153,6 +153,28 @@ svg {
 /* SF Rounded on Apple platforms for the few display lines only */
 .who h1,
 .empty h2,
+/* Keep the invitation palette local to pairing. */
+.card.pair {
+  --card: #fffaeb;
+  --bg: #faf6e9;
+  --accent: #48683d;
+  --color-primary-foreground: #fffaeb;
+  --muted-ink: #646a58;
+}
+@media (prefers-color-scheme: dark) {
+  .card.pair {
+    --card: #293831;
+    --bg: #1d2924;
+    --accent: #b3cd98;
+    --color-primary-foreground: #1d2924;
+    --muted-ink: #bdc7b5;
+  }
+}
+.card.pair h1, .empty h2 {
+  font-family: Georgia, serif;
+  font-weight: 500;
+  letter-spacing: -.035em;
+}
 .card h1 {
   font-family: ui-rounded, var(--font-sans);
 }
@@ -1154,9 +1176,7 @@ input#pair-code {
 }
 .empty h2 {
   margin: 14px 0 0;
-  font-size: 1.3rem;
-  font-weight: 650;
-  letter-spacing: -0.01em;
+  font-size: 1.4rem;
 }
 .empty p {
   margin: 0;

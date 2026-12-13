@@ -128,8 +128,8 @@ export const MessageList = memo(function MessageList({
           </div>
           <h2>{title}</h2>
           <p>{archived ? "No messages in this thread." : main
-            ? "One ongoing thread with your agent. Ask anything to get started."
-            : "A fresh conversation with your agent."}</p>
+            ? "What’s on your mind? Write a message whenever you’re ready."
+            : "Write the first message in this thread."}</p>
         </div>
       )}
       {rows.map((r, i) =>

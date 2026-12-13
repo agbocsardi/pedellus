@@ -4,6 +4,7 @@ struct PairingView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
     @FocusState private var focusedField: Field?
 
     private enum Field: Hashable {
@@ -14,17 +15,18 @@ struct PairingView: View {
 
     var body: some View {
         @Bindable var model = model
+        let invitation = InvitationColors(scheme)
 
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 18) {
                     ZStack {
                         Circle()
-                            .fill(palette.accent.opacity(0.08))
+                            .fill(invitation.moss.opacity(0.10))
                             .frame(width: 132, height: 132)
                         Circle()
                             .trim(from: 0, to: CGFloat(model.pairingCode.count) / 8)
-                            .stroke(palette.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                            .stroke(invitation.moss, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                             .frame(width: 132, height: 132)
                             .rotationEffect(.degrees(-90))
                             .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.pairingCode.count)
@@ -36,15 +38,11 @@ struct PairingView: View {
                     .padding(.bottom, 4)
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("YOUR PERSONAL COMPANION")
-                            .font(Typography.eyebrow)
-                            .tracking(1.3)
-                            .foregroundStyle(palette.secondaryInk)
                         Text("Welcome to Pedellus")
                             .font(Typography.pairingTitle)
                             .foregroundStyle(palette.ink)
                             .textSelection(.enabled)
-                        Text("Connect to your private gateway to pick up your conversations on this iPhone.")
+                        Text("Pair this iPhone with your gateway to pick up your conversations.")
                             .font(.subheadline)
                             .foregroundStyle(palette.secondaryInk)
                             .fixedSize(horizontal: false, vertical: true)
@@ -102,7 +100,7 @@ struct PairingView: View {
                 .padding(18)
                 .background(
                     RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .fill(palette.card)
+                        .fill(invitation.card)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 24, style: .continuous)
@@ -116,15 +114,15 @@ struct PairingView: View {
                         HStack(spacing: 8) {
                             if model.isPairing {
                                 ProgressView()
-                                    .tint(palette.accentInk)
+                                    .tint(invitation.onMoss)
                             }
                             Text(model.isPairing ? "Connecting…" : "Connect securely")
                                 .font(.body.weight(.semibold))
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
-                        .foregroundStyle(palette.accentInk)
-                        .background(Capsule().fill(palette.accent))
+                        .foregroundStyle(invitation.onMoss)
+                        .background(Capsule().fill(invitation.moss))
                     }
                     .buttonStyle(.plain)
                     .disabled(model.isPairing)
@@ -160,7 +158,7 @@ struct PairingView: View {
                             .foregroundStyle(palette.ink)
                             .background(
                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .fill(palette.card)
+                                    .fill(invitation.card)
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -195,7 +193,7 @@ struct PairingView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
-        .background(palette.background)
+        .background(invitation.paper)
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
                 Button("Previous field", systemImage: "chevron.up") {

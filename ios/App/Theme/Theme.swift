@@ -96,12 +96,29 @@ struct Palette: Sendable {
     var headerRule: Color { border.opacity(0.7) }
 }
 
+// Only the invitation uses paper and moss. Conversation colors and avatar
+// materials continue to follow the user's chat palette.
+struct InvitationColors {
+    let paper: Color
+    let card: Color
+    let moss: Color
+    let onMoss: Color
+
+    init(_ scheme: ColorScheme) {
+        let night = scheme == .dark
+        paper = Color(hex: night ? 0x1D2924 : 0xFAF6E9)
+        card = Color(hex: night ? 0x293831 : 0xFFFAEB)
+        moss = Color(hex: night ? 0xB3CD98 : 0x48683D)
+        onMoss = Color(hex: night ? 0x1D2924 : 0xFFFAEB)
+    }
+}
+
 extension EnvironmentValues {
     @Entry var palette: Palette = .light
 }
 
 enum Typography {
-    static let pairingTitle = Font.system(.title2, design: .rounded, weight: .semibold)
+    static let pairingTitle = Font.system(.title, design: .serif, weight: .medium)
     static let sheetTitle = Font.system(.title2, design: .rounded, weight: .semibold)
     static let headerTitle = Font.system(.headline, design: .rounded, weight: .semibold)
     static let prose = Font.system(.body, design: .default)
