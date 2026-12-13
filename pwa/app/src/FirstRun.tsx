@@ -64,8 +64,8 @@ export function FirstRun({ store, conn }: { store: Store; conn: Connection }) {
         return;
       }
       if (res.status === 400) setError("That code or label isn’t valid.");
-      else if (res.status === 401) setError("Wrong or expired code. Print a fresh one on the host.");
-      else if (res.status === 429) setError("Too many attempts — wait a minute and try again.");
+      else if (res.status === 401) setError("That code didn’t work. Get a new one from your gateway and try again.");
+      else if (res.status === 429) setError("Too many attempts. Wait a minute and try again.");
       else setError(`Pairing failed (${res.status}).`);
     } catch {
       setError("Can’t reach the gateway. Check your connection.");

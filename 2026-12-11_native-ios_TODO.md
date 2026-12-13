@@ -116,3 +116,7 @@ Optional integrations beyond PWA parity remain deferred until provisioning is kn
   a fresh code. No new gateway config; production untouched beyond `app pair`.
 - Outstanding: 7-day re-sign cycle, hardware voice/mic verification,
   VoiceOver/Reduce Motion checks on device.
+
+### 2026-12-13
+
+- [x] Match pairing fields, labels and focus colors on iOS and web. Built both clients and compared the iOS form with credential restore disabled in a temporary fixture.

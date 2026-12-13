@@ -103,9 +103,15 @@ struct InvitationColors {
     let card: Color
     let moss: Color
     let onMoss: Color
+    let ink: Color
+    let secondary: Color
+    let rule: Color
 
     init(_ scheme: ColorScheme) {
         let night = scheme == .dark
+        ink = Color(hex: night ? 0xFAF6E9 : 0x243529)
+        secondary = Color(hex: night ? 0xBDC7B5 : 0x646A58)
+        rule = Color(hex: night ? 0x4E6256 : 0xBFC1A9)
         paper = Color(hex: night ? 0x1D2924 : 0xFAF6E9)
         card = Color(hex: night ? 0x293831 : 0xFFFAEB)
         moss = Color(hex: night ? 0xB3CD98 : 0x48683D)
