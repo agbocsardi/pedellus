@@ -29,7 +29,7 @@ import { copyJson } from "@earendil-works/chord";
 import { withCancel, withoutAbortSignal, withTelemetry } from "@earendil-works/chord/context";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { journalEvent, observeOperation } from "../observability.js";
-import type { Conversation, Submission, SubmissionId } from "@earendil-works/pi-durable";
+import type { Conversation, ConversationId, DocumentReader, Submission, SubmissionId } from "@earendil-works/pi-durable";
 import type { AssistantMessage, ImageContent, TextContent } from "@earendil-works/pi-ai";
 import type { FollowUpMode } from "../config.js";
 import type { CronDeliveryRecord } from "../automation/cron-delivery.js";
@@ -2258,6 +2258,41 @@ export function discordOriginAllowed(
   const allow = config.allowChannels ?? [];
   if (allow.length === 0) return true;
   return allow.includes(channelId) || (parentChannelId !== undefined && allow.includes(parentChannelId));
+}
+
+/**
+ * Shell authority for one `discord:<botId>:...` session key, the channel half of the host's
+ * scheduled-run check. The durable origin binding must belong to this bot and carry the same kind
+ * the key names, and it must still pass the ingress rules `discordOriginAllowed` applies.
+ */
+export async function authorizeDiscordShellOrigin(options: {
+  readonly sessionKey: string;
+  readonly config: {
+    readonly allowFrom: readonly string[];
+    readonly dmAllowFrom?: readonly string[];
+    readonly allowChannels?: readonly string[];
+  };
+  /** The mapped conversation of one host-owned state key, absent when this host never mapped it. */
+  readonly stateConversationId: (stateSessionKey: string) => Promise<ConversationId | undefined>;
+  readonly harness: DocumentReader;
+  readonly context: Context;
+}): Promise<boolean> {
+  const identityMatch = /^discord:([^:]+):/u.exec(options.sessionKey);
+  if (identityMatch === null) return false;
+  const identity = identityMatch[1]!;
+  const decoded = decodeDiscordSessionKey(options.sessionKey, identity);
+  if (decoded === undefined) return false;
+  const stateId = await options.stateConversationId(`discord:${identity}${CHANNEL_STATE_SESSION_SUFFIX}`);
+  if (stateId === undefined) return false;
+  const state = await options.harness.snapshot(DiscordState, stateId, options.context);
+  const binding = state?.origins?.[decoded.channelId];
+  if (binding === undefined || binding.botId !== identity || binding.kind !== decoded.kind) return false;
+  // The channel's own ingress rules, through the same helper `authorizedOrigin` uses: a DM
+  // sender removed from `allowFrom` stays out even when still listed in `dmAllowFrom`, and an
+  // empty `allowChannels` allows every channel rather than none.
+  return discordOriginAllowed(
+    binding.senderId, binding.kind, decoded.channelId, binding.parentChannelId, options.config,
+  );
 }
 
 /**

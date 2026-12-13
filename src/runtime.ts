@@ -44,7 +44,7 @@ import { DISCORD_HISTORY_TOOL_NAME, createDiscordHistoryRegistry, createDiscordH
 import { APP_TOOL_NAME, createAppActionRegistry, createAppTool } from "./channels/app-tool.js";
 import { classifyThreadBadge, type ThreadBadgeRequest } from "./channels/app-badge.js";
 import { summarizeVoiceCall } from "./channels/app-call-handback.js";
-import { APP_CHAT_SESSION_KEY } from "./channels/app.js";
+import { APP_CHAT_SESSION_KEY, authorizeAppShellOrigin } from "./channels/app.js";
 import {
   AppThreadCapacityError,
   appForkAdmissible,
@@ -76,6 +76,7 @@ import {
   MCP_ADMIN_TOOL_NAME,
   type McpAdmin,
   type McpConfig,
+  type McpElicitationBroker,
   type McpIntegration,
 } from "./mcp/index.js";
 import {
@@ -102,9 +103,8 @@ import {
   type ToolEnvironments,
 } from "./tools/index.js";
 import { BraveSearchClient, PublicWebFetcher, WEB_TOOL_NAMES, createWebToolExtension } from "./web/index.js";
-import { TelegramState } from "./channels/telegram.js";
-import { DiscordState, decodeDiscordSessionKey, discordOriginAllowed } from "./channels/discord.js";
-import { AppState } from "./channels/app.js";
+import { authorizeTelegramShellOrigin } from "./channels/telegram.js";
+import { authorizeDiscordShellOrigin } from "./channels/discord.js";
 import { ConversationRegistry, createAuthorityPolicy, createCommitEffects } from "./runtime/authority.js";
 import { createContextHost } from "./runtime/context-host.js";
 import { createCronHost, createCronOutbox, revokeCronMcpGrants } from "./runtime/cron-host.js";
@@ -283,7 +283,9 @@ export async function openGateway(config: PortConfig, context: Context, options:
     // configured `read` coding tool. Neither is implied by configuring Telegram alone.
     fileSend: config.media !== undefined && toolAllowlist.includes("read"),
   });
-  const appTool = appActions === undefined || config.media === undefined
+  // The app tool delivers workspace files into a thread, so it needs the same two explicit operator
+  // decisions as Telegram's `send`: the `media` opt-in and the configured `read` coding tool.
+  const appTool = appActions === undefined || config.media === undefined || !toolAllowlist.includes("read")
     ? undefined : createAppTool({ registry: appActions, sessionKeyFor });
   const discordHistoryTool = discordHistory === undefined
     ? undefined : createDiscordHistoryTool({ registry: discordHistory, sessionKeyFor });
@@ -471,44 +473,24 @@ export async function openGateway(config: PortConfig, context: Context, options:
     if (resolveMappedId === undefined) return false;
     let harness: HarnessType;
     try { harness = openHarness(); } catch { return false; }
+    // Each channel owns its own key grammar, durable origin binding and ingress rules; this host
+    // supplies only the mapped state conversation and the harness the snapshot is read through.
+    const stateConversationId = (stateSessionKey: string) => resolveMappedId(stateSessionKey, ctx);
     if (sessionKey.startsWith("telegram:")) {
       if (config.telegram === undefined) return false;
-      const match = /^telegram:([^:]+):chat:(\d+)$/.exec(sessionKey);
-      if (match === null) return false;
-      const identity = match[1]!;
-      const chatId = match[2]!;
-      const stateId = await resolveMappedId(`telegram:${identity}:channel-state`, ctx);
-      if (stateId === undefined) return false;
-      const state = await harness.snapshot(TelegramState, stateId, ctx);
-      const binding = state?.origins?.[chatId];
-      if (binding === undefined || binding.botId !== identity || binding.chatType !== "private") return false;
-      return config.telegram.allowFrom.includes(binding.senderId);
+      return authorizeTelegramShellOrigin({
+        sessionKey, allowFrom: config.telegram.allowFrom, stateConversationId, harness, context: ctx,
+      });
     }
     if (sessionKey.startsWith("discord:")) {
       if (config.discord === undefined) return false;
-      const identityMatch = /^discord:([^:]+):/.exec(sessionKey);
-      if (identityMatch === null) return false;
-      const identity = identityMatch[1]!;
-      const decoded = decodeDiscordSessionKey(sessionKey, identity);
-      if (decoded === undefined) return false;
-      const stateId = await resolveMappedId(`discord:${identity}:channel-state`, ctx);
-      if (stateId === undefined) return false;
-      const state = await harness.snapshot(DiscordState, stateId, ctx);
-      const binding = state?.origins?.[decoded.channelId];
-      if (binding === undefined || binding.botId !== identity || binding.kind !== decoded.kind) return false;
-      // The channel's own ingress rules, through the same helper `authorizedOrigin` uses: a DM
-      // sender removed from `allowFrom` stays out even when still listed in `dmAllowFrom`, and an
-      // empty `allowChannels` allows every channel rather than none.
-      return discordOriginAllowed(
-        binding.senderId, binding.kind, decoded.channelId, binding.parentChannelId, config.discord,
-      );
+      return authorizeDiscordShellOrigin({
+        sessionKey, config: config.discord, stateConversationId, harness, context: ctx,
+      });
     }
-    if (sessionKey === "app:chat" || sessionKey.startsWith("app:chat:")) {
+    if (sessionKey.startsWith("app:")) {
       if (config.app === undefined) return false;
-      const stateId = await resolveMappedId("app:channel-state", ctx);
-      if (stateId === undefined) return false;
-      const state = await harness.snapshot(AppState, stateId, ctx);
-      return state?.devices?.some((device) => device.revokedAtMs === undefined) === true;
+      return authorizeAppShellOrigin({ sessionKey, stateConversationId, harness, context: ctx });
     }
     return false;
   };
@@ -701,6 +683,48 @@ export async function openGateway(config: PortConfig, context: Context, options:
   let cronRouter: CronRouter | undefined;
   const historyParts: HistoryHostParts = {};
   let closed = false;
+  // The elicitation broker is built inside the open (it needs the harness-bound registries), so the
+  // teardown reaches it through a ref like every other late-bound integration.
+  const mcpElicitationRef: { current?: McpElicitationBroker } = {};
+  /**
+   * One ordered teardown, shared by a closing gateway and an open that failed partway. Every step
+   * runs even after an earlier one throws: the first failure is reported once, and only a closing
+   * gateway rethrows it (after the whole sequence) so an open can keep its original error.
+   */
+  const teardownRuntime = async (ctx: Context, options: { readonly swallow: boolean }): Promise<void> => {
+    const cleanup = withoutAbortSignal(ctx);
+    let failure: { error: unknown } | undefined;
+    const close = async (operation: () => unknown): Promise<void> => {
+      try { await operation(); }
+      catch (error) {
+        failure ??= { error };
+        reportFailure(error, "gateway.close.runtime");
+      }
+    };
+    // An MCP login waiting for its browser callback is stopped first: it must not reach a closed
+    // Harness, and it must not store a grant while this process is tearing down.
+    await close(() => mcpElicitationRef.current?.close());
+    await close(() => mcpAdminRef.current?.close());
+    await close(() => idleRollover?.close());
+    await close(() => cronRouter?.close());
+    // Stop derived background work before the session stops accepting commits.
+    await close(() => historyParts.episodeCatalog?.close());
+    // An open that fails before the Harness exists closes the raw storage instead.
+    await close(() => (harness === undefined ? storage?.close(cleanup) : harness.close(cleanup)));
+    // Code Mode first: it owns sandbox workers that may be calling MCP tools. Then the MCP
+    // clients, whose native transports tear down their server process groups.
+    await close(() => codeModeRef.current?.close());
+    await close(() => mcpRef.current?.close());
+    // The recall service is registered as a host part before the gateway exposes it, so a failed
+    // open closes it through the part.
+    await close(() => (memoryServiceRef.current ?? historyParts.memoryService)?.close());
+    memoryServiceRef.current = undefined;
+    await close(() => historyParts.historyIndex?.close());
+    await workerEnvironments.closeAll(close, cleanup);
+    await close(() => toolEnvironments?.close(cleanup));
+    await close(() => releaseLock());
+    if (!options.swallow && failure !== undefined) throw failure.error;
+  };
   try {
     const sessionScopeRef: { current?: ReturnType<typeof createSessionScope> } = {};
     const episodeSummaries = createEpisodeSummaryPass({
@@ -723,6 +747,7 @@ export async function openGateway(config: PortConfig, context: Context, options:
       sessionKeyFor,
       isAuthorizedChat: (id: ConversationId) => registry.isChat(id),
     });
+    mcpElicitationRef.current = mcpElicitation;
     const mcpIntegration = (next: McpConfig) => createMcpIntegration({
       config: next,
       workspace,
@@ -1151,34 +1176,7 @@ export async function openGateway(config: PortConfig, context: Context, options:
       async close(ctx) {
         if (closed) return;
         closed = true;
-        const cleanup = withoutAbortSignal(ctx);
-        let failure: { error: unknown } | undefined;
-        const close = async (operation: () => unknown): Promise<void> => {
-          try { await operation(); }
-          catch (error) {
-            failure ??= { error };
-            reportFailure(error, "gateway.close.runtime");
-          }
-        };
-        // An MCP login waiting for its browser callback is stopped first: it must not reach a closed
-        // Harness, and it must not store a grant while this process is tearing down.
-        await close(() => mcpElicitation.close());
-        await close(() => mcpAdminRef.current?.close());
-        await close(() => idleRollover?.close());
-        await close(() => cronRouter?.close());
-        // Stop derived background work before the session stops accepting commits.
-        await close(() => historyParts.episodeCatalog?.close());
-        await close(() => openedHarness.close(cleanup));
-        // Code Mode first: it owns sandbox workers that may be calling MCP tools. Then the MCP
-        // clients, whose native transports tear down their server process groups.
-        await close(() => codeModeRef.current?.close());
-        await close(() => mcpRef.current?.close());
-        await close(() => memoryServiceRef.current?.close());
-        await close(() => historyParts.historyIndex?.close());
-        await workerEnvironments.closeAll(close, cleanup);
-        await close(() => toolEnvironments?.close(cleanup));
-        await close(() => releaseLock());
-        if (failure !== undefined) throw failure.error;
+        await teardownRuntime(ctx, { swallow: false });
       },
     };
     // A later tool call in a side thread can now resolve Main through the ordinary mapped-chat
@@ -1246,27 +1244,10 @@ export async function openGateway(config: PortConfig, context: Context, options:
     }
     return gateway;
   } catch (error) {
-    // Keep the primary Durable/open failure even if cleanup itself throws afterwards.
+    // Keep the primary Durable/open failure even if cleanup itself throws afterwards: a failed open
+    // must not leave a login, deferred cataloguing or a derived index handle behind.
     reportFailure(error, "gateway.open");
-    const cleanup = withoutAbortSignal(context);
-    // A failed open must not leave a login, deferred cataloguing or a derived index handle behind.
-    const close = async (operation: () => unknown): Promise<void> => {
-      try { await operation(); }
-      catch (cleanupError) { reportFailure(cleanupError, "gateway.close.runtime"); }
-    };
-    await close(() => mcpAdminRef.current?.close());
-    await close(() => idleRollover?.close());
-    await close(() => cronRouter?.close());
-    await close(() => historyParts.episodeCatalog?.close());
-    await close(() => historyParts.memoryService?.close());
-    memoryServiceRef.current = undefined;
-    await close(() => harness ? harness.close(cleanup) : storage?.close(cleanup));
-    await close(() => codeModeRef.current?.close());
-    await close(() => mcpRef.current?.close());
-    await close(() => historyParts.historyIndex?.close());
-    await workerEnvironments.closeAll(close, cleanup);
-    await close(() => toolEnvironments?.close(cleanup));
-    await close(() => releaseLock());
+    await teardownRuntime(context, { swallow: true });
     throw error;
   }
 }

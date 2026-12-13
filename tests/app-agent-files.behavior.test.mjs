@@ -437,6 +437,18 @@ test('the app tool exists only in mapped app chat conversations', { timeout: 60_
   });
 });
 
+test('the app tool needs read in the tool allowlist, not just the media block', { timeout: 30_000 }, async () => {
+  // Both are explicit operator decisions: `media` admits channel file delivery, and `read` is the
+  // coding grant a workspace file read needs. An empty allowlist grants no read, so the tool that
+  // would read one is not offered even with `media` configured.
+  await withApp('agent-no-read', { tools: [], media: {} }, async ({ store }) => {
+    const chat = await store.gateway.conversationFor(APP_CHAT_SESSION_KEY, context);
+    const names = toolNames(await chat.agent(context));
+    assert.ok(!names.includes('app'),
+      `a mapped app chat without read is not offered the app tool: ${names}`);
+  });
+});
+
 test('a replayed app tool execution keeps its committed outcome when the file changed or vanished', { timeout: 30_000 }, async () => {
   await withApp('agent-replay', {
     files: { 'notes/report.txt': 'REPORT-BYTES' },

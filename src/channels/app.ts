@@ -37,7 +37,7 @@ import { copyJson } from "@earendil-works/chord";
 import { withCancel, withoutAbortSignal, withTelemetry } from "@earendil-works/chord/context";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { journalEvent, observeOperation } from "../observability.js";
-import type { Conversation, ConversationId, EntryId, Harness, LiveState, Submission, Tx } from "@earendil-works/pi-durable";
+import type { Conversation, ConversationId, DocumentReader, EntryId, Harness, LiveState, Submission, Tx } from "@earendil-works/pi-durable";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { AppVoiceConfig, FollowUpMode } from "../config.js";
 import type { CronDeliveryRecord } from "../automation/cron-delivery.js";
@@ -267,6 +267,27 @@ export const AppState = defineDoc<AppChannelState>({
     sendKeys: [],
   }),
 });
+
+/**
+ * Shell authority for a mapped app chat (`app:chat` or one admitted side-thread fork), the channel
+ * half of the host's scheduled-run check. The durable app state must still hold one device the
+ * owner never revoked: an adapter with no live enrollment runs no cron shell work.
+ */
+export async function authorizeAppShellOrigin(options: {
+  readonly sessionKey: string;
+  /** The mapped conversation of one host-owned state key, absent when this host never mapped it. */
+  readonly stateConversationId: (stateSessionKey: string) => Promise<ConversationId | undefined>;
+  readonly harness: DocumentReader;
+  readonly context: Context;
+}): Promise<boolean> {
+  if (options.sessionKey !== APP_CHAT_SESSION_KEY && !options.sessionKey.startsWith(`${APP_CHAT_SESSION_KEY}:`)) {
+    return false;
+  }
+  const stateId = await options.stateConversationId(APP_STATE_SESSION_KEY);
+  if (stateId === undefined) return false;
+  const state = await options.harness.snapshot(AppState, stateId, options.context);
+  return state?.devices?.some((device) => device.revokedAtMs === undefined) === true;
+}
 
 /**
  * The app channel's host surface: the shared channel gateway plus the thread, task, preset and

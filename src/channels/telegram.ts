@@ -6,7 +6,7 @@ import type { TelemetryContext, TelemetrySpan } from "@earendil-works/pi-telemet
 import { journalEvent, journalTelemetry, observeOperation } from "../observability.js";
 import type { Message } from "grammy/types";
 import type { CallbackQuery, MessageReactionUpdated, Update } from "grammy/types";
-import type { Conversation, Submission, SubmissionId } from "@earendil-works/pi-durable";
+import type { Conversation, ConversationId, DocumentReader, Submission, SubmissionId } from "@earendil-works/pi-durable";
 import type { AssistantMessage, ImageContent, TextContent } from "@earendil-works/pi-ai";
 import type { FollowUpMode } from "../config.js";
 import type { CronDeliveryRecord } from "../automation/cron-delivery.js";
@@ -2769,6 +2769,32 @@ function originBindingOf(
   if (typeof binding.senderId !== "string" || !/^\d+$/.test(binding.senderId)) return undefined;
   if (!Number.isSafeInteger(binding.admittedAtMs)) return undefined;
   return binding;
+}
+
+/**
+ * Shell authority for one `telegram:<botId>:chat:<chatId>` session key, the channel half of the
+ * host's scheduled-run check. The durable origin binding is the only evidence: it must be this
+ * bot's private chat, and its original authenticated sender must still pass `allowFrom`, so a
+ * sender removed from the configuration loses cron work the same way it loses deliveries.
+ */
+export async function authorizeTelegramShellOrigin(options: {
+  readonly sessionKey: string;
+  readonly allowFrom: readonly string[];
+  /** The mapped conversation of one host-owned state key, absent when this host never mapped it. */
+  readonly stateConversationId: (stateSessionKey: string) => Promise<ConversationId | undefined>;
+  readonly harness: DocumentReader;
+  readonly context: Context;
+}): Promise<boolean> {
+  const match = /^telegram:([^:]+):chat:(\d+)$/u.exec(options.sessionKey);
+  if (match === null) return false;
+  const identity = match[1]!;
+  const chatId = match[2]!;
+  const stateId = await options.stateConversationId(`telegram:${identity}${CHANNEL_STATE_SESSION_SUFFIX}`);
+  if (stateId === undefined) return false;
+  const state = await options.harness.snapshot(TelegramState, stateId, options.context);
+  const binding = state?.origins?.[chatId];
+  if (binding === undefined || binding.botId !== identity || binding.chatType !== "private") return false;
+  return options.allowFrom.includes(binding.senderId);
 }
 
 function validateOptions(options: TelegramOptions): void {
