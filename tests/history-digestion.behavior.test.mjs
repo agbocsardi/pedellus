@@ -123,7 +123,7 @@ function batched(result) {
 async function drain(source, limit = 200) {
   const batches = [];
   for (let index = 0; index < limit; index += 1) {
-    const result = await source.read(context);
+    const result = await source.readClosed(context);
     if (result.status === "idle") return { batches, idle: result };
     const batch = batched(result);
     const chars = batch.entries.reduce((total, entry) => total + entry.text.length, 0);
@@ -307,11 +307,10 @@ test("closed selection resumes an older completed-turn segment without replaying
   const harness = await openStore(resolve(directory, "state.sqlite"));
   try {
     const conversation = await harness.createConversation({ ownership: { kind: "ownerless" } }, context);
-    await append(harness, conversation, user("abcdefghij"), assistant("old answer"));
+    await append(harness, conversation, user("abcdefghij"), assistant("old answer"), reset());
     const source = sourceFor(harness, conversation, { entriesPerBatch: 10, charsPerBatch: 5 });
-    const oldChunk = batched(await source.read(context));
+    const oldChunk = batched(await source.readClosed(context));
     await source.acknowledge(oldChunk, context);
-    assert.equal((await source.readClosed(context)).status, "idle", "a frozen segment does not make an open episode eligible");
     await append(harness, conversation, user("later exchange"), assistant("later answer"), reset());
     const evidence = [];
     for (let n = 0; n < 30; n += 1) {
@@ -341,11 +340,12 @@ test("three fitting completed turns are one batch and an open tail waits for its
     const [a2] = await append(harness, conversation, assistant("SECOND-ANSWER-2298"));
     const [q3] = await append(harness, conversation, user("THIRD-QUESTION-4410"));
     const [a3] = await append(harness, conversation, assistant("THIRD-ANSWER-8865"));
+    const [firstClosing] = await append(harness, conversation, reset());
     const [open] = await append(harness, conversation, user("STILL-OPEN-6610"));
 
     const source = sourceFor(harness, conversation);
-    const first = batched(await source.read(context));
-    // The range covers every completed turn the scan reached, not just the first boundary.
+    const first = batched(await source.readClosed(context));
+    // The range covers every turn before the closing reset, not just the first boundary.
     assert.equal(first.episodeStartEntryId, q1.id);
     assert.equal(first.episodeEndEntryId, a3.id);
     assert.equal(first.complete, true);
@@ -360,10 +360,10 @@ test("three fitting completed turns are one batch and an open tail waits for its
     assert.ok(!first.entries.some((entry) => entry.entryId === open.id), "the open tail is not evidence");
 
     // Reading again before acknowledgement is stable and moves nothing.
-    assert.deepEqual(await source.read(context), first);
+    assert.deepEqual(await source.readClosed(context), first);
     await source.acknowledge(first, context);
     assert.deepEqual(await source.cursor(conversation.id, context), {
-      nextEntryId: open.id,
+      nextEntryId: firstClosing.id,
       nextItemIndex: 0,
       nextTextStart: 0,
       episodeStartEntryId: null,
@@ -371,22 +371,22 @@ test("three fitting completed turns are one batch and an open tail waits for its
       pendingToolCalls: [],
     });
 
-    // The last owner message has no answer yet: it is not evidence and the high-water stays put.
-    const waiting = idle(await source.read(context));
+    // The last exchange is still in an open episode: it is not evidence and the frontier stays put.
+    const waiting = idle(await source.readClosed(context));
     assert.equal(waiting.caughtUp, true);
-    assert.equal((await source.cursor(conversation.id, context)).nextEntryId, open.id);
-    assert.deepEqual(await source.read(context), waiting);
+    assert.equal((await source.cursor(conversation.id, context)).nextEntryId, firstClosing.id);
+    assert.deepEqual(await source.readClosed(context), waiting);
 
     // A turn appended after that read is a later range: processed once, and nothing already
     // acknowledged is replayed.
-    const [answer] = await append(harness, conversation, assistant("OPEN-ANSWER-8843"));
-    const second = batched(await source.read(context));
-    assert.equal(second.episodeStartEntryId, open.id);
+    const [answer] = await append(harness, conversation, assistant("OPEN-ANSWER-8843"), reset());
+    const second = batched(await source.readClosed(context));
+    assert.equal(second.episodeStartEntryId, firstClosing.id, "the reset prefix opens the next episode");
     assert.equal(second.episodeEndEntryId, answer.id);
     assert.deepEqual(second.entries.map((entry) => entry.text), ["STILL-OPEN-6610", "OPEN-ANSWER-8843"]);
     assert.ok(!second.entries.some((entry) => entry.entryId <= a3.id), "earlier turns are never replayed");
     await source.acknowledge(second, context);
-    assert.equal(idle(await source.read(context)).caughtUp, true);
+    assert.equal(idle(await source.readClosed(context)).caughtUp, true);
   } finally {
     if (harness !== undefined) await harness.close(context);
     await rm(dir, { recursive: true, force: true });
@@ -415,13 +415,14 @@ test("an over-budget multi-turn range is delivered as ordered chunks, one per re
         : await append(harness, conversation, assistant(texts[index]));
       entries.push(entry);
     }
+    await append(harness, conversation, reset());
 
     // Six turns of 20 characters each against 30 characters per chunk: the range cannot fit one
     // chunk, but its accepted bounds never move, and each read serves exactly one ordered chunk.
     const source = sourceFor(harness, conversation, { entriesPerBatch: 6, charsPerBatch: 30 });
     const batches = [];
     for (let index = 0; index < 10; index += 1) {
-      const result = await source.read(context);
+      const result = await source.readClosed(context);
       if (result.status === "idle") break;
       batches.push(batched(result));
       await source.acknowledge(batches.at(-1), context);
@@ -437,7 +438,7 @@ test("an over-budget multi-turn range is delivered as ordered chunks, one per re
     }
     const fragments = batches.flatMap((batch) => batch.entries);
     assert.equal(new Set(fragments.map((entry) => `${entry.entryId}:${entry.itemIndex}`)).size, texts.length);
-    assert.equal(idle(await source.read(context)).caughtUp, true);
+    assert.equal(idle(await source.readClosed(context)).caughtUp, true);
   } finally {
     if (harness !== undefined) await harness.close(context);
     await rm(dir, { recursive: true, force: true });
@@ -453,24 +454,25 @@ test("an open tool round after completed turns is not cut into the range", { tim
     const conversation = await harness.createConversation({ ownership: { kind: "ownerless" } }, context);
     const [firstQuestion] = await append(harness, conversation, user("DONE-QUESTION-1180"));
     const [firstAnswer] = await append(harness, conversation, assistant("DONE-ANSWER-2244"));
+    const [firstClosing] = await append(harness, conversation, reset());
     const [secondQuestion] = await append(harness, conversation, user("ROUND-QUESTION-3355"));
     const [call] = await append(harness, conversation, toolCallAssistant("ROUND-READING-4466", "call-cutoff", "read", {
       path: "b.txt",
     }));
 
     const source = sourceFor(harness, conversation);
-    const first = batched(await source.read(context));
+    const first = batched(await source.readClosed(context));
     assert.equal(first.episodeStartEntryId, firstQuestion.id);
     assert.equal(first.episodeEndEntryId, firstAnswer.id, "the range ends at the last completed answer");
     assert.deepEqual(first.entries.map((entry) => entry.text), ["DONE-QUESTION-1180", "DONE-ANSWER-2244"]);
     assert.ok(!first.entries.some((entry) => entry.entryId === call.id), "no partial tool round is offered");
     await source.acknowledge(first, context);
-    assert.equal(idle(await source.read(context)).caughtUp, true, "the open round stays queued");
+    assert.equal(idle(await source.readClosed(context)).caughtUp, true, "the open round stays queued");
 
     const [result] = await append(harness, conversation, toolResult("ROUND-CONTENTS-5577", "call-cutoff"));
-    const [answer] = await append(harness, conversation, assistant("ROUND-ANSWER-6688"));
-    const second = batched(await source.read(context));
-    assert.equal(second.episodeStartEntryId, secondQuestion.id);
+    const [answer] = await append(harness, conversation, assistant("ROUND-ANSWER-6688"), reset());
+    const second = batched(await source.readClosed(context));
+    assert.equal(second.episodeStartEntryId, firstClosing.id, "the closing reset opens the next range");
     assert.equal(second.episodeEndEntryId, answer.id);
     assert.deepEqual(second.entries.map((entry) => [entry.entryId, entry.itemKind, entry.text]), [
       [secondQuestion.id, "message", "ROUND-QUESTION-3355"],
@@ -480,14 +482,14 @@ test("an open tool round after completed turns is not cut into the range", { tim
       [answer.id, "message", "ROUND-ANSWER-6688"],
     ]);
     await source.acknowledge(second, context);
-    assert.equal(idle(await source.read(context)).caughtUp, true);
+    assert.equal(idle(await source.readClosed(context)).caughtUp, true);
   } finally {
     if (harness !== undefined) await harness.close(context);
     await rm(dir, { recursive: true, force: true });
   }
 });
 
-test("an open tool round is held back until its result is paired and the turn is terminal", { timeout: 15_000 }, async () => {
+test("an open tool round is held back until its result is paired and the episode closes", { timeout: 15_000 }, async () => {
   const dir = await temp("nanobot-digest-tool-round-");
   const db = resolve(dir, "probe.sqlite");
   let harness;
@@ -499,7 +501,7 @@ test("an open tool round is held back until its result is paired and the turn is
     const [result] = await append(harness, conversation, toolResult("FILE-CONTENTS-3348", "call-open"));
 
     const source = sourceFor(harness, conversation);
-    const waiting = idle(await source.read(context));
+    const waiting = idle(await source.readClosed(context));
     assert.equal(waiting.caughtUp, true);
     assert.deepEqual(await source.cursor(conversation.id, context), {
       nextEntryId: null,
@@ -510,8 +512,8 @@ test("an open tool round is held back until its result is paired and the turn is
       pendingToolCalls: [],
     });
 
-    const [answer] = await append(harness, conversation, assistant("INSPECTION-DONE-6675"));
-    const batch = batched(await source.read(context));
+    const [answer] = await append(harness, conversation, assistant("INSPECTION-DONE-6675"), reset());
+    const batch = batched(await source.readClosed(context));
     assert.equal(batch.episodeStartEntryId, owner.id);
     assert.equal(batch.episodeEndEntryId, answer.id);
     assert.deepEqual(batch.entries.map((entry) => [entry.entryId, entry.itemKind, entry.text]), [
@@ -549,9 +551,10 @@ test("tool calls and paired results are untrusted and long results use head-tail
     const [result] = await append(harness, conversation, toolResult(longResult, "call-preview"));
     const [orphan] = await append(harness, conversation, toolResult("ORPHAN-RESULT-5561", "missing-call"));
     const [answer] = await append(harness, conversation, assistant("LOG-SUMMARY-2280"));
+    await append(harness, conversation, reset());
 
     const source = sourceFor(harness, conversation);
-    const batch = batched(await source.read(context));
+    const batch = batched(await source.readClosed(context));
     assert.equal(batch.complete, true);
     const texts = batch.entries.map((entry) => entry.text);
     assert.ok(texts.includes("READ-THE-LOG-3352"));
@@ -603,8 +606,8 @@ test("reset handoffs, system and compaction entries, thinking and unpaired outpu
   try {
     harness = await openStore(db);
     const conversation = await harness.createConversation({ ownership: { kind: "ownerless" } }, context);
-    await append(harness, conversation, system("SYSTEM-NOT-EVIDENCE-8820"));
     await append(harness, conversation, reset("HANDOFF-NOT-EVIDENCE-4417"));
+    await append(harness, conversation, system("SYSTEM-NOT-EVIDENCE-8820"));
     const [owner] = await append(harness, conversation, user("OWNER-VISIBLE-9931"));
     await append(harness, conversation, compaction("COMPACTION-NOT-EVIDENCE-5528"));
     await append(harness, conversation, toolResult("UNPAIRED-NOT-EVIDENCE-2277", "not-a-call"));
@@ -614,10 +617,10 @@ test("reset handoffs, system and compaction entries, thinking and unpaired outpu
         fauxThinking("THINKING-NOT-EVIDENCE-6652"),
         { type: "text", text: "ASSISTANT-VISIBLE-1108" },
       ])],
-    });
+    }, reset());
 
     const source = sourceFor(harness, conversation);
-    const batch = batched(await source.read(context));
+    const batch = batched(await source.readClosed(context));
     assert.deepEqual(batch.entries.map((entry) => [entry.entryId, entry.text]), [
       [owner.id, "OWNER-VISIBLE-9931"],
       [answer.id, "ASSISTANT-VISIBLE-1108"],
@@ -652,6 +655,7 @@ test("large prose and tool-call arguments fragment losslessly at Unicode-safe bo
     const [call] = await append(harness, conversation, toolCallAssistant("CALLING-5540", "call-unicode", "read", args));
     await append(harness, conversation, toolResult("OK-1129", "call-unicode"));
     await append(harness, conversation, assistant("DONE-8864"));
+    await append(harness, conversation, reset());
 
     const source = sourceFor(harness, conversation, { entriesPerBatch: 2, charsPerBatch: 32 });
     const { batches } = await drain(source);
@@ -695,13 +699,14 @@ test("durable pairing survives a chunk boundary and a fresh source instance", { 
     ));
     await append(harness, conversation, toolResult("PAIRED-AFTER-RESTART-7726", "call-durable"));
     await append(harness, conversation, assistant("PAIRING-ANSWER-4409"));
+    await append(harness, conversation, reset());
 
     const limits = { entriesPerBatch: 2, charsPerBatch: 32 };
     let source = sourceFor(harness, conversation, limits);
     const evidence = [];
     let sawPending = false;
     for (let index = 0; index < 80; index += 1) {
-      const result = await source.read(context);
+      const result = await source.readClosed(context);
       if (result.status === "idle") break;
       const batch = batched(result);
       evidence.push(...batch.entries);
@@ -737,10 +742,11 @@ test("replay re-derives the same chunk, and a forged or repeated acknowledgement
     await append(harness, conversation, toolCallAssistant("REPLAY-READING-7720", "call-replay", "read", { path: "r.txt" }));
     await append(harness, conversation, toolResult(`${"r".repeat(3_000)}REPLAY-TAIL-9913`, "call-replay"));
     await append(harness, conversation, assistant("REPLAY-ANSWER-5584"));
+    await append(harness, conversation, reset());
 
     const source = sourceFor(harness, conversation);
-    const first = batched(await source.read(context));
-    assert.deepEqual(await source.read(context), first, "an unacknowledged read is stable");
+    const first = batched(await source.readClosed(context));
+    assert.deepEqual(await source.readClosed(context), first, "an unacknowledged read is stable");
     const replay = await source.readBatch(first, context);
     assert.deepEqual(replay.entries, first.entries);
     assert.equal(replay.throughEntryId, first.throughEntryId);
@@ -782,17 +788,17 @@ test("a completed no-evidence turn is one empty batch, so no model is needed", {
     harness = await openStore(db);
     const conversation = await harness.createConversation({ ownership: { kind: "ownerless" } }, context);
     const [owner] = await append(harness, conversation, userImageOnly());
-    const [answer] = await append(harness, conversation, thinkingOnly());
+    const [answer] = await append(harness, conversation, thinkingOnly(), reset());
 
     const source = sourceFor(harness, conversation);
-    const batch = batched(await source.read(context));
+    const batch = batched(await source.readClosed(context));
     assert.equal(batch.episodeStartEntryId, owner.id);
     assert.equal(batch.episodeEndEntryId, answer.id);
     assert.equal(batch.complete, true);
     assert.deepEqual(batch.entries, []);
     const next = await source.acknowledge(batch, context);
     assert.equal(next.nextEntryId, answer.id + 1);
-    assert.equal(idle(await source.read(context)).caughtUp, true);
+    assert.equal(idle(await source.readClosed(context)).caughtUp, true);
   } finally {
     if (harness !== undefined) await harness.close(context);
     await rm(dir, { recursive: true, force: true });
@@ -813,7 +819,7 @@ test("the source accepts only validated mapped chat sessions", { timeout: 15_000
       sessions: async () => [{ sessionKey: "telegram:x:channel-state", conversationId: conversation.id }],
     });
     await assert.rejects(
-      channelState.read(context),
+      channelState.readClosed(context),
       (error) => error instanceof TypeError && /channel-state/.test(error.message),
     );
 
@@ -825,7 +831,7 @@ test("the source accepts only validated mapped chat sessions", { timeout: 15_000
       ],
     });
     await assert.rejects(
-      duplicate.read(context),
+      duplicate.readClosed(context),
       (error) => error instanceof TypeError && /at most once/.test(error.message),
     );
 
@@ -834,20 +840,20 @@ test("the source accepts only validated mapped chat sessions", { timeout: 15_000
       sessions: async () => [{ sessionKey: "", conversationId: conversation.id }],
     });
     await assert.rejects(
-      emptyKey.read(context),
+      emptyKey.readClosed(context),
       (error) => error instanceof TypeError && /non-empty/.test(error.message),
     );
 
     const missing = idle(await createDigestSource({
       harness,
       sessions: async () => [{ sessionKey: "cli:gone", conversationId: conversation.id + 10_000 }],
-    }).read(context));
+    }).readClosed(context));
     assert.equal(missing.missingChats, 1, "a missing conversation record is reported, never evidence");
     assert.equal(missing.caughtUp, false);
     assert.equal(idle(await createDigestSource({
       harness,
       sessions: async () => [],
-    }).read(context)).caughtUp, true);
+    }).readClosed(context)).caughtUp, true);
   } finally {
     if (harness !== undefined) await harness.close(context);
     await rm(dir, { recursive: true, force: true });
@@ -866,12 +872,14 @@ test("a fresh segment starts at its own start when two chats interleave entry ID
     await append(harness, b, user("B-FIRST-QUESTION-7721"));
     const [a2] = await append(harness, a, assistant("A-FIRST-ANSWER-3382"));
     await append(harness, b, assistant("B-FIRST-ANSWER-4493"));
+    const [aClosing] = await append(harness, a, reset());
+    await append(harness, b, reset());
 
     const source = sourcesFor(harness, [
       { key: "cli:a", conversation: a },
       { key: "cli:b", conversation: b },
     ]);
-    const first = batched(await source.read(context));
+    const first = batched(await source.readClosed(context));
     assert.equal(first.sessionKey, "cli:a");
     assert.deepEqual(first.entries.map((entry) => entry.text), ["A-FIRST-QUESTION-6610", "A-FIRST-ANSWER-3382"]);
 
@@ -887,28 +895,29 @@ test("a fresh segment starts at its own start when two chats interleave entry ID
       (error) => error instanceof TypeError && /skip an earlier entry/.test(error.message),
     );
     await source.acknowledge(first, context);
-    const second = batched(await source.read(context));
+    const second = batched(await source.readClosed(context));
     assert.equal(second.sessionKey, "cli:b");
     await source.acknowledge(second, context);
 
     const [a3] = await append(harness, a, user("A-SECOND-QUESTION-8844"));
     await append(harness, a, assistant("A-SECOND-ANSWER-9955"));
+    const aSecondClosing = (await append(harness, a, reset()))[0];
     const frontier = await source.cursor(a.id, context);
     assert.ok(frontier.nextEntryId !== null && frontier.nextEntryId < a3.id, "the chat frontier is below its next entry ID");
 
-    const third = batched(await source.read(context));
+    const third = batched(await source.readClosed(context));
     assert.equal(third.sessionKey, "cli:a");
-    assert.equal(third.episodeStartEntryId, a3.id);
-    assert.equal(third.firstEntryId, a3.id, "a fresh chunk starts at its own segment start");
+    assert.equal(third.episodeStartEntryId, aClosing.id);
+    assert.equal(third.firstEntryId, third.episodeStartEntryId, "a fresh chunk starts at its own segment start");
     assert.equal(third.firstItemIndex, 0);
     assert.equal(third.firstTextStart, 0);
     assert.deepEqual(third.entries.map((entry) => entry.text), ["A-SECOND-QUESTION-8844", "A-SECOND-ANSWER-9955"]);
     await source.acknowledge(third, context);
 
     const [a5] = await append(harness, a, user("UNACKNOWLEDGED-QUESTION-1166"));
-    const [a6] = await append(harness, a, assistant("UNACKNOWLEDGED-ANSWER-2277"));
-    const valid = batched(await source.read(context));
-    assert.equal(valid.episodeStartEntryId, a5.id);
+    const [a6] = await append(harness, a, assistant("UNACKNOWLEDGED-ANSWER-2277"), reset());
+    const valid = batched(await source.readClosed(context));
+    assert.equal(valid.episodeStartEntryId, aSecondClosing.id);
 
     // A forged fresh start beyond an unconsumed entry must not be able to skip it.
     const forged = {
@@ -945,6 +954,7 @@ test("an astral tool-result preview keeps whole surrogate pairs at odd budgets",
       await append(harness, conversation, toolCallAssistant("PREVIEW-READING-4422", "call-astral", "read", { path: "e.txt" }));
       const [result] = await append(harness, conversation, toolResult(longResult, "call-astral"));
       await append(harness, conversation, assistant("PREVIEW-DONE-5533"));
+      await append(harness, conversation, reset());
 
       const source = sourceFor(harness, conversation, { entriesPerBatch: 2, charsPerBatch });
       const { batches } = await drain(source, 400);
@@ -987,7 +997,7 @@ test("a partially consumed closed episode resumes at its acknowledged offset", {
     const cursor = await source.cursor(conversation.id, context);
     assert.equal(cursor.nextEntryId, question.id, "the frontier entry is resumed, not replayed");
     assert.equal(cursor.nextTextStart, 4, "the acknowledged message offset is kept");
-    const batch = batched(await source.read(context));
+    const batch = batched(await source.readClosed(context));
     assert.equal(batch.episodeStartEntryId, question.id);
     assert.equal(batch.episodeEndEntryId, answer.id);
     assert.equal(batch.firstTextStart, 4);
@@ -1030,7 +1040,7 @@ test("adoption finishes a frozen closed episode without replaying its frontier m
       episodeEndEntryId: answer.id,
       pendingToolCalls: [],
     }, "the frozen legacy episode bounds are continued");
-    const batch = batched(await source.read(context));
+    const batch = batched(await source.readClosed(context));
     assert.equal(batch.episodeStartEntryId, question.id);
     assert.equal(batch.episodeEndEntryId, answer.id);
     assert.equal(batch.firstEntryId, call.id);
@@ -1086,7 +1096,7 @@ test("adoption pairs a result whose call precedes the frontier at entry and char
     let entrySource = sourceFor(harness, entryChat, entryLimits);
     let charSource = sourceFor(harness, charChat, charLimits);
 
-    const entryFirst = batched(await entrySource.read(context));
+    const entryFirst = batched(await entrySource.readClosed(context));
     assert.equal(entryFirst.conversationId, entryChat.id);
     assert.equal(entryFirst.complete, false, "the entry bound stops the chunk after the paired result");
     assert.deepEqual(
@@ -1096,7 +1106,7 @@ test("adoption pairs a result whose call precedes the frontier at entry and char
     );
     await entrySource.acknowledge(entryFirst, context);
 
-    const charFirst = batched(await charSource.read(context));
+    const charFirst = batched(await charSource.readClosed(context));
     assert.equal(charFirst.conversationId, charChat.id);
     assert.equal(charFirst.complete, false, "the character bound stops the chunk after the paired result");
     assert.deepEqual(
@@ -1111,7 +1121,7 @@ test("adoption pairs a result whose call precedes the frontier at entry and char
     entrySource = sourceFor(harness, entryChat, entryLimits);
     charSource = sourceFor(harness, charChat, charLimits);
 
-    const entrySecond = batched(await entrySource.read(context));
+    const entrySecond = batched(await entrySource.readClosed(context));
     assert.equal(entrySecond.complete, true);
     assert.deepEqual(
       entrySecond.entries.map((entry) => [entry.entryId, entry.text]),
@@ -1120,7 +1130,7 @@ test("adoption pairs a result whose call precedes the frontier at entry and char
     );
     await entrySource.acknowledge(entrySecond, context);
 
-    const charSecond = batched(await charSource.read(context));
+    const charSecond = batched(await charSource.readClosed(context));
     assert.equal(charSecond.complete, true);
     assert.deepEqual(
       charSecond.entries.map((entry) => [entry.entryId, entry.text]),
@@ -1155,7 +1165,7 @@ test("a settled legacy cursor derives calls from its reset prefix instead of orp
     const [result] = await append(harness, conversation, toolResult("SETTLED-RESULT-4455", "call-settled"));
     await append(harness, conversation, reset());
     const [laterQuestion] = await append(harness, conversation, user("SETTLED-LATER-5566"));
-    const [laterAnswer] = await append(harness, conversation, assistant("SETTLED-LATER-6677"));
+    const [laterAnswer] = await append(harness, conversation, assistant("SETTLED-LATER-6677"), reset());
     await writeLegacyCursor(harness, conversation.id, { throughEntryId: result.id, throughChars: 0, episodeStartEntryId: null, episodeEndEntryId: null });
     assert.ok(question.id < call.id && call.id < result.id);
 
@@ -1163,17 +1173,26 @@ test("a settled legacy cursor derives calls from its reset prefix instead of orp
     const cursor = await source.cursor(conversation.id, context);
     assert.deepEqual(cursor.pendingToolCalls, ["call-settled"],
       "the open call is derived from the reset-delimited legacy prefix");
-    const batch = batched(await source.read(context));
-    assert.equal(batch.episodeStartEntryId, result.id);
-    assert.equal(batch.episodeEndEntryId, laterAnswer.id);
+    // The settled cursor's bounds are cleared, so the mapped frontier closes at the next reset; the
+    // later turn is its own closed episode, served by the next read.
+    const first = batched(await source.readClosed(context));
+    assert.equal(first.episodeStartEntryId, result.id);
+    assert.equal(first.episodeEndEntryId, result.id);
+    assert.deepEqual(
+      first.entries.map((entry) => [entry.entryId, entry.itemKind, entry.text]),
+      [[result.id, "tool-result", "SETTLED-RESULT-4455"]],
+      "the frontier result is paired without replaying the call",
+    );
+    await source.acknowledge(first, context);
+
+    const batch = batched(await source.readClosed(context));
     assert.deepEqual(
       batch.entries.map((entry) => [entry.entryId, entry.itemKind, entry.text]),
       [
-        [result.id, "tool-result", "SETTLED-RESULT-4455"],
         [laterQuestion.id, "message", "SETTLED-LATER-5566"],
         [laterAnswer.id, "message", "SETTLED-LATER-6677"],
       ],
-      "the frontier result is paired, and a later completed turn carries it without replaying the call",
+      "a later closed turn carries no replayed call",
     );
     await source.acknowledge(batch, context);
 
@@ -1222,7 +1241,7 @@ test("adoption keeps the legacy empty-block extraction for a partial astral offs
     await writeLegacyCursor(harness, conversation.id, { throughEntryId: owner.id, throughChars: 4, episodeStartEntryId: owner.id, episodeEndEntryId: answer.id });
 
     const source = sourceFor(harness, conversation);
-    const batch = batched(await source.read(context));
+    const batch = batched(await source.readClosed(context));
     assert.deepEqual(
       batch.entries.map((entry) => [entry.entryId, entry.textStart, entry.text]),
       [
@@ -1278,46 +1297,6 @@ test("adoption refuses a legacy offset that splits a surrogate pair", { timeout:
   }
 });
 
-test("an aborted or errored assistant entry is not a completed answer", { timeout: 15_000 }, async () => {
-  const dir = await temp("nanobot-digest-abort-error-");
-  const db = resolve(dir, "probe.sqlite");
-  let harness;
-  try {
-    harness = await openStore(db);
-    const errored = await harness.createConversation({ ownership: { kind: "ownerless" } }, context);
-    await append(harness, errored, user("ERROR-QUESTION-1166"));
-    await append(harness, errored, assistant("ERROR-PARTIAL-2277", { stopReason: "error" }));
-    const aborted = await harness.createConversation({ ownership: { kind: "ownerless" } }, context);
-    await append(harness, aborted, user("ABORT-QUESTION-3388"));
-    await append(harness, aborted, assistant("ABORT-PARTIAL-4499", { stopReason: "aborted" }));
-
-    const source = sourcesFor(harness, [
-      { key: "cli:error", conversation: errored },
-      { key: "cli:abort", conversation: aborted },
-    ]);
-    const waiting = idle(await source.read(context));
-    assert.equal(waiting.caughtUp, true);
-    assert.deepEqual(await source.cursor(errored.id, context), {
-      nextEntryId: null,
-      nextItemIndex: 0,
-      nextTextStart: 0,
-      episodeStartEntryId: null,
-      episodeEndEntryId: null,
-      pendingToolCalls: [],
-    });
-
-    const [answer] = await append(harness, errored, assistant("ERROR-RECOVERED-5500"));
-    const batch = batched(await source.read(context));
-    assert.equal(batch.conversationId, errored.id);
-    assert.equal(batch.episodeEndEntryId, answer.id, "a real answer closes the turn");
-    assert.ok(batch.entries.some((entry) => entry.text === "ERROR-RECOVERED-5500"));
-    await source.acknowledge(batch, context);
-  } finally {
-    if (harness !== undefined) await harness.close(context);
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
 test("a tool call id at the accepted bound pairs and a longer id fails closed", { timeout: 20_000 }, async () => {
   const dir = await temp("nanobot-digest-call-id-");
   const db = resolve(dir, "probe.sqlite");
@@ -1331,9 +1310,10 @@ test("a tool call id at the accepted bound pairs and a longer id fails closed", 
     await append(harness, accepted, toolCallAssistant("BOUND-ID-READING-2288", acceptedId, "read", { path: "b.txt" }));
     const [acceptedResult] = await append(harness, accepted, toolResult("BOUND-ID-RESULT-3399", acceptedId));
     await append(harness, accepted, assistant("BOUND-ID-DONE-4411"));
+    await append(harness, accepted, reset());
 
     const acceptedSource = sourceFor(harness, accepted);
-    const acceptedBatch = batched(await acceptedSource.read(context));
+    const acceptedBatch = batched(await acceptedSource.readClosed(context));
     const callEvidence = acceptedBatch.entries.find((entry) => entry.itemKind === "tool-call");
     const resultEvidence = acceptedBatch.entries.find((entry) => entry.itemKind === "tool-result");
     assert.ok(callEvidence !== undefined, "the call at the bound is evidence");
@@ -1350,10 +1330,11 @@ test("a tool call id at the accepted bound pairs and a longer id fails closed", 
     await append(harness, refused, toolCallAssistant("LONG-ID-READING-6633", longId, "read", { path: "l.txt" }));
     await append(harness, refused, toolResult("LONG-ID-RESULT-7744", longId));
     await append(harness, refused, assistant("LONG-ID-DONE-8855"));
+    await append(harness, refused, reset());
 
     const refusedSource = sourceFor(harness, refused);
     await assert.rejects(
-      refusedSource.read(context),
+      refusedSource.readClosed(context),
       (error) => error instanceof Error && /tool call id longer than 200 characters/.test(error.message),
       "an over-long id refuses the segment instead of silently orphaning its result",
     );
@@ -1382,6 +1363,7 @@ test("a legacy closed-episode cursor is mapped exactly and upgraded in place", {
     const [oldAnswer] = await append(harness, conversation, assistant("OLD-DIGEST-ANSWER-7722"));
     await append(harness, conversation, user("NEW-TURN-QUESTION-8833"));
     const [newAnswer] = await append(harness, conversation, assistant("NEW-TURN-ANSWER-9944"));
+    await append(harness, conversation, reset());
     await writeLegacyCursor(harness, conversation.id, { throughEntryId: oldAnswer.id, throughChars: "OLD-DIGEST-ANSWER-7722".length, episodeStartEntryId: null, episodeEndEntryId: null });
     const legacyBefore = await harness.snapshot(DigestCursorDoc, conversation.id, context);
     assert.ok(legacyBefore !== undefined);
@@ -1396,7 +1378,7 @@ test("a legacy closed-episode cursor is mapped exactly and upgraded in place", {
       pendingToolCalls: [],
     }, "the acknowledged entry and offset become the next position, not a replay");
 
-    const batch = batched(await source.read(context));
+    const batch = batched(await source.readClosed(context));
     assert.equal(batch.episodeStartEntryId, oldAnswer.id);
     assert.equal(batch.firstEntryId, oldAnswer.id);
     assert.equal(batch.firstItemIndex, 0);
@@ -1446,7 +1428,7 @@ test("the oldest completed segment is served first across mapped conversations",
     ]);
     const seen = [];
     for (let index = 0; index < 4; index += 1) {
-      const batch = batched(await source.read(context));
+      const batch = batched(await source.readClosed(context));
       seen.push([batch.sessionKey, batch.episodeStartEntryId, batch.entries[0].text]);
       await source.acknowledge(batch, context);
     }
@@ -1460,177 +1442,7 @@ test("the oldest completed segment is served first across mapped conversations",
     ]);
     assert.ok(alphaOne.id < alphaResetOne.id && alphaResetOne.id < betaOne.id);
     assert.ok(alphaTwo.id > alphaResetOne.id && betaTwo.id > betaResetOne.id);
-    assert.equal(idle(await source.read(context)).caughtUp, true);
-  } finally {
-    if (harness !== undefined) await harness.close(context).catch(() => {});
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("a scan resuming from its cache closes the whole segment, not a suffix of it", { timeout: 15_000 }, async () => {
-  const dir = await temp("nanobot-digest-scan-");
-  const db = resolve(dir, "probe.sqlite");
-  let harness;
-  try {
-    harness = await openStore(db);
-    const conversation = await harness.createConversation({ ownership: { kind: "ownerless" } }, context);
-    await append(harness, conversation, user("FIRST-TURN-8830"));
-    const [segmentReset] = await append(harness, conversation, reset());
-    const [middleEntry] = await append(harness, conversation, user("SEGMENT-START-EVIDENCE-1147"));
-
-    const source = sourceFor(harness, conversation);
-    // First pass consumes the completed first turn, then scans the open segment and caches it.
-    const first = batched(await source.read(context));
-    await source.acknowledge(first, context);
-    assert.equal(idle(await source.read(context)).caughtUp, true, "the unfinished turn is not evidence");
-
-    // The segment completes later. The resumed scan must report its real start and all its evidence.
-    const [lastInSegment] = await append(harness, conversation, assistant("SEGMENT-END-EVIDENCE-9025"));
-    const batch = batched(await source.read(context));
-    assert.equal(batch.episodeStartEntryId, segmentReset.id);
-    assert.equal(batch.episodeEndEntryId, lastInSegment.id);
-    assert.equal(batch.firstEntryId, segmentReset.id);
-    assert.deepEqual(batch.entries.map((fragment) => fragment.text), [
-      "SEGMENT-START-EVIDENCE-1147",
-      "SEGMENT-END-EVIDENCE-9025",
-    ]);
-    assert.equal(batch.entries[0].entryId, middleEntry.id);
-    await source.acknowledge(batch, context);
-    assert.equal(idle(await source.read(context)).caughtUp, true);
-  } finally {
-    if (harness !== undefined) await harness.close(context).catch(() => {});
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("a bounded scan reports postponed and unfinished chats instead of claiming caught up", { timeout: 30_000 }, async () => {
-  const dir = await temp("nanobot-digest-budget-");
-  const db = resolve(dir, "probe.sqlite");
-  let harness;
-  try {
-    harness = await openStore(db);
-    const busy = await harness.createConversation({ ownership: { kind: "ownerless" } }, context);
-    // One still-open segment longer than a single read's scan budget: no completed exchange exists.
-    await harness.commit(async (tx) => {
-      for (let index = 0; index < DIGEST_LIMITS.scanEntriesPerRead + 200; index += 1) {
-        await tx.appendEntry(busy.id, system(`BUSY-NOT-EVIDENCE-${index}`));
-      }
-    }, context);
-    const closed = await harness.createConversation({ ownership: { kind: "ownerless" } }, context);
-    const [closedUser] = await append(harness, closed, user("CLOSED-CHAT-1182"));
-    await append(harness, closed, reset());
-
-    const sessions = async () => [
-      { sessionKey: "cli:busy", conversationId: busy.id },
-      { sessionKey: "cli:closed", conversationId: closed.id },
-    ];
-    const source = createDigestSource({ harness, sessions });
-
-    const first = idle(await source.read(context));
-    assert.equal(first.caughtUp, false);
-    assert.equal(first.examinedChats, 1);
-    assert.equal(first.postponedChats, 1);
-    assert.equal(first.unfinishedChats, 1);
-    assert.equal(first.missingChats, 0);
-
-    // Rotation gives the postponed chat its turn even though the busy chat is unfinished.
-    const batch = batched(await source.read(context));
-    assert.equal(batch.sessionKey, "cli:closed");
-    assert.equal(batch.entries[0].text, "CLOSED-CHAT-1182");
-    await source.acknowledge(batch, context);
-
-    const settled = idle(await source.read(context));
-    assert.equal(settled.caughtUp, true);
-    assert.equal(settled.postponedChats, 0);
-    assert.equal(settled.unfinishedChats, 0);
-
-    // The scan cache is derived: a restart rescans the open chat from its cursor, still bounded.
-    await harness.close(context);
-    harness = undefined;
-    harness = await openStore(db);
-    const reopened = createDigestSource({ harness, sessions });
-    const afterRestart = idle(await reopened.read(context));
-    assert.equal(afterRestart.caughtUp, false);
-    assert.equal(afterRestart.unfinishedChats, 1);
-    const restartedSettled = idle(await reopened.read(context));
-    assert.equal(restartedSettled.caughtUp, true);
-    assert.ok(closedUser.id > 0);
-  } finally {
-    if (harness !== undefined) await harness.close(context).catch(() => {});
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("a bounded long scan ends at the last completed turn and never skips or replays", { timeout: 30_000 }, async () => {
-  const dir = await temp("nanobot-digest-long-scan-");
-  const db = resolve(dir, "probe.sqlite");
-  let harness;
-  try {
-    harness = await openStore(db);
-    const conversation = await harness.createConversation({ ownership: { kind: "ownerless" } }, context);
-    const turnCount = 1_999;
-    let firstEntryId = 0;
-    let lastCompletedEntryId = 0;
-    await harness.commit(async (tx) => {
-      for (let index = 0; index < turnCount; index += 1) {
-        const question = await tx.appendEntry(conversation.id, user(`S${index}-Q-0000000000`));
-        const answer = await tx.appendEntry(conversation.id, assistant(`S${index}-A-0000000000`));
-        firstEntryId ||= question.id;
-        lastCompletedEntryId = answer.id;
-      }
-    }, context);
-    // An in-progress turn straddles the scan bound: its owner input and open tool call are examined
-    // but fall after the last completed turn, so they must not enter the accepted range.
-    const [openQuestion] = await append(harness, conversation, user("OPEN-TAIL-QUESTION-7712"));
-    const [openCall] = await append(harness, conversation, toolCallAssistant(
-      "OPEN-TAIL-READING-8823",
-      "call-long-scan",
-      "read",
-      { path: "c.txt" },
-    ));
-
-    const source = sourceFor(harness, conversation, { entriesPerBatch: 4_000, charsPerBatch: 100_000 });
-    const first = batched(await source.read(context));
-    assert.equal(first.episodeStartEntryId, firstEntryId);
-    assert.equal(first.episodeEndEntryId, lastCompletedEntryId, "the range ends before the open live turn");
-    assert.ok(!first.entries.some((entry) => entry.entryId >= openQuestion.id));
-
-    // The 3,998-entry range still exceeds the native step cap, so it continues in the same immutable
-    // bounds: one chunk per read, and no entry is ever offered twice.
-    const batches = [first];
-    await source.acknowledge(first, context);
-    while (!batches.at(-1).complete) {
-      const next = batched(await source.read(context));
-      assert.equal(next.episodeStartEntryId, firstEntryId);
-      assert.equal(next.episodeEndEntryId, lastCompletedEntryId);
-      batches.push(next);
-      await source.acknowledge(next, context);
-    }
-    const consumed = batches.flatMap((batch) => batch.entries);
-    assert.equal(consumed.length, turnCount * 2, "every completed turn is evidence exactly once");
-    assert.equal(
-      new Set(consumed.map((entry) => `${entry.entryId}:${entry.itemIndex}`)).size,
-      consumed.length,
-      "the bounded scan neither skips nor replays an entry",
-    );
-    assert.equal((await source.cursor(conversation.id, context)).nextEntryId, openQuestion.id);
-
-    // The unfinishable-by-the-bound turn is still queued, and completing it is a later range.
-    assert.equal(idle(await source.read(context)).caughtUp, true);
-    const [result] = await append(harness, conversation, toolResult("OPEN-TAIL-CONTENTS-9934", "call-long-scan"));
-    const [answer] = await append(harness, conversation, assistant("OPEN-TAIL-ANSWER-1045"));
-    const tail = batched(await source.read(context));
-    assert.equal(tail.episodeStartEntryId, openQuestion.id);
-    assert.equal(tail.episodeEndEntryId, answer.id);
-    assert.deepEqual(tail.entries.map((entry) => [entry.entryId, entry.itemKind]), [
-      [openQuestion.id, "message"],
-      [openCall.id, "message"],
-      [openCall.id, "tool-call"],
-      [result.id, "tool-result"],
-      [answer.id, "message"],
-    ]);
-    await source.acknowledge(tail, context);
-    assert.equal(idle(await source.read(context)).caughtUp, true);
+    assert.equal(idle(await source.readClosed(context)).caughtUp, true);
   } finally {
     if (harness !== undefined) await harness.close(context).catch(() => {});
     await rm(dir, { recursive: true, force: true });
@@ -1651,20 +1463,20 @@ test("reset-only segments and handoff text are consumed without evidence", { tim
     await append(harness, conversation, reset());
 
     const source = sourceFor(harness, conversation);
-    const first = batched(await source.read(context));
+    const first = batched(await source.readClosed(context));
     assert.equal(first.episodeStartEntryId, u1.id);
     assert.equal(first.episodeEndEntryId, u1.id);
     assert.deepEqual(first.entries.map((entry) => entry.text), ["BEFORE-HANDOFF-1234"]);
     await source.acknowledge(first, context);
 
-    const second = batched(await source.read(context));
+    const second = batched(await source.readClosed(context));
     assert.equal(second.episodeStartEntryId, handoff.id, "a reset prefix stays inside the next segment");
     assert.equal(second.episodeEndEntryId, u2.id);
     assert.deepEqual(second.entries.map((entry) => [entry.entryId, entry.text]), [[u2.id, "AFTER-EMPTY-SEGMENT-4321"]]);
     assert.ok(!second.entries.some((entry) => entry.text.includes("HANDOFF-TEXT")));
     assert.ok(handoff.id < emptyReset.id);
     await source.acknowledge(second, context);
-    assert.equal(idle(await source.read(context)).caughtUp, true);
+    assert.equal(idle(await source.readClosed(context)).caughtUp, true);
   } finally {
     if (harness !== undefined) await harness.close(context).catch(() => {});
     await rm(dir, { recursive: true, force: true });
@@ -1694,7 +1506,7 @@ test("a chunk cut mid-item ends before following entries and resumes without sta
     const source = sourceFor(harness, conversation, limits);
     const batches = [];
     for (let index = 0; index < 10; index += 1) {
-      const result = await source.read(context);
+      const result = await source.readClosed(context);
       if (result.status === "idle") break;
       batches.push(batched(result));
       await source.acknowledge(batches.at(-1), context);
@@ -1735,7 +1547,7 @@ test("a chunk cut mid-item ends before following entries and resumes without sta
       episodeEndEntryId: null,
       pendingToolCalls: [],
     });
-    assert.equal(idle(await source.read(context)).caughtUp, true);
+    assert.equal(idle(await source.readClosed(context)).caughtUp, true);
     assert.ok(afterUser.id > tool.id && tool.id > longEntry.id);
   } finally {
     if (harness !== undefined) await harness.close(context).catch(() => {});
@@ -1755,7 +1567,7 @@ test("a batch recorded without step positions fails closed instead of acknowledg
     await append(harness, conversation, reset());
 
     const source = sourceFor(harness, conversation);
-    const current = batched(await source.read(context));
+    const current = batched(await source.readClosed(context));
     assert.equal(current.entries[0].entryId, messageEntry.id);
     const oldStyle = { ...current };
     delete oldStyle.firstItemIndex;
@@ -1800,7 +1612,7 @@ test("a batch recorded without step positions fails closed instead of acknowledg
 
     await source.acknowledge(current, context);
     assert.equal((await source.cursor(conversation.id, context)).nextEntryId, messageEntry.id + 1);
-    assert.equal(idle(await source.read(context)).caughtUp, true);
+    assert.equal(idle(await source.readClosed(context)).caughtUp, true);
   } finally {
     if (harness !== undefined) await harness.close(context).catch(() => {});
     await rm(dir, { recursive: true, force: true });
@@ -1822,7 +1634,7 @@ test("a two-entry batch minimum is enforced and always advances past a reset mar
     const [third] = await append(harness, conversation, user("ENTRY-MIN-THIRD-2296"));
     await append(harness, conversation, reset());
 
-    const limits = { entriesPerBatch: 2, charsPerBatch: 1_000 };
+    const limits = { entriesPerBatch: 2, charsPerBatch: 21 };
     const sessions = async () => [{ sessionKey: "cli:entry-minimum", conversationId: conversation.id }];
     assert.throws(
       () => createDigestSource({ harness, sessions, limits: { entriesPerBatch: 1, charsPerBatch: 5 } }),
@@ -1830,7 +1642,7 @@ test("a two-entry batch minimum is enforced and always advances past a reset mar
     );
     const source = createDigestSource({ harness, sessions, limits });
     await assert.rejects(
-      () => source.read(context, { entriesPerBatch: 1, charsPerBatch: 5 }),
+      () => source.readClosed(context, { entriesPerBatch: 1, charsPerBatch: 5 }),
       /entriesPerBatch at least 2 and charsPerBatch at least 2/,
     );
     const emptyCursor = {
@@ -1868,7 +1680,7 @@ test("a two-entry batch minimum is enforced and always advances past a reset mar
 
     const batches = [];
     for (let index = 0; index < 6; index += 1) {
-      const result = await source.read(context);
+      const result = await source.readClosed(context);
       if (result.status === "idle") break;
       batches.push(batched(result));
       await source.acknowledge(batches.at(-1), context);
@@ -1879,7 +1691,7 @@ test("a two-entry batch minimum is enforced and always advances past a reset mar
       ["ENTRY-MIN-THIRD-2296"],
     ], "every chunk advances the frontier and nothing repeats");
     assert.equal(batches[0].episodeStartEntryId, openingReset.id);
-    assert.deepEqual(batches.map((batch) => batch.complete), [false, true, true]);
+    assert.deepEqual(batches.map((batch) => batch.complete), [false, false, true]);
     assert.deepEqual(await source.cursor(conversation.id, context), {
       nextEntryId: third.id + 1,
       nextItemIndex: 0,
@@ -1909,7 +1721,7 @@ test("a long entry is delivered losslessly across batches and its tail cannot be
 
     const batches = [];
     for (let index = 0; index < 10; index += 1) {
-      const result = await source.read(context);
+      const result = await source.readClosed(context);
       if (result.status === "idle") break;
       const batch = batched(result);
       const fragment = batch.entries.find((entry) => entry.entryId === longEntry.id);
@@ -1927,7 +1739,7 @@ test("a long entry is delivered losslessly across batches and its tail cannot be
     const [secondLong] = await append(harness, second, user(long));
     await append(harness, second, reset());
     const secondSource = sourceFor(harness, second);
-    const secondFirst = batched(await secondSource.read(context));
+    const secondFirst = batched(await secondSource.readClosed(context));
     const fragment = secondFirst.entries[0];
     assert.equal(fragment.entryId, secondLong.id);
     assert.equal(fragment.text.length, DIGEST_LIMITS.charsPerBatch);
@@ -1946,7 +1758,7 @@ test("a long entry is delivered losslessly across batches and its tail cannot be
       "a claimed early end loses the tail and is refused",
     );
     assert.deepEqual(await secondSource.cursor(second.id, context), secondFirst.cursor);
-    assert.deepEqual(batched(await secondSource.read(context)), secondFirst);
+    assert.deepEqual(batched(await secondSource.readClosed(context)), secondFirst);
   } finally {
     if (harness !== undefined) await harness.close(context).catch(() => {});
     await rm(dir, { recursive: true, force: true });
@@ -1978,7 +1790,7 @@ test("a fresh partial batch cannot persist an unverified or cross-reset end", { 
       { key: "cli:bounds", conversation },
       { key: "telegram:bounds", conversation: other },
     ]);
-    const first = batched(await source.read(context));
+    const first = batched(await source.readClosed(context));
     assert.deepEqual(first.entries.map((entry) => entry.text), ["BOUNDS-ONE-1234", "BOUNDS-ANSWER-5678"]);
     await source.acknowledge(first, context);
     const frontier = await source.cursor(conversation.id, context);
@@ -2023,7 +1835,7 @@ test("a fresh partial batch cannot persist an unverified or cross-reset end", { 
     // Both chats stay consumable after the rejections; the poisoned bounds never persisted.
     const seen = [];
     for (let index = 0; index < 10; index += 1) {
-      const result = await source.read(context);
+      const result = await source.readClosed(context);
       if (result.status === "idle") {
         assert.equal(result.caughtUp, true);
         break;
@@ -2060,9 +1872,10 @@ test("a fresh start beyond the verification bound is refused loudly and skips no
     }, context);
     const [secondQuestion] = await append(harness, conversation, user("GAP-SECOND-3300"));
     const [secondAnswer] = await append(harness, conversation, assistant("GAP-SECOND-ANSWER-4400"));
+    await append(harness, conversation, reset());
 
     const source = sourceFor(harness, conversation);
-    const first = batched(await source.read(context));
+    const first = batched(await source.readClosed(context));
     assert.equal(first.throughEntryId, firstAnswer.id);
     await source.acknowledge(first, context);
     const frontier = await source.cursor(conversation.id, context);
@@ -2095,19 +1908,9 @@ test("a fresh start beyond the verification bound is refused loudly and skips no
     assert.deepEqual(await source.cursor(conversation.id, context), frontier);
     // The refusal is loud and nothing was skipped: the long range is still pending and the next
     // bounded read continues it from the same frontier instead of jumping over it.
-    let resumed = false;
-    for (let index = 0; index < 3; index += 1) {
-      const result = await source.read(context);
-      if (result.status === "idle") {
-        assert.equal(result.unfinishedChats, 1, "the bounded scan reports the range as unfinished");
-        continue;
-      }
-      assert.equal(result.status, "batch");
-      assert.equal(result.episodeStartEntryId, frontier.nextEntryId, "the scan resumes at the frontier");
-      resumed = true;
-      break;
-    }
-    assert.equal(resumed, true, "the skipped range is still offered, never silently dropped");
+    const resumed = batched(await source.readClosed(context));
+    assert.equal(resumed.episodeStartEntryId, frontier.nextEntryId, "the range resumes at the frontier");
+    assert.equal(resumed.complete, false, "the resumed range is still longer than one chunk");
   } finally {
     if (harness !== undefined) await harness.close(context).catch(() => {});
     await rm(dir, { recursive: true, force: true });

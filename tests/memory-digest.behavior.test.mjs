@@ -298,7 +298,7 @@ test('a recorded batch ref re-derives only its own closed chunk and advances not
     // The test names the host-validated mapping directly; the shipped host uses its shared provider.
     sessions: async () => [{ sessionKey: SESSION, conversationId: origin.id }],
   });
-  const batch = await source.read(context);
+  const batch = await source.readClosed(context);
   assert.equal(batch.status, 'batch');
   const ref = {
     sessionKey: batch.sessionKey,

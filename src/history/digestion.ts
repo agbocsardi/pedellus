@@ -5,31 +5,24 @@
  * frontier. It preserves historical frozen segment bounds and separately identifies the real
  * episode end. Its paged metadata walk reaches a reset/tail without a fixed whole-episode size
  * cap; only the selected closed episode is rendered, one bounded chunk at a time. Open episodes
- * are never offered. The lower-level `read()` completed-turn API remains for historical SDK
- * compatibility and cursor checks; it is not the product's model-execution selector.
+ * are never offered.
  *
  * This module reads only; it calls no model, writes no memory, creates no task and schedules
- * nothing. `read()` returns one bounded chunk of one mapped chat conversation, covering every new
- * completed turn the cursor can reach inside one scan bound rather than stopping at the first turn,
- * whether that chat is still open or already reset. `acknowledge()` moves that conversation's cursor
- * after the caller has successfully consumed the chunk. A read that is never acknowledged advances
- * nothing, so a failure or restart replays the same evidence.
+ * nothing. `readClosed()` returns one bounded chunk of one mapped chat conversation.
+ * `acknowledge()` moves that conversation's cursor after the caller has successfully consumed the
+ * chunk. A read that is never acknowledged advances nothing, so a failure or restart replays the
+ * same evidence.
  *
- * Eligibility is a completed-turn high-water, not a closed episode:
- * - A segment ends just before a reset that follows an owner or scheduled turn, just before the
- *   next owner/scheduled input, or at a terminal assistant entry whose tool calls are all paired.
- *   An assistant entry that stopped with an explicit error or abort is not a completed answer and
- *   cannot close a segment by itself.
- * - The scan tracks the furthest such boundary in one pass, so a range spans as many new completed
- *   turns as the cursor's frontier reaches within the scan bound. Three short turns are therefore
- *   one batch, not three, and `readChunk` alone decides whether the range fits or splits.
- * - An in-progress tail (an owner message still awaiting an answer, an assistant tool round, or a
- *   tool result still awaiting its next assistant entry) is never offered and never starts a batch;
- *   a range ends at the last completed turn before it and leaves the open tail queued.
- * - A reset before the first owner input stays inside the segment prefix, so a leading
- *   system/reset block does not need a model-free batch of its own.
- * - One read offers only evidence that was already a completed exchange when the read began; a
- *   later appended entry is a later segment. The bounds of an accepted batch are immutable.
+ * Eligibility is the closing reset, not an assistant answer:
+ * - An episode is closed by a reset that follows a non-empty prefix; a reset before the first
+ *   content entry stays inside the episode prefix, so a leading run of resets does not need a
+ *   model-free batch of its own.
+ * - A chunk starts at the cursor frontier, so every turn in the closed episode is offered in order
+ *   — three short turns are one batch, not three — and `readChunk` alone decides whether the
+ *   episode fits or splits. A chunk never moves the episode's closing boundary.
+ * - An open episode (no closing reset yet) is never offered; it becomes eligible when a later
+ *   reset closes it, and nothing before the frontier is replayed.
+ * - The bounds of an accepted batch are immutable.
  *
  * Trust contract (the host remains the authorization boundary):
  * - The host passes the same currently mapped chat sessions its provider already authenticated and
@@ -142,16 +135,9 @@ import {
   messageText,
 } from "./transcript.js";
 
-import {
-  createLegacyCompletedTurnReader,
-  isLegacyDigestCursor,
-  mapLegacyFrontier,
-} from "./digestion-legacy.js";
-
 // Shared transcript primitives keep their historical digestion export names.
 export { COMPACT_PREVIEW_MARKER, clipPreview, cutsSurrogatePair, evidenceSlice, messageText };
 export type { TextShape };
-export { isLegacyDigestCursor };
 export const DIGEST_CURSOR_KIND = "nanobot.digest-cursor";
 
 /** Maximum characters in one head-tail tool-result preview, including its omission marker. */
@@ -165,10 +151,9 @@ export const DIGEST_LIMITS = Object.freeze({
   /** Entries requested per Durable page. */
   entriesPerPage: 200,
   /**
-   * Entries one read may examine while *looking* for the furthest completed boundary, across
-   * conversations. This bounds discovery only: it does not bound a chunk, a gap check or a
-   * segment-end walk. A range may span several completed turns inside this bound; a postponed chat
-   * is retried by a later read instead of being skipped.
+   * Entries one legacy-frontier mapping may replay to derive open tool calls, and the longest fresh
+   * segment gap an acknowledgement may walk to prove nothing was skipped. It bounds no chunk and no
+   * segment-end walk.
    */
   scanEntriesPerRead: 4_000,
   /** Mapped chat sessions accepted by one read. */
@@ -330,8 +315,6 @@ export interface DigestSourceOptions {
 export interface DigestSource {
   /** Current frontier of one conversation; reads only. */
   cursor(conversationId: ConversationId, context: Context): Promise<DigestCursor>;
-  /** The oldest unprocessed completed chunk across the mapped chats. Writes nothing. */
-  read(context: Context, limits?: DigestBatchLimits): Promise<DigestReadResult>;
   /**
    * Product digest selection: closed episodes only. Optional conversation pins internal continuation.
    * An unpinned read also packs the whole chosen episode for its admission estimate
@@ -441,6 +424,14 @@ function pendingOf(value: unknown): readonly string[] {
 }
 
 /**
+ * True when a stored document still uses the earlier closed-episode shape (no `nextEntryId`). Such
+ * a document is mapped to this reader's position once, on read; nothing is re-digested.
+ */
+export function isLegacyDigestCursor(document: unknown): boolean {
+  return isRecord(document) && !("nextEntryId" in document);
+}
+
+/**
  * Parse one stored cursor.
  *
  * A document written by the closed-episode reader is mapped exactly: its acknowledged entry and
@@ -498,13 +489,6 @@ export function digestCursorOf(document: unknown): DigestCursor {
     episodeEndEntryId: episodeEndEntryId as EntryId | null,
     pendingToolCalls,
   };
-}
-
-/** Full equality, including pairing state. */
-export function sameCursor(left: DigestCursor, right: DigestCursor): boolean {
-  return sameCursorPosition(left, right)
-    && left.pendingToolCalls.length === right.pendingToolCalls.length
-    && left.pendingToolCalls.every((id, index) => right.pendingToolCalls[index] === id);
 }
 
 /**
@@ -1364,6 +1348,145 @@ async function episodeStartAt(conversation: Conversation, at: EntryId, context: 
   return first;
 }
 
+/**
+ * Check that a frontier mapped from the earlier closed-episode cursor still points at the extracted
+ * message text this reader slices. An offset beyond that entry, or one inside a surrogate pair,
+ * cannot be mapped safely; refusing is better than skipping or splitting a character.
+ */
+async function validateLegacyFrontier(
+  conversation: Conversation,
+  entryId: EntryId,
+  textStart: number,
+  context: Context,
+): Promise<void> {
+  const entry = await entryAt(conversation, entryId, context);
+  if (entry === undefined) {
+    throw new Error(`Digest frontier entry ${entryId} is not committed; refusing its stored offset`);
+  }
+  const shape = evidenceShapeOf(entry);
+  if (shape === undefined) {
+    if (textStart !== 0) {
+      throw new Error(
+        `Digest frontier entry ${entryId} has no message evidence, so offset ${textStart} cannot be ` +
+        `mapped; refusing it`,
+      );
+    }
+    return;
+  }
+  if (textStart > shape.length) {
+    throw new Error(
+      `Digest frontier offset ${textStart} is beyond entry ${entryId}'s ${shape.length} extracted ` +
+      `characters; refusing it`,
+    );
+  }
+  if (textStart > 0 && textStart < shape.length && cutsSurrogatePair(shape, textStart - 1, 1)) {
+    throw new Error(
+      `Digest frontier offset ${textStart} splits a surrogate pair in entry ${entryId}; refusing it`,
+    );
+  }
+}
+
+/** Start of the already-consumed prefix whose open calls must be restored at a mapped frontier. */
+async function legacyPrefixStart(
+  conversation: Conversation,
+  cursor: DigestCursor,
+  entryId: EntryId,
+  context: Context,
+): Promise<EntryId> {
+  if (cursor.episodeStartEntryId !== null) return cursor.episodeStartEntryId;
+  // A settled closed-episode cursor clears its bounds. Its closing reset is still in the immutable
+  // transcript and no call survives a reset, so the nearest preceding reset is a safe prefix start.
+  const page = await conversation.entries(
+    { order: "descending", maxEntryId: entryId },
+    DIGEST_LIMITS.scanEntriesPerRead,
+    undefined,
+    context,
+  );
+  const reset = page.items.find((entry) => entry.kind === ResetEntry.kind);
+  if (reset !== undefined) return reset.id;
+  if (page.next !== undefined) {
+    throw new Error(
+      `Digest frontier at entry ${entryId} is more than ${DIGEST_LIMITS.scanEntriesPerRead} entries ` +
+      `from a reset; refusing to derive its open tool calls`,
+    );
+  }
+  return 1 as EntryId;
+}
+
+/**
+ * Open tool calls at a mapped legacy frontier, derived by replaying pairing over the prefix that the
+ * closed-episode reader already consumed. The frontier entry itself is excluded: its tool steps
+ * follow the acknowledged message offset and are still this reader's evidence. A prefix longer than
+ * the scan bound fails closed rather than silently orphaning a later result.
+ */
+async function pendingCallsBefore(
+  conversation: Conversation,
+  cursor: DigestCursor,
+  entryId: EntryId,
+  context: Context,
+): Promise<readonly string[]> {
+  const start = await legacyPrefixStart(conversation, cursor, entryId, context);
+  if (start >= entryId) return Object.freeze([]) as readonly string[];
+  const pending = new Set<string>();
+  let remaining = DIGEST_LIMITS.scanEntriesPerRead;
+  let pageCursor: Cursor | undefined;
+  const maxEntryId = (entryId - 1) as EntryId;
+  while (remaining > 0) {
+    const page = await conversation.entries(
+      { order: "ascending", minEntryId: start, maxEntryId },
+      Math.min(DIGEST_LIMITS.entriesPerPage, remaining),
+      pageCursor,
+      context,
+    );
+    for (const entry of page.items) {
+      remaining -= 1;
+      if (entry.kind === AssistantEntry.kind) {
+        for (const id of assistantCalls(entry).calls) pending.add(id);
+      } else if (entry.kind === ToolResultEntry.kind) {
+        for (const id of resultCalls(entry)) pending.delete(id);
+      } else if (entry.kind === ResetEntry.kind) {
+        pending.clear();
+      }
+    }
+    pageCursor = page.next;
+    if (pageCursor === undefined) break;
+  }
+  if (pageCursor !== undefined || remaining < 0) {
+    throw new Error(
+      `Digest frontier prefix at entry ${entryId} is longer than ` +
+      `${DIGEST_LIMITS.scanEntriesPerRead} entries; refusing to derive its open tool calls`,
+    );
+  }
+  return Object.freeze([...pending].sort());
+}
+
+/**
+ * Map a frontier stored by the earlier closed-episode reader to this reader's position: check its
+ * offset still points at extracted message text, then derive the tool calls open there. That needs
+ * the transcript, which the acknowledgement transaction cannot walk, so it happens on read and is
+ * frozen by the first acknowledgement.
+ */
+async function mapLegacyFrontier(
+  options: DigestSourceOptions,
+  conversationId: ConversationId,
+  cursor: DigestCursor,
+  context: Context,
+): Promise<DigestCursor> {
+  if (cursor.nextEntryId === null) return cursor;
+  const conversation = await options.harness.conversation(conversationId, context);
+  if (conversation === undefined) {
+    throw new Error(
+      `Digest frontier for conversation ${conversationId} has no committed conversation; ` +
+      `refusing to map it`,
+    );
+  }
+  await validateLegacyFrontier(conversation, cursor.nextEntryId, cursor.nextTextStart, context);
+  return {
+    ...cursor,
+    pendingToolCalls: await pendingCallsBefore(conversation, cursor, cursor.nextEntryId, context),
+  };
+}
+
 export function createDigestSource(options: DigestSourceOptions): DigestSource {
   const configured = requireBatchLimits(options.limits ?? DIGEST_LIMITS);
 
@@ -1386,8 +1509,6 @@ export function createDigestSource(options: DigestSourceOptions): DigestSource {
     return mapLegacyFrontier(options, conversationId, cursor, context);
   };
 
-  const legacy = createLegacyCompletedTurnReader(options, cursorFor);
-
   // The chunk `readClosed()` last returned, so the `readBatch()` that re-derives that accepted batch
   // does not walk the same entries again. A chunk reads only committed entries up to its segment
   // end, which are immutable, so it is a pure function of its position, pairing state and bounds.
@@ -1402,10 +1523,6 @@ export function createDigestSource(options: DigestSourceOptions): DigestSource {
     cursor(conversationId, context) {
       positiveId(conversationId as number, "Digest conversation ID");
       return cursorFor(conversationId, context);
-    },
-
-    async read(context, limits) {
-      return legacy.read(context, requireBatchLimits(limits ?? configured));
     },
 
     async readClosed(context, limits, onlyConversationId, readOptions) {
@@ -1653,7 +1770,6 @@ export function createDigestSource(options: DigestSourceOptions): DigestSource {
         document.throughEntryId = null;
         document.throughChars = null;
       }, context);
-      legacy.forget(conversationId);
       return next;
     },
   };

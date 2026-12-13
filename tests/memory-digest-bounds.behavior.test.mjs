@@ -301,7 +301,7 @@ test('configured batch bounds reach the source and are captured in the accepted 
     sessions: async () => [{ sessionKey: SESSION, conversationId: origin.id }],
     limits: { entriesPerBatch: 2, charsPerBatch: 5 },
   });
-  const configured = await source.read(context);
+  const configured = await source.readClosed(context);
   assert.equal(configured.status, 'batch');
   assert.equal(configured.entries.length, 1);
   assert.equal(configured.entries[0].text.length, 5);
@@ -724,17 +724,17 @@ test('a two-unit character bound accepts one emoji per chunk and still progresse
     sessions: async () => [{ sessionKey: SESSION, conversationId: origin.id }],
     limits: { entriesPerBatch: 80, charsPerBatch: 2 },
   });
-  const first = await source.read(context);
+  const first = await source.readClosed(context);
   assert.equal(first.status, 'batch');
   assert.equal(first.entries[0].text, '\u{1F600}');
   assert.equal(first.complete, false);
   await source.acknowledge(first, context, { entriesPerBatch: 80, charsPerBatch: 2 });
-  const second = await source.read(context);
+  const second = await source.readClosed(context);
   assert.equal(second.status, 'batch');
   assert.equal(second.entries[0].text, '\u{1F600}');
   assert.equal(second.entries[0].textStart, 2);
   await source.acknowledge(second, context, { entriesPerBatch: 80, charsPerBatch: 2 });
-  assert.equal((await source.read(context)).status, 'idle', 'both emoji were consumed without loss');
+  assert.equal((await source.readClosed(context)).status, 'idle', 'both emoji were consumed without loss');
   assert.throws(
     () => createDigestSource({
       harness: store.gateway.harness,
