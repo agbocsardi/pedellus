@@ -2,6 +2,8 @@
 import { createInterface } from "node:readline";
 import { resolve } from "node:path";
 import { stdin, stderr, stdout } from "node:process";
+import { Readable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import type { AuthType } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT, withAbortSignal, withoutAbortSignal, type Context } from "@earendil-works/chord/context";
 import { runLogin, runLogout } from "./auth/cli.js";
@@ -16,6 +18,14 @@ import {
 import { CliUsageError, parseCliFlags, type CliFlagSpec, type CliFlags } from "./cli-flags.js";
 import { loadConfig, defaultConfigPath, PROVIDER_ID_PATTERN } from "./config.js";
 import {
+  EventCommandError,
+  EventUsageError,
+  formatEventEmitReceipt,
+  parseEventInvocation,
+  type EventInvocation,
+} from "./automation/event-cli.js";
+import { EVENT_LIMITS } from "./automation/events.js";
+import {
   AppCommandError,
   AppUsageError,
   parseAppInvocation,
@@ -29,7 +39,7 @@ import { runDoctor } from "./doctor/index.js";
 import { workspaceContextGatewayOptions } from "./context/workspace-host.js";
 import { COMMANDS, commandUsage, findCommandHelp, renderCommandHelp, renderOverview, renderUsage } from "./help/cli.js";
 import { SAFE_COMMAND_NAME } from "./help/commands.js";
-import { connectLocalGateway, type LocalOperatorClient, type LocalSessionClient } from "./local/client.js";
+import { connectLocalGateway, LocalRemoteError, type LocalOperatorClient, type LocalSessionClient } from "./local/client.js";
 import { renderQuestionText, type AskQuestionView } from "./questions/index.js";
 import { gatewaySocketPath, serveLocalGateway } from "./local/server.js";
 import { CONVERSATION_NAME_PATTERN, LocalGatewayError } from "./local/protocol.js";
@@ -94,7 +104,13 @@ interface InitInvocation {
 
 type LaunchInvocation =
   | { readonly kind: "gateway"; readonly config: ConfigSource }
-  | { readonly kind: "agent"; readonly config: ConfigSource; readonly conversation?: string };
+  | {
+      readonly kind: "agent";
+      readonly config: ConfigSource;
+      readonly conversation?: string;
+      readonly message?: string;
+      readonly reset?: boolean;
+    };
 
 /** A usage mistake; the CLI prints the fixed usage block, never the supplied arguments. */
 class UsageError extends CliUsageError {
@@ -160,17 +176,37 @@ function launchInvocation(args: readonly string[]): LaunchInvocation {
 }
 
 function agentInvocation(args: readonly string[]): LaunchInvocation {
-  const { flags } = parseFlags(args, {
-    valueFlags: ["--config", "--conversation"],
-    allowPositional: false,
-    allowEmptyValue: false,
-  });
-  const conversation = flags.get("--conversation");
-  if (conversation !== undefined && !CONVERSATION_NAME_PATTERN.test(conversation)) throw new UsageError();
+  let config: ConfigSource | undefined;
+  let conversation: string | undefined;
+  let message: string | undefined;
+  let reset = false;
+  for (let index = 0; index < args.length;) {
+    const argument = args[index];
+    if (argument === "--config" && config === undefined && args[index + 1]) {
+      config = { kind: "path", path: args[index + 1]! };
+      index += 2;
+    } else if (argument === "--conversation" && conversation === undefined && args[index + 1] &&
+        CONVERSATION_NAME_PATTERN.test(args[index + 1]!)) {
+      conversation = args[index + 1];
+      index += 2;
+    } else if ((argument === "-m" || argument === "--message") && message === undefined &&
+        args[index + 1] !== undefined && args[index + 1]!.trim() !== "") {
+      message = args[index + 1];
+      index += 2;
+    } else if (argument === "--reset" && !reset) {
+      reset = true;
+      index += 1;
+    } else {
+      throw new UsageError();
+    }
+  }
+  if (reset && message === undefined) throw new UsageError();
   return {
     kind: "agent",
-    config: configSource(flags.get("--config")),
+    config: config ?? DEFAULT_CONFIG,
     ...(conversation === undefined ? {} : { conversation }),
+    ...(message === undefined ? {} : { message }),
+    ...(reset ? { reset: true } : {}),
   };
 }
 
@@ -185,6 +221,15 @@ function appInvocation(args: readonly string[]): { readonly invocation: AppInvoc
 function cronInvocation(args: readonly string[]): { readonly invocation: CronInvocation; readonly config: ConfigSource } | undefined {
   if (args[0] !== "cron") return undefined;
   const invocation = parseCronInvocation(args.slice(1));
+  return { invocation, config: configSource(invocation.configPath) };
+}
+
+/** `event` reads its configuration like every other process command and attaches to the gateway. */
+function eventInvocation(
+  args: readonly string[],
+): { readonly invocation: EventInvocation; readonly config: ConfigSource } | undefined {
+  if (args[0] !== "event") return undefined;
+  const invocation = parseEventInvocation(args.slice(1));
   return { invocation, config: configSource(invocation.configPath) };
 }
 
@@ -324,6 +369,11 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
     await runCron(cron.invocation, await readConfig(cron.config));
     return;
   }
+  const event = eventInvocation(args);
+  if (event !== undefined) {
+    await runEvent(event.invocation, await readConfig(event.config));
+    return;
+  }
   const app = appInvocation(args);
   if (app !== undefined) {
     // Key generation is local and writes nothing: no gateway, config or environment is read.
@@ -361,7 +411,10 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
   if (invocation.kind === "gateway") {
     await runGateway(config);
   } else {
-    await runAgent(config, invocation.conversation);
+    await runAgent(config, invocation.conversation, {
+      ...(invocation.message === undefined ? {} : { message: invocation.message }),
+      ...(invocation.reset ? { reset: true } : {}),
+    });
   }
 }
 
@@ -499,6 +552,99 @@ async function withOperatorClient(
 function runCron(invocation: CronInvocation, config: LoadedConfig): Promise<void> {
   return withOperatorClient(config, (client, context) =>
     runCronCommand({ client, command: invocation.command, output: stdout, context }));
+}
+
+/**
+ * One bounded local push event. This process parses flags and reads its own payload; every
+ * authority question — which mapped chats exist, which triggers are armed, whether a match admits a
+ * run — stays with the gateway, and no chat is attached here.
+ */
+function runEvent(invocation: EventInvocation, config: LoadedConfig): Promise<void> {
+  return withOperatorClient(config, async (client, context) => {
+    const command = invocation.command;
+    const event = command.payloadFromStdin
+      ? { ...command.event, payload: await readBoundedStdin(stdin, EVENT_LIMITS.maxPayloadChars + 4_096, context.abortSignal) }
+      : command.event;
+    let result;
+    try {
+      result = await client.eventEmit(event, context);
+    } catch (error) {
+      // A refusal reached no admission commit, so its fixed host text is the whole answer. A lost
+      // response is reported as an unknown outcome instead of a made-up receipt.
+      if (error instanceof LocalRemoteError && (error.code === "invalid" || error.code === "unavailable")) {
+        throw new EventCommandError(error.message);
+      }
+      throw new EventCommandError(
+        "the gateway did not answer, so the outcome is unknown: the event may have been recorded. " +
+        "Re-run the identical emit with the same --key; an identical retry deduplicates.",
+      );
+    }
+    stdout.write(`${formatEventEmitReceipt(result)}\n`);
+  });
+}
+
+/**
+ * Read one bounded stdin payload for `--payload-stdin`. Leading whitespace is dropped before
+ * counting so an indented pipe cannot starve the body, and reading stops once the remaining text
+ * exceeds `maxChars` (backing off a trailing lone high surrogate so the event parser can truncate
+ * cleanly). Honours `signal` so SIGINT exits promptly on an idle pipe.
+ */
+async function readBoundedStdin(
+  stream: NodeJS.ReadableStream,
+  maxChars: number,
+  signal?: AbortSignal,
+): Promise<string> {
+  if (signal?.aborted) throw new EventCommandError("event emit was interrupted.");
+  const decoder = new StringDecoder("utf8");
+  let text = "";
+  let started = false;
+  return new Promise<string>((resolve, reject) => {
+    const finish = (value: string): void => {
+      cleanup();
+      let out = value;
+      if (out.length > maxChars) {
+        let end = maxChars;
+        const code = out.charCodeAt(end - 1);
+        if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+        out = out.slice(0, end);
+      }
+      resolve(out);
+    };
+    const onData = (chunk: Buffer | string): void => {
+      let piece = typeof chunk === "string" ? chunk : decoder.write(chunk);
+      if (!started) {
+        piece = piece.trimStart();
+        if (piece === "") return;
+        started = true;
+      }
+      text += piece;
+      if (text.length >= maxChars) finish(text);
+    };
+    const onEnd = (): void => {
+      let tail = decoder.end();
+      if (!started) tail = tail.trimStart();
+      finish(text + tail);
+    };
+    const onError = (): void => {
+      cleanup();
+      reject(new EventCommandError("could not read event payload from stdin."));
+    };
+    const onAbort = (): void => {
+      cleanup();
+      reject(new EventCommandError("event emit was interrupted."));
+    };
+    const cleanup = (): void => {
+      stream.off("data", onData);
+      stream.off("end", onEnd);
+      stream.off("error", onError);
+      stream.pause();
+      signal?.removeEventListener("abort", onAbort);
+    };
+    stream.on("data", onData);
+    stream.on("end", onEnd);
+    stream.on("error", onError);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 /**
@@ -823,6 +969,7 @@ function replaceGatewayProcess(): void {
 async function runAgent(
   config: LoadedConfig,
   conversation: string | undefined,
+  oneOff?: { readonly message?: string; readonly reset?: boolean },
 ): Promise<void> {
   const stop = new AbortController();
   const context = withAbortSignal(stop.signal, BACKGROUND_CONTEXT);
@@ -877,9 +1024,13 @@ async function runAgent(
       }
     }
     // Readline's post-line size check bounds admission, not its pre-newline input buffer.
-    const terminalInput = Boolean(stdin.isTTY && stdout.isTTY);
+    const oneOffMessage = oneOff?.message;
+    const terminalInput = oneOffMessage === undefined && Boolean(stdin.isTTY && stdout.isTTY);
     const displayed = terminalInput && process.env.TERM !== "dumb";
-    input = createInterface({ input: stdin, output: stdout, terminal: terminalInput });
+    const inputStream = oneOffMessage === undefined
+      ? stdin
+      : Readable.from([`${oneOffMessage.replace(/\r?\n/g, " ")}\n`]);
+    input = createInterface({ input: inputStream, output: stdout, terminal: terminalInput });
     input.once("close", () => { inputClosed = true; });
     input.setPrompt(displayed ? "You: " : "> ");
     await runTerminalConversation(client, context, {
@@ -940,6 +1091,9 @@ async function runAgent(
           }
         : {}),
     });
+    if (oneOff?.reset && !stop.signal.aborted) {
+      await client.reset(context);
+    }
   } finally {
     input?.close();
     releaseSignals();
@@ -1000,6 +1154,10 @@ export function runCli(): Promise<void> {
       console.error(error.message);
     } else if (error instanceof CronCommandError) {
       console.error(`pedellus cron: ${error.message}`);
+    } else if (error instanceof EventUsageError) {
+      console.error(error.message);
+    } else if (error instanceof EventCommandError) {
+      console.error(`pedellus event: ${error.message}`);
     } else if (error instanceof AppUsageError) {
       console.error(error.message);
     } else if (error instanceof AppCommandError) {

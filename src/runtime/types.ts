@@ -9,6 +9,7 @@ import type { Conversation, ConversationId, Cursor, EntryId, EntryRecord, Harnes
 import type { ConversationContextSnapshot } from "../context/index.js";
 import type { CronDeliveryOutbox } from "../automation/cron-delivery.js";
 import type { CronOperator } from "../automation/operator.js";
+import type { LocalEventEmitResult, LocalEventInput } from "../automation/events.js";
 import type { HistoryPage, HistoryQuery, HistorySummaryPage, HistorySummaryQuery } from "../history/index.js";
 import type { HistorySummaryView } from "../history/summary-view.js";
 import type { MemoryService } from "../memory/contracts.js";
@@ -201,6 +202,13 @@ export interface Gateway {
    * re-arm, bulk operation or run-now path, and it is not a model tool.
    */
   readonly cronOperator?: CronOperator;
+  /**
+   * Bounded local event intake (`pedellus event emit`) for this store's armed triggers. The event is
+   * untrusted external text: it is framed as data, and which mapped chats and triggers it reaches —
+   * and whether a matched trigger admits a run — is decided here against the same origin and grant
+   * checks as every other background input. Absent means no trigger host was opened.
+   */
+  readonly emitEvent?: (event: LocalEventInput, context: Context) => Promise<LocalEventEmitResult>;
   /**
    * Model-action host registry for the configured Telegram channel. The running adapter attaches
    * here; when absent, a mapped Telegram chat still sees the tool but every call is denied because

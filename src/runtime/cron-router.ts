@@ -117,7 +117,7 @@ type Decision =
     readonly conversationId: ConversationId; readonly fault?: string;
   };
 
-const OCCURRENCE = /^cron:([^:]+):(-?\d+)$/;
+const OCCURRENCE = /^cron(?:-expire)?:([^:]+):(-?\d+)$/;
 /** Passes a mapped target may fail to resolve before its record falls back to the origin. */
 const TARGET_RESOLUTION_ATTEMPTS = 3;
 

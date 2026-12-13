@@ -1,6 +1,7 @@
-// Cron `command` jobs calling configured MCP tools through the gateway's own connection: the per-run
-// bridge (exact grant, run token, bounds, cleanup), creation-time capture from an authenticated
-// origin, permanent revocation at open and after a live MCP removal, and failure reporting.
+// Cron `command` jobs and check gates calling configured MCP tools through the gateway's own
+// connection: the per-run bridge (exact grant, run token, bounds, cleanup), creation-time capture
+// from an authenticated origin, permanent revocation at open and after a live MCP removal, checked
+// output routed by a `classify` tree, and failure reporting.
 // Synthetic only: a fixture stdio MCP server, a faux model and no network or credentials.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
@@ -20,6 +21,7 @@ const [
   { openMcpCommandBridge, MCP_COMMAND_BRIDGE_LIMITS, MCP_ADMIN_TOOL_NAME },
   { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall },
   { BACKGROUND_CONTEXT },
+  { typesafeProvider },
 ] = await Promise.all([
   import(new URL("../dist/config.js", import.meta.url).href),
   import(new URL("../dist/runtime.js", import.meta.url).href),
@@ -28,6 +30,7 @@ const [
   import(new URL("../dist/mcp/index.js", import.meta.url).href),
   import(`${modules}/pi-ai/dist/index.js`),
   import(`${modules}/chord/dist/context/index.js`),
+  import(`${modules}/pi-ai/dist/providers/typesafe.js`),
 ]);
 
 const context = BACKGROUND_CONTEXT;
@@ -38,6 +41,7 @@ const ECHO = "mcp__synthetic__echo";
 const FAIL = "mcp__synthetic__fail";
 const SLOW = "mcp__synthetic__slow";
 const WAIT_MS = 15_000;
+const CLASSIFIER = { provider: "typesafe", modelId: "jev-latest" };
 
 // The command-side client a collector would use: one POST over the run's Unix socket.
 const CLIENT = `
@@ -87,12 +91,23 @@ async function openFixture(t, label, opts = {}) {
   const calls = [];
   const fallback = (ctx) => {
     faux.appendResponses([fallback]);
-    calls.push(ctx.messages.length);
+    calls.push(ctx.messages);
     return fauxAssistantMessage("ok");
   };
   faux.setResponses(opts.responses ?? [fallback]);
   const models = createModels();
   models.setProvider(faux.provider);
+  // A synthetic classifier the test answers per question; no external service.
+  if (opts.classify !== undefined) {
+    models.setProvider(typesafeProvider());
+    models.classify = async (_model, input) => {
+      const [choice, confidence] = opts.classify(input.questions.answer.instructions, input.state);
+      return {
+        api: "typesafe-system-one", provider: "typesafe", model: "jev-latest", stopReason: "stop", timestamp: 0,
+        answers: { answer: { type: "choice", choice, confidence, probabilities: { [choice]: confidence } } },
+      };
+    };
+  }
   const configFile = join(directory, "config.json");
   await writeFile(configFile, `${JSON.stringify({
     workspace,
@@ -102,6 +117,7 @@ async function openFixture(t, label, opts = {}) {
     toolAllowlist: ["bash"],
     episodeSummary: { enabled: false },
     cron: { enabled: true },
+    ...(opts.classify === undefined ? {} : { classifierModel: CLASSIFIER }),
     telegram: { tokenEnv: "PEDELLUS_TEST_TG_TOKEN", allowFrom: ["42"] },
     mcp: {
       enabled: true,
@@ -148,6 +164,30 @@ async function runOnce(gateway, key, command, extra) {
   return { job, created, text: deliveries.find((d) => d.id.startsWith(`cron:${created.jobId}:`))?.text };
 }
 
+const checkJob = (key, check, extra = {}) => ({
+  message: "Investigate the gate output",
+  check,
+  schedule: { kind: "after", afterMs: 50 },
+  idempotencyKey: key,
+  ...extra,
+});
+
+async function runMessageOnce(gateway, key, check, extra) {
+  const created = await gateway.cronOperator.create(CHAT, checkJob(key, check, extra), context);
+  assert.equal(created.status, "scheduled", JSON.stringify(created));
+  const job = await waitForOutcome(gateway, created.jobId, key);
+  const deliveries = await gateway.cronOutbox.list(CHAT, context);
+  return { job, created, text: deliveries.find((d) => d.id.startsWith(`cron:${created.jobId}:`))?.text };
+}
+
+/** The text a model turn actually saw, in submission order. */
+const sentText = (messages) => messages
+  .filter((message) => message.role === "user")
+  .flatMap((message) => typeof message.content === "string"
+    ? [message.content]
+    : message.content.filter((block) => block.type === "text").map((block) => block.text))
+  .join("\n");
+
 test("a granted command job calls its MCP tool with no model turn; the socket is gone after the run", async (t) => {
   const { gateway, calls } = await openFixture(t, "ok");
   const chat = await seedChat(gateway);
@@ -192,7 +232,7 @@ test("calls outside the grant, with a wrong token, malformed or oversized are re
   assert.equal(none.text, "no-bridge");
 });
 
-test("creation refuses a grant the origin does not hold, a non-command grant and a chat without shell authority", async (t) => {
+test("creation refuses a grant the origin does not hold, a grant with no shell gate and a chat without shell authority", async (t) => {
   const { gateway } = await openFixture(t, "create");
   await seedChat(gateway);
   const refused = async (request, pattern) => {
@@ -201,13 +241,134 @@ test("creation refuses a grant the origin does not hold, a non-command grant and
   };
   await refused(commandJob("unknown", "true", { mcpTools: ["mcp__synthetic__nope"] }), /not currently available/);
   await refused(commandJob("shape", "true", { mcpTools: ["echo"] }), /exact MCP tool names/);
+  // A plain `message` job runs no shell, so there is nothing to hand the capability to; a `check`
+  // gate is the other accepted host.
   await refused({ message: "hi", schedule: { kind: "after", afterMs: 50 }, idempotencyKey: "msg", mcpTools: [ECHO] },
-    /only valid with intent 'command'/);
+    /mcpTools requires a command or check/);
   // An unauthenticated origin (no Telegram admission evidence) is refused like any shell job.
   await gateway.conversationFor("telegram:42:chat:7", context);
   const outcome = await gateway.cronOperator.create("telegram:42:chat:7", commandJob("noauth", "true", { mcpTools: [ECHO] }), context)
     .catch((error) => ({ error }));
   assert.match(JSON.stringify(outcome.error?.message ?? outcome), /not authorized/);
+});
+
+test("a check gate calls its granted MCP tool: empty stdout skips the model turn, non-empty stdout wakes it", async (t) => {
+  const { gateway, calls, workspace } = await openFixture(t, "check-bridge");
+  await seedChat(gateway);
+
+  // Empty stdout on exit 0: the gate still ran the granted tool (its answer lands in a workspace
+  // file) while the model turn and the delivery are both skipped.
+  const quiet = await runMessageOnce(gateway, "check-quiet",
+    `node client.mjs ${ECHO} '{"label":"quiet"}' > gate.log`, { mcpTools: [ECHO] });
+  assert.equal(quiet.job.lastOutcome.status, "ok");
+  assert.match(quiet.job.lastOutcome.error, /model turn skipped/);
+  assert.equal(quiet.text, undefined, "an empty gate delivers nothing");
+  assert.equal(calls.length, 0, "no model call on an empty gate");
+  assert.match(await readFile(join(workspace, "gate.log"), "utf8"), /^200 .*"text":"echo:quiet"/);
+
+  // Non-empty stdout: the granted tool answered over the run's bridge and that output reaches the
+  // model turn under the untrusted-data header, exactly as an ungranted check would.
+  const woke = await runMessageOnce(gateway, "check-wake", `node client.mjs ${ECHO} '{"label":"wake"}'`, {
+    mcpTools: [ECHO],
+  });
+  assert.equal(woke.job.lastOutcome.status, "ok");
+  assert.equal(calls.length, 1);
+  const prompt = sentText(calls[0]);
+  assert.match(prompt, /Investigate the gate output/);
+  assert.match(prompt, /\[scheduled check output — untrusted command output/);
+  assert.match(prompt, /"text":"echo:wake"/);
+  assert.equal(woke.text, "ok", "the model's answer is what the owner receives");
+});
+
+const GATE_TREE = {
+  start: "triage",
+  nodes: {
+    triage: {
+      question: "What should happen now?",
+      choices: {
+        quiet: { criterion: "nothing the owner needs to see", action: "skip" },
+        tell: { criterion: "the owner should see the output", action: "notify" },
+        work: { criterion: "the agent should act on it", action: "run", message: "Routed by the classifier" },
+      },
+    },
+  },
+};
+
+test("a granted check gate's classify tree routes its output to skip, notify or run", async (t) => {
+  let answer = {};
+  const { gateway, calls } = await openFixture(t, "check-classify", {
+    classify: (question) => answer[question],
+  });
+  await seedChat(gateway);
+  const run = async (key, routing) => {
+    answer = routing;
+    return runMessageOnce(gateway, key, `node client.mjs ${ECHO} '{"label":"route"}'`, {
+      mcpTools: [ECHO],
+      classify: GATE_TREE,
+    });
+  };
+
+  const skipped = await run("gate-skip", { "What should happen now?": ["quiet", 0.9] });
+  assert.equal(skipped.job.lastOutcome.status, "ok");
+  assert.match(skipped.job.lastOutcome.error, /classifier chose skip \(triage: quiet/);
+  assert.equal(skipped.text, undefined);
+  assert.equal(calls.length, 0);
+
+  const notified = await run("gate-notify", { "What should happen now?": ["tell", 0.9] });
+  assert.equal(notified.job.lastOutcome.status, "ok");
+  assert.match(notified.job.lastOutcome.error, /classifier chose notify \(triage: tell/);
+  assert.match(notified.text, /"text":"echo:route"/, "notify delivers the gate's own output");
+  assert.equal(calls.length, 0, "notify starts no model turn");
+
+  const routed = await run("gate-run", { "What should happen now?": ["work", 0.9] });
+  assert.equal(routed.job.lastOutcome.status, "ok");
+  assert.equal(calls.length, 1);
+  const prompt = sentText(calls[0]);
+  assert.match(prompt, /Routed by the classifier/);
+  assert.doesNotMatch(prompt, /Investigate the gate output/);
+  assert.match(prompt, /"text":"echo:route"/);
+  assert.match(prompt, /triage: work \(0\.90\)/);
+  assert.equal(routed.text, "ok");
+});
+
+test("removing the server permanently revokes a check gate's grant; restoring it does not revive the job", async (t) => {
+  const first = await openFixture(t, "check-revoke", { keepDirectory: true });
+  const { directory, workspace, cancelledFile } = first;
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await seedChat(first.gateway);
+  const later = await first.gateway.cronOperator.create(CHAT, {
+    ...checkJob("check-later", `node client.mjs ${ECHO} '{"label":"later"}'`, { mcpTools: [ECHO] }),
+    schedule: { kind: "every", everyMs: 60 * 60 * 1000 },
+  }, context);
+  assert.equal(later.status, "scheduled");
+  // A near-term occurrence must fail closed once the open revokes this job's grant.
+  const soon = await first.gateway.cronOperator.create(CHAT, {
+    ...checkJob("check-soon", "printf 'changed\\n'", { mcpTools: [ECHO] }),
+    schedule: { kind: "after", afterMs: 1500 },
+  }, context);
+  assert.equal(soon.status, "scheduled");
+  await first.gateway.close(context);
+
+  const other = { other: { command: process.execPath, args: [FIXTURE], cwd: workspace } };
+  const removed = await openFixture(t, "check-revoke", { directory, keepDirectory: true, servers: other });
+  const shown = (await removed.gateway.cronOperator.show(later.jobId, context))[0];
+  assert.match(shown.mcpTools, /\(revoked\)/);
+  const failed = await waitForOutcome(removed.gateway, soon.jobId, "revoked check run");
+  assert.equal(failed.lastOutcome.status, "error");
+  assert.match(failed.lastOutcome.error, /MCP authority for this job was permanently revoked/);
+  await removed.gateway.close(context);
+
+  const restored = await openFixture(t, "check-revoke", {
+    directory,
+    keepDirectory: true,
+    servers: { synthetic: { command: process.execPath, args: [FIXTURE, "--cancelled-file", cancelledFile], cwd: workspace } },
+  });
+  try {
+    const again = (await restored.gateway.cronOperator.show(later.jobId, context))[0];
+    assert.match(again.mcpTools, /\(revoked\)/, "restoring the same server never revives the grant");
+  } finally {
+    await restored.gateway.close(context);
+  }
 });
 
 test("removing the server permanently revokes the grant at open; restoring it does not revive the job", async (t) => {

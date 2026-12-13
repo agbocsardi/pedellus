@@ -31,7 +31,7 @@ const DEFAULT_CONFIG_FILE = "~/.pedellus/config.json";
 
 /** The one sentence the usage block adds after its synopses, because it is the only configuration default. */
 const DEFAULT_CONFIG_NOTE =
-  `Without --config, init, gateway, agent, login, logout, models, recovery, cron, app and doctor use ${DEFAULT_CONFIG_FILE}.`;
+  `Without --config, init, gateway, agent, login, logout, models, recovery, cron, event, app and doctor use ${DEFAULT_CONFIG_FILE}.`;
 
 const CONFIG_OPTION: HelpOption = {
   flags: "--config <path>",
@@ -53,7 +53,7 @@ export const COMMANDS: readonly CommandHelp[] = [
   },
   {
     name: "agent",
-    synopsis: "pedellus agent [--config <path>] [--conversation <name>]",
+    synopsis: "pedellus agent [--config <path>] [--conversation <name>] [-m <text> [--reset]]",
     summary: "Attach this terminal to a running gateway",
     options: [
       CONFIG_OPTION,
@@ -61,12 +61,24 @@ export const COMMANDS: readonly CommandHelp[] = [
         flags: "--conversation <name>",
         text: "The `cli:<name>` conversation: lowercase/digits/`_`/`-`, 1-32, alphanumeric ends.",
       },
+      {
+        flags: "-m, --message <text>",
+        text: "Send one message non-interactively, print the answer, and exit.",
+      },
+      {
+        flags: "--reset",
+        text: "With -m/--message, commit a context reset (/new) after the turn settles so the episode closes for memory digestion.",
+      },
     ],
     details: [
       "Never opens a second runtime, store or channel.",
       "Without a running gateway it fails with one fixed diagnostic.",
     ],
-    examples: ["pedellus agent", "pedellus agent --conversation work"],
+    examples: [
+      "pedellus agent",
+      "pedellus agent --conversation work",
+      "pedellus agent --conversation handoff -m \"Summarize today\" --reset",
+    ],
   },
   {
     name: "init",
@@ -152,12 +164,17 @@ export const COMMANDS: readonly CommandHelp[] = [
       { flags: "--command <shell>", text: "create: run a guarded shell command with no model turn (needs bash in toolAllowlist; stdout delivers only on channel origins, not cli:)." },
       { flags: "--check <shell>", text: "create: pre-check shell command for --message; empty stdout skips the model turn." },
       { flags: "--timeout <s>", text: "create: shell timeout in seconds (1-600) for --command or --check." },
-      { flags: "--mcp-tools <a,b>", text: "create: exact mcp__<server>__<tool> names a --command may call through its run's gateway bridge." },
-      { flags: "--classify-file <path>", text: "create: JSON classifier decision tree routing non-empty --check output (skip/notify/run/next; needs classifierModel)." },
+      { flags: "--mcp-tools <a,b>", text: "create: exact mcp__<server>__<tool> names a --command or --check may call through its run's gateway bridge." },
+      { flags: "--classify-file <path>", text: "create: JSON classifier decision tree routing non-empty --check output or --event-source payloads (skip/notify/run/next; needs classifierModel)." },
       { flags: "--preset <name>", text: "create: configured model preset for a --message job (origin mode: must be the chat's current model, or the run fails)." },
       { flags: "--silent", text: "create: suppress automatic delivery of successful runs (failures still notify)." },
-      { flags: "--allow-quiet", text: "create: with --check, a run whose answer starts with the line [QUIET] is not delivered (failures still notify)." },
-      { flags: "--at <iso>|--after <s>|--every <s>|--cron <expr> [--tz <zone>]", text: "create: exactly one schedule." },
+      { flags: "--allow-quiet", text: "create: with --check or --event-source, a run whose answer starts with the line [QUIET] is not delivered (failures still notify)." },
+      { flags: "--at <iso>|--after <s>|--every <s>|--cron <expr> [--tz <zone>]|--event-source <name>", text: "create: exactly one schedule; --event-source watches pushed local events instead of a clock." },
+      { flags: "--event-kind <name>", text: "create: with --event-source, accept only this event kind." },
+      { flags: "--notify", text: "create: an event watch delivers the pushed payload itself with no model turn (exclusive with --message, --command, --check)." },
+      { flags: "--max-fires <n>", text: "create: auto-disarm a repeating or event watch after 1-10000 real fires (empty checks, skips and [QUIET] do not count)." },
+      { flags: "--expires-at <iso>", text: "create: ISO 8601 deadline with an explicit UTC offset or Z; a repeating or event watch retires there." },
+      { flags: "--on-expire silent|notify", text: "create: with --expires-at, retire quietly (default) or send one final expiry notice." },
       { flags: "--mode background|origin", text: "create: background (default) or in the origin chat." },
     ],
     details: [
@@ -169,6 +186,27 @@ export const COMMANDS: readonly CommandHelp[] = [
       "pedellus cron show <jobId>",
       "pedellus cron cancel <jobId>",
       "pedellus cron create --origin <sessionKey> --key wake-1 --after 600 --message \"Stretch\"",
+    ],
+  },
+  {
+    name: "event",
+    synopsis: "pedellus event emit --source <name> --key <dedupe-key> [--kind <name>] [options] [--config <path>]",
+    summary: "Push one bounded local event to the already-armed triggers of this store's chats",
+    options: [
+      CONFIG_OPTION,
+      { flags: "--source <name>", text: "Producer name (letters, digits, dot, dash, underscore); with --key it identifies the event." },
+      { flags: "--key <dedupe-key>", text: "Producer-chosen key; one (source, key) pair is admitted once per chat's bounded window." },
+      { flags: "--kind <name>", text: "Optional event kind; a trigger that names one accepts only an exact match." },
+      { flags: "--payload <text>", text: "Event text, treated as untrusted data; an overlong payload keeps its head and a truncation marker." },
+      { flags: "--payload-stdin", text: "Read the payload from stdin instead; exclusive with --payload." },
+    ],
+    details: [
+      "Needs the gateway running; it matches only already-armed triggers on mapped chats and schedules nothing itself.",
+      "A repeated (source, key) is deduplicated without a model turn; an event with no matching trigger is recorded only.",
+    ],
+    examples: [
+      "pedellus event emit --source ci --key run-1 --payload \"all green\"",
+      "git log -1 --format=%B | pedellus event emit --source git --key HEAD --payload-stdin",
     ],
   },
   {

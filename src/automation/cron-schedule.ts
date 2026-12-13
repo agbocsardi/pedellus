@@ -8,14 +8,16 @@ export const CRON_DEFAULT_TIME_ZONE = "UTC";
  * Schedules this slice accepts. `at` is Python's one-shot schedule; `once` remains an accepted
  * alias so callers written against the first foundation keep working. `after` is a relative
  * one-shot request: it is resolved once, from the controller clock at admission, into the same
- * stored `at` form, so a stored job never carries a relative deadline.
+ * stored `at` form, so a stored job never carries a relative deadline. `event` is the one watch
+ * no clock arms: it is admitted by an event its `source` produces, so it carries no time at all.
  */
 export type CronScheduleRequest =
   | { readonly kind: "at"; readonly at: number }
   | { readonly kind: "once"; readonly at: number }
   | { readonly kind: "after"; readonly afterMs: number }
   | { readonly kind: "every"; readonly everyMs: number }
-  | { readonly kind: "cron"; readonly expr: string; readonly timeZone?: string };
+  | { readonly kind: "cron"; readonly expr: string; readonly timeZone?: string }
+  | { readonly kind: "event"; readonly source: string; readonly eventKind?: string };
 
 export interface CronAtSchedule {
   readonly [key: string]: JsonValue;
@@ -42,7 +44,23 @@ export interface CronCalendarSchedule {
   readonly timeZone: string;
 }
 
-export type CronSchedule = CronAtSchedule | CronIntervalSchedule | CronCalendarSchedule;
+/**
+ * An event watch: admitted by an event `source` produces, never by a clock slot. `eventKind`
+ * optionally narrows that source to one kind of event. Both are short ASCII identifiers, so a
+ * stored record cannot smuggle a pattern, a path, or a zone name into an event match.
+ */
+export interface CronEventSchedule {
+  readonly [key: string]: JsonValue;
+  readonly kind: "event";
+  readonly source: string;
+  readonly eventKind?: string;
+}
+
+export type CronSchedule =
+  | CronAtSchedule
+  | CronIntervalSchedule
+  | CronCalendarSchedule
+  | CronEventSchedule;
 
 export class CronScheduleError extends RangeError {
   constructor(message: string) {
@@ -119,6 +137,30 @@ function calendarSchedule(expr: string, timeZone: string): CronCalendarSchedule 
   return { kind: "cron", expr: normalized, timeZone: zone };
 }
 
+/** One event name: a short identifier, not a pattern, a path, or a glob. */
+const EVENT_NAME = /^[A-Za-z0-9._-]{1,64}$/;
+
+function eventName(value: unknown, field: string): string {
+  if (typeof value !== "string" || !EVENT_NAME.test(value)) {
+    throw new CronScheduleError(
+      `${field} must be 1-64 letters, digits, dots, dashes, or underscores`,
+    );
+  }
+  return value;
+}
+
+function eventSchedule(source: unknown, eventKind: unknown): CronEventSchedule {
+  return {
+    kind: "event",
+    source: eventName(source, "event schedule source"),
+    // An absent kind matches every event of the source; an explicit undefined key would persist
+    // as a stored field that reads back as present.
+    ...(eventKind === undefined
+      ? {}
+      : { eventKind: eventName(eventKind, "event schedule eventKind") }),
+  };
+}
+
 /**
  * One stored schedule as a fixed human-readable line. It reads no clock, so the same job renders
  * identically everywhere it is shown.
@@ -130,6 +172,12 @@ export function cronScheduleText(schedule: CronSchedule): string {
     Number.isSafeInteger(value) && Math.abs(value) <= MAX_DATE_MS
       ? new Date(value).toISOString()
       : "an unrepresentable time";
+  // An event watch has no time to render: its receipt names the event that will admit it.
+  if (schedule.kind === "event") {
+    return schedule.eventKind === undefined
+      ? `on event ${schedule.source}`
+      : `on event ${schedule.source}:${schedule.eventKind}`;
+  }
   if (schedule.kind === "at") return `once at ${renderable(schedule.at)}`;
   if (schedule.kind === "every") {
     return `every ${schedule.everyMs / 1000}s from ${renderable(schedule.anchorMs)}`;
@@ -163,8 +211,13 @@ export function parseCronScheduleRequest(request: CronScheduleRequest): CronSche
     throw new CronScheduleError("schedule must be an object");
   }
   if (request.kind === "at" || request.kind === "once") {
-    if ("everyMs" in request || "expr" in request || "timeZone" in request) {
-      throw new CronScheduleError("an at schedule must not carry everyMs, expr, or timeZone");
+    if (
+      "everyMs" in request || "expr" in request || "timeZone" in request
+      || "source" in request || "eventKind" in request
+    ) {
+      throw new CronScheduleError(
+        "an at schedule must not carry everyMs, expr, timeZone, source, or eventKind",
+      );
     }
     if (!Number.isSafeInteger(request.at)) {
       throw new CronScheduleError("at schedule requires an integer at (epoch milliseconds)");
@@ -172,14 +225,24 @@ export function parseCronScheduleRequest(request: CronScheduleRequest): CronSche
     return { kind: "at", at: request.at };
   }
   if (request.kind === "after") {
-    if ("at" in request || "everyMs" in request || "expr" in request || "timeZone" in request) {
-      throw new CronScheduleError("an after schedule must not carry at, everyMs, expr, or timeZone");
+    if (
+      "at" in request || "everyMs" in request || "expr" in request || "timeZone" in request
+      || "source" in request || "eventKind" in request
+    ) {
+      throw new CronScheduleError(
+        "an after schedule must not carry at, everyMs, expr, timeZone, source, or eventKind",
+      );
     }
     return { kind: "after", afterMs: validAfterMs(request.afterMs) };
   }
   if (request.kind === "every") {
-    if ("at" in request || "expr" in request || "timeZone" in request) {
-      throw new CronScheduleError("an every schedule must not carry at, expr, or timeZone");
+    if (
+      "at" in request || "expr" in request || "timeZone" in request
+      || "source" in request || "eventKind" in request
+    ) {
+      throw new CronScheduleError(
+        "an every schedule must not carry at, expr, timeZone, source, or eventKind",
+      );
     }
     if (!Number.isSafeInteger(request.everyMs) || request.everyMs <= 0) {
       throw new CronScheduleError("every schedule requires a positive integer everyMs");
@@ -187,8 +250,10 @@ export function parseCronScheduleRequest(request: CronScheduleRequest): CronSche
     return { kind: "every", everyMs: request.everyMs };
   }
   if (request.kind === "cron") {
-    if ("at" in request || "everyMs" in request) {
-      throw new CronScheduleError("a cron schedule must not carry at or everyMs");
+    if ("at" in request || "everyMs" in request || "source" in request || "eventKind" in request) {
+      throw new CronScheduleError(
+        "a cron schedule must not carry at, everyMs, source, or eventKind",
+      );
     }
     const normalized = calendarSchedule(
       request.expr,
@@ -196,7 +261,16 @@ export function parseCronScheduleRequest(request: CronScheduleRequest): CronSche
     );
     return normalized;
   }
-  throw new CronScheduleError("schedule kind must be 'at', 'after', 'every', or 'cron'");
+  if (request.kind === "event") {
+    const unknown = Object.keys(request).find((key) => key !== "kind" && key !== "source" && key !== "eventKind");
+    if (unknown !== undefined) {
+      throw new CronScheduleError(
+        `an event schedule must not carry unsupported field '${unknown}'`,
+      );
+    }
+    return eventSchedule(request.source, request.eventKind);
+  }
+  throw new CronScheduleError("schedule kind must be 'at', 'after', 'every', 'cron', or 'event'");
 }
 
 /** Freeze a request into its stored form; a one-shot must still be in the future. */
@@ -208,6 +282,9 @@ export function materializeCronSchedule(
     throw new CronScheduleError("the controller clock must return an integer epoch-millisecond time");
   }
   if (request.kind === "at" || request.kind === "once") {
+    if ("source" in request || "eventKind" in request) {
+      throw new CronScheduleError("an at schedule must not carry source or eventKind");
+    }
     if (!Number.isSafeInteger(request.at)) {
       throw new CronScheduleError("at schedule requires an integer at (epoch milliseconds)");
     }
@@ -220,11 +297,17 @@ export function materializeCronSchedule(
     return { kind: "at", at: request.at };
   }
   if (request.kind === "after") {
+    if ("source" in request || "eventKind" in request) {
+      throw new CronScheduleError("an after schedule must not carry source or eventKind");
+    }
     // A relative request is resolved exactly once, here, from the controller clock. Callers must
     // dedupe a replay against the stored instant instead of re-deriving a new one.
     return { kind: "at", at: afterInstant(request.afterMs, now) };
   }
   if (request.kind === "every") {
+    if ("source" in request || "eventKind" in request) {
+      throw new CronScheduleError("an every schedule must not carry source or eventKind");
+    }
     if (!Number.isSafeInteger(request.everyMs) || request.everyMs <= 0) {
       throw new CronScheduleError("every schedule requires a positive integer everyMs");
     }
@@ -236,6 +319,22 @@ export function materializeCronSchedule(
       throw new CronScheduleError("the first interval occurrence is beyond the representable date range");
     }
     return { kind: "every", everyMs: request.everyMs, anchorMs };
+  }
+  if (request.kind === "event") {
+    if (
+      "at" in request || "afterMs" in request || "everyMs" in request
+      || "expr" in request || "timeZone" in request
+    ) {
+      throw new CronScheduleError(
+        "an event schedule must not carry at, afterMs, everyMs, expr, or timeZone",
+      );
+    }
+    // An event watch has no instant to place on the clock grid, so materializing it reads no time:
+    // the stored record stays identical however often a deduplicated request is replayed.
+    return eventSchedule(request.source, request.eventKind);
+  }
+  if ("source" in request || "eventKind" in request) {
+    throw new CronScheduleError("a cron schedule must not carry source or eventKind");
   }
   const schedule = calendarSchedule(
     request.expr,
@@ -284,12 +383,14 @@ function previousCronOccurrence(cron: Cron, candidate: Date): number | null {
 /**
  * First slot strictly after `afterMs`. Passed slots are skipped, not replayed. A calendar
  * expression is evaluated in its IANA time zone; `at` returns its one instant, or `null` once
- * that instant has passed.
+ * that instant has passed; an event watch has no periodic slot, so it always returns `null`.
  */
 export function nextCronOccurrence(schedule: CronSchedule, afterMs: number): number | null {
   if (!Number.isSafeInteger(afterMs)) {
     throw new CronScheduleError("afterMs must be an integer");
   }
+  // An event watch is admitted by its source, never by the clock grid.
+  if (schedule.kind === "event") return null;
   if (schedule.kind === "at") {
     if (!Number.isSafeInteger(schedule.at)) {
       throw new CronScheduleError("stored at time is not an integer");
@@ -343,4 +444,126 @@ export function nextCronOccurrence(schedule: CronSchedule, afterMs: number): num
       + CALENDAR_ADVANCE_MS;
   }
   throw new CronScheduleError("cron expression could not advance past the reference time");
+}
+
+/**
+ * What a watch does when its deadline passes. `silent` retires the job with no message; `notify`
+ * sends its owner one last notice that the watch has ended.
+ */
+export type CronExpireAction = "silent" | "notify";
+
+/** The largest number of event fires a watch may accumulate before it retires. */
+export const CRON_MAX_FIRES_LIMIT = 10_000;
+
+/**
+ * The watch lifecycle fields exactly as a request or the operator wire carries them: every value is
+ * untrusted, so this parser validates instead of casting. `scheduleKind` is the request's kind,
+ * because a one-off already has its single instant and cannot also carry a lifetime.
+ */
+export interface WatchOptionsInput {
+  readonly maxFires?: unknown;
+  readonly expiresAtMs?: unknown;
+  readonly onExpire?: unknown;
+  readonly scheduleKind: CronScheduleRequest["kind"];
+  readonly isDigest?: boolean;
+}
+
+/** Validated lifecycle fields; an absent field means "the default for that field". */
+export interface NormalizedWatchOptions {
+  readonly maxFires?: number;
+  readonly expiresAtMs?: number;
+  readonly onExpire?: CronExpireAction;
+}
+
+function expireAction(value: unknown): CronExpireAction {
+  if (value === "silent" || value === "notify") return value;
+  throw new CronScheduleError("onExpire must be 'silent' or 'notify'");
+}
+
+/**
+ * Validate a watch's lifecycle fields without reading a clock, so dedupe can normalize the same
+ * request at any time. Whether the deadline is still ahead of the admitting clock is a separate
+ * admission-time check, `validateWatchDeadline`.
+ */
+export function parseWatchOptions(input: WatchOptionsInput): NormalizedWatchOptions {
+  const oneOff = input.scheduleKind === "at"
+    || input.scheduleKind === "once"
+    || input.scheduleKind === "after";
+  let maxFires: number | undefined;
+  if (input.maxFires !== undefined) {
+    if (oneOff) throw new CronScheduleError("maxFires is only meaningful on a repeating schedule");
+    const value = input.maxFires as number;
+    if (!Number.isSafeInteger(value) || value < 1 || value > CRON_MAX_FIRES_LIMIT) {
+      throw new CronScheduleError(`maxFires must be an integer from 1 to ${CRON_MAX_FIRES_LIMIT}`);
+    }
+    maxFires = value;
+  }
+  let expiresAtMs: number | undefined;
+  if (input.expiresAtMs !== undefined) {
+    if (oneOff) {
+      throw new CronScheduleError("expiresAtMs is only meaningful on a repeating schedule");
+    }
+    const value = input.expiresAtMs as number;
+    if (!Number.isSafeInteger(value) || value < 0 || value > MAX_DATE_MS) {
+      throw new CronScheduleError(
+        "expiresAtMs must be a nonnegative integer inside the representable date range",
+      );
+    }
+    expiresAtMs = value;
+  }
+  let onExpire: CronExpireAction | undefined;
+  if (input.onExpire !== undefined) {
+    const action = expireAction(input.onExpire);
+    if (expiresAtMs === undefined) {
+      throw new CronScheduleError("onExpire requires an expiresAtMs deadline");
+    }
+    if (action === "notify" && input.isDigest === true) {
+      throw new CronScheduleError("a digest watch cannot notify its owner when its deadline passes");
+    }
+    onExpire = action;
+  } else if (expiresAtMs !== undefined) {
+    // A deadline retires the watch quietly unless the owner asked for the one final notice: the
+    // lifetime is a bound the owner set, not a delivery they asked for.
+    onExpire = "silent";
+  }
+  return {
+    ...(maxFires === undefined ? {} : { maxFires }),
+    ...(expiresAtMs === undefined ? {} : { expiresAtMs }),
+    ...(onExpire === undefined ? {} : { onExpire }),
+  };
+}
+
+/** A deadline must still be ahead of the clock admitting it; dedupe reads no clock. */
+export function validateWatchDeadline(expiresAtMs: number | undefined, now: number): void {
+  if (expiresAtMs !== undefined && expiresAtMs <= now) {
+    throw new CronScheduleError("an expiry deadline must be in the future");
+  }
+}
+
+/** A timer wake-up: the next clock slot of a recurring watch, or the deadline that retires it. */
+export type WatchTimerSlot = { readonly atMs: number; readonly kind: "slot" | "expire" };
+
+/**
+ * The next instant a watch's timer must wake at, and why. An event watch has no slot of its own, so
+ * only its deadline can arm the timer; a deadline that is not ahead of the clock arms nothing,
+ * which is how an expired watch settles instead of arming a timer that fires at once.
+ */
+export function nextWatchTimerAtMs(
+  schedule: CronSchedule,
+  afterMs: number,
+  expiresAtMs: number | undefined,
+): WatchTimerSlot | null {
+  if (!Number.isSafeInteger(afterMs)) {
+    throw new CronScheduleError("afterMs must be an integer");
+  }
+  const expire = (): WatchTimerSlot | null =>
+    expiresAtMs !== undefined && expiresAtMs > afterMs && expiresAtMs <= MAX_DATE_MS
+      ? { atMs: expiresAtMs, kind: "expire" }
+      : null;
+  if (schedule.kind === "event") return expire();
+  const next = nextCronOccurrence(schedule, afterMs);
+  if (expiresAtMs === undefined) return next === null ? null : { atMs: next, kind: "slot" };
+  // A slot at or after the deadline is not a slot to deliver: the watch retires first.
+  if (next !== null && next < expiresAtMs) return { atMs: next, kind: "slot" };
+  return expire();
 }

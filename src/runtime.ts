@@ -1210,7 +1210,10 @@ async function startBackgroundHosts(
       status: (writer, ctx) => memoryDigest.status(writer, ctx),
     },
     cronOutbox: createCronOutbox({ harness: openedHarness, root, now, sessions: mappedChatSessions, chatConversationIdFor }),
-    ...(cronHost === undefined ? {} : { cronOperator: cronHost.operator(mappedChatSessions) }),
+    ...(cronHost === undefined ? {} : {
+      cronOperator: cronHost.operator(mappedChatSessions),
+      emitEvent: cronHost.emitEvent,
+    }),
     ...(telegramActions === undefined ? {} : { telegramActions }),
     ...(discordHistory === undefined ? {} : { discordHistory }),
     ...(appConsole === undefined ? {} : { appConsole }),

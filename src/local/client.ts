@@ -19,6 +19,7 @@ import type {
 } from "../automation/operator.js";
 import type { CronScheduleInput } from "../automation/cron.js";
 import type { CronDiagnosticResult } from "../automation/cron-diagnostics.js";
+import type { LocalEventEmitResult, LocalEventInput } from "../automation/events.js";
 import type { AppDeviceListing, AppPairingCreated, AppPairingRefusal } from "../channels/app.js";
 import type {
   AppShortcutCreated,
@@ -91,6 +92,11 @@ export interface LocalOperatorClient {
   cronDiagnose(id: string, runTaskId: number, context: Context): Promise<CronDiagnosticResult>;
   cronCreate(origin: string, request: CronScheduleInput, context: Context): Promise<CronOperatorCreateOutcome>;
   cronCancel(id: string, context: Context): Promise<CronOperatorCancelOutcome>;
+  /**
+   * One bounded local push event for this store's armed triggers. No chat is attached, addressed or
+   * created: the gateway decides which mapped chats and triggers the event reaches.
+   */
+  eventEmit(event: LocalEventInput, context: Context): Promise<LocalEventEmitResult>;
   /** Owner controls for the app channel: pairing, device listing and exact-label revocation. */
   appPair(label: string | undefined, context: Context): Promise<AppPairingResult>;
   appDevices(context: Context): Promise<readonly AppDeviceRow[]>;
@@ -412,6 +418,10 @@ class LocalGatewayConnection implements LocalSessionClient {
 
   cronCancel(id: string, context: Context): Promise<CronOperatorCancelOutcome> {
     return this.call("cronCancel", { id }, context);
+  }
+
+  eventEmit(event: LocalEventInput, context: Context): Promise<LocalEventEmitResult> {
+    return this.call("eventEmit", { event }, context);
   }
 
   appPair(label: string | undefined, context: Context): Promise<AppPairingResult> {

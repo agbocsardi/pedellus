@@ -161,7 +161,7 @@ export async function restoreAuthority(options: RestoreOptions): Promise<Restore
   // Narrowing-only captured grants: when `bash` is absent from this open's configuration, permanently
   // revoke shell authority on every existing active command/check cron job, and when the configured
   // classifier is absent or changed, permanently revoke every active `classify` job captured under
-  // another identity, and when a `command` job's captured MCP server is gone, disabled or re-pointed,
+  // another identity, and when a command/check job's captured MCP server is gone, disabled or re-pointed,
   // permanently revoke its MCP grant, so restoring any of them later never revives old jobs without
   // explicit rescheduling.
   type StoredCronJob = {

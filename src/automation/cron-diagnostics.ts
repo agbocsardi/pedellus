@@ -87,7 +87,7 @@ export async function diagnoseCronOccurrence(
     };
     // These can contain interleaved owner inputs, or have no model transcript at all. Never fall
     // back to the origin chat or accept a conversation/entry selector from the caller.
-    if (job.mode !== "background" || job.intent === "command" || job.intent === "digest") {
+    if (job.mode !== "background" || job.intent === "command" || job.intent === "digest" || job.intent === "notify") {
       return unavailable("unsupported-mode");
     }
     const oneOff = job.schedule.kind === "at";

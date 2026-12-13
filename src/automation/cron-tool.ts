@@ -118,11 +118,11 @@ export interface CronTool {
 }
 
 const ACTIONS = ["add", "list", "remove"] as const;
-const SCHEDULE_FIELDS = ["at", "after_seconds", "every_seconds", "cron_expr"] as const;
+const SCHEDULE_FIELDS = ["at", "after_seconds", "every_seconds", "cron_expr", "event_source"] as const;
 
 interface CronToolArguments {
   readonly action: (typeof ACTIONS)[number];
-  readonly intent?: "message" | "digest" | "command";
+  readonly intent?: "message" | "digest" | "command" | "notify";
   readonly message?: string;
   readonly command?: string;
   readonly check?: string;
@@ -135,7 +135,12 @@ interface CronToolArguments {
   readonly after_seconds?: number;
   readonly every_seconds?: number;
   readonly cron_expr?: string;
+  readonly event_source?: string;
+  readonly event_kind?: string;
   readonly tz?: string;
+  readonly max_fires?: number;
+  readonly expires_at?: string;
+  readonly on_expire?: "silent" | "notify";
   readonly isolated?: boolean;
   readonly silent?: boolean;
   readonly allow_quiet?: boolean;
@@ -165,9 +170,12 @@ function iso(ms: number | null): string {
 }
 
 function scheduleOf(args: CronToolArguments, zone: string): CronScheduleInput["schedule"] {
+  if (args.event_kind !== undefined && args.event_source === undefined) {
+    throw new CronRequestError("event_kind requires event_source");
+  }
   const present = SCHEDULE_FIELDS.filter((field) => args[field] !== undefined);
   if (present.length === 0) {
-    throw new CronRequestError("add requires exactly one of at, after_seconds, every_seconds or cron_expr");
+    throw new CronRequestError("add requires exactly one of at, after_seconds, every_seconds, cron_expr or event_source");
   }
   if (present.length > 1) {
     throw new CronRequestError(`add accepts one schedule, not ${present.join(" + ")}`);
@@ -194,6 +202,13 @@ function scheduleOf(args: CronToolArguments, zone: string): CronScheduleInput["s
     if (!Number.isSafeInteger(everyMs)) throw new CronRequestError("every_seconds is too large");
     return { kind: "every", everyMs };
   }
+  if (args.event_source !== undefined) {
+    return {
+      kind: "event",
+      source: args.event_source,
+      ...(args.event_kind === undefined ? {} : { eventKind: args.event_kind }),
+    };
+  }
   const expr = args.cron_expr;
   if (typeof expr !== "string" || expr.trim() === "") {
     throw new CronRequestError("cron_expr must be a non-empty cron expression");
@@ -216,6 +231,9 @@ function describe(view: CronJobView): string {
     `  mode: ${view.job.mode}`,
     ...(view.job.intent === "digest" ? ["  intent: digest (one bounded memory-digestion run per occurrence)"] : []),
     ...(view.job.intent === "command" ? ["  intent: command (runs a guarded shell command without a model turn)"] : []),
+    ...(view.job.intent === "notify"
+      ? ["  intent: notify (delivers pushed event output directly without a model turn)"]
+      : []),
     ...(view.job.preset === undefined ? [] : [`  preset: ${view.job.preset}`]),
     ...(view.job.check === undefined ? [] : ["  check: configured (pre-check shell gate before model turn)"]),
     ...(view.job.timeoutSeconds === undefined ? [] : [`  timeout: ${view.job.timeoutSeconds}s`]),
@@ -238,6 +256,11 @@ function describe(view: CronJobView): string {
         ? `  route: ${view.job.route.name} (direct: always sent to the route's target chat)`
         : `  route: ${view.job.route.name} (probe: sent here when reachable, otherwise to the route's target chat)`,
     ]),
+    ...(view.job.maxFires === undefined ? [] : [`  fires: ${view.job.firesCount ?? 0}/${view.job.maxFires}`]),
+    ...(view.job.expiresAtMs === undefined
+      ? []
+      : [`  expires: ${iso(view.job.expiresAtMs)} (${view.job.onExpire ?? "silent"})`]),
+    ...(view.job.disarmedReason == null ? [] : [`  disarmed: ${view.job.disarmedReason}`]),
     `  status: ${view.status}`,
     `  next: ${iso(view.nextAtMs)}`,
   ];
@@ -291,7 +314,7 @@ export function createCronTool(options: CronToolOptions): CronTool {
       "with empty stdout is silent, exit 0 with stdout delivers the output (unless `silent: true`), and " +
       "non-zero exit reports a sanitized failure notice. Both `command` and `check` require `bash` in " +
       "`toolAllowlist`. Add `mcp_tools` (exact `mcp__<server>__<tool>` names this chat can use now) to a " +
-      "`command` job to let that command call those MCP tools through the gateway's own connection: each run " +
+      "`command` job or a `check` gate to let that shell call those MCP tools through the gateway's own connection: each run " +
       "gets PEDELLUS_MCP_SOCKET and PEDELLUS_MCP_TOKEN and POSTs `{ tool, arguments }` to /v1/call over that " +
       "Unix socket with `Authorization: Bearer $PEDELLUS_MCP_TOKEN`; only the granted tools answer, only " +
       "during that run. Only grant tools the user asked the job to use. " +
@@ -308,6 +331,12 @@ export function createCronTool(options: CronToolOptions): CronTool {
       "that text when it fires. Only when the user asks for a check-gated job that may stay quiet, set " +
       "`allow_quiet: true`: a run whose answer starts with the line [QUIET] then sends nothing (the " +
       "message must say when to answer [QUIET]); a failure is still reported. " +
+      "`event_source` instead schedules an event watch that fires when a local push event from that " +
+      "source arrives (optionally narrowed by `event_kind`), exclusive with the time schedules. An " +
+      "event watch takes `intent: \"notify\"` to deliver the pushed payload itself with no model turn, " +
+      "or `intent: \"message\"` to route it to a turn. Give any repeating or event watch a lifetime " +
+      "with `max_fires` (real fires only) and/or `expires_at`; at that ISO deadline it retires " +
+      "quietly, or sends one final expiry notice with `on_expire: \"notify\"` (default `\"silent\"`). " +
       "In an app side thread, the job is added to that app's Main chat: it runs and delivers there, " +
       "and it is listed under Main. " +
       "Scheduled runs inherit this conversation's enabled tools; they never " +
@@ -324,10 +353,12 @@ export function createCronTool(options: CronToolOptions): CronTool {
         Type.Literal("message"),
         Type.Literal("digest"),
         Type.Literal("command"),
+        Type.Literal("notify"),
       ], {
         description:
           "add: `message` (default) sends `message` as a turn when due (optionally gated by `check`). " +
           "`command` runs `command` through the guarded shell with no model turn (requires `bash` in toolAllowlist). " +
+          "`notify` delivers a pushed event payload directly and needs `event_source`. " +
           "`digest` runs one bounded memory-digestion batch for this chat; message, isolated and silent are ignored.",
       })),
       message: Type.Optional(Type.String({
@@ -346,7 +377,7 @@ export function createCronTool(options: CronToolOptions): CronTool {
       })),
       mcp_tools: Type.Optional(Type.Array(Type.String(), {
         description:
-          "add, with intent `command`: exact MCP tool names (mcp__<server>__<tool>) the command may call " +
+          "add, with `command` or `check`: exact MCP tool names (mcp__<server>__<tool>) that shell may call " +
           "through its run's private gateway bridge. Each must be available to this chat now.",
         minItems: 1,
         maxItems: 16,
@@ -391,6 +422,29 @@ export function createCronTool(options: CronToolOptions): CronTool {
           "add: cron expression for calendar schedules, seconds first when six fields " +
           "(for example 0 0 9 * * 1-5 at 09:00 on weekdays).",
       })),
+      event_source: Type.Optional(Type.String({
+        description:
+          "add: trigger on a local push event from this producer (letters, digits, dot, dash, underscore); " +
+          "exclusive with at, after_seconds, every_seconds and cron_expr.",
+      })),
+      event_kind: Type.Optional(Type.String({
+        description: "add, with event_source: accept only this event kind.",
+      })),
+      max_fires: Type.Optional(Type.Integer({
+        description:
+          "add: repeating or event watch: auto-disarm after this many real fires (1..10000). Empty checks, " +
+          "a classifier skip and a [QUIET] answer do not count.",
+        minimum: 1,
+        maximum: 10_000,
+      })),
+      expires_at: Type.Optional(Type.String({
+        description:
+          "add: ISO 8601 deadline with an explicit UTC offset or Z; a repeating or event watch retires there.",
+      })),
+      on_expire: Type.Optional(Type.Union([Type.Literal("silent"), Type.Literal("notify")], {
+        description:
+          "add, with expires_at: `silent` (default) retires quietly; `notify` sends one final expiry notice.",
+      })),
       tz: Type.Optional(Type.String({
         description:
           "add: IANA time zone for cron_expr, for example Europe/Budapest. Defaults to the configured " +
@@ -409,7 +463,7 @@ export function createCronTool(options: CronToolOptions): CronTool {
       })),
       allow_quiet: Type.Optional(Type.Boolean({
         description:
-          "add, with intent `message` and `check`: true lets a run whose answer starts with the line " +
+          "add, with intent `message` and `check` or `event_source`: true lets a run whose answer starts with the line " +
           "[QUIET] skip its own delivery. Only when the user asks for it.",
       })),
       ...(routeNames.length === 0 ? {} : {
@@ -604,8 +658,9 @@ export function createCronTool(options: CronToolOptions): CronTool {
       if (request.action !== "add") {
         return text(`Unknown action; use one of ${ACTIONS.join(", ")}.`, true);
       }
-      if (request.intent !== undefined && request.intent !== "message" && request.intent !== "digest" && request.intent !== "command") {
-        return text("intent must be \"message\", \"digest\", or \"command\".", true);
+      if (request.intent !== undefined && request.intent !== "message" && request.intent !== "digest"
+        && request.intent !== "command" && request.intent !== "notify") {
+        return text("intent must be \"message\", \"digest\", \"command\", or \"notify\".", true);
       }
       const intent = request.intent ?? "message";
       if (intent === "digest" && !(options.digestAvailable?.(originId) ?? false)) {
@@ -628,6 +683,11 @@ export function createCronTool(options: CronToolOptions): CronTool {
       if (request.check !== undefined && check === "") {
         return text("check must be a non-empty shell command when provided.", true);
       }
+      // The bridge hangs off a shell gate, so a grant with nothing to run it is refused here with
+      // actionable text instead of only at admission.
+      if (request.mcp_tools !== undefined && intent !== "command" && check === "") {
+        return text("mcp_tools needs a command or check: only a shell gate can call MCP tools.", true);
+      }
       if (request.preset !== undefined && (typeof request.preset !== "string" || request.preset.trim() === "")) {
         return text("preset must be a non-empty model preset name when provided.", true);
       }
@@ -646,15 +706,26 @@ export function createCronTool(options: CronToolOptions): CronTool {
       if (request.route_mode !== undefined && request.route === undefined) {
         return text("route_mode needs a route.", true);
       }
+      if (request.expires_at !== undefined && typeof request.expires_at !== "string") {
+        return text("expires_at must be an ISO 8601 timestamp with an explicit UTC offset or Z.", true);
+      }
+      if (request.on_expire !== undefined && request.on_expire !== "silent" && request.on_expire !== "notify") {
+        return text("on_expire must be \"silent\" or \"notify\".", true);
+      }
       // The request this call would store, built once so the pre-redirect replay check compares the
       // real payload. Its own validation errors are the only actionable failure text below.
       let add: CronScheduleInput;
       try {
         add = {
-          message: intent === "digest" ? "Memory digestion run" : intent === "command" ? "" : message,
+          message: intent === "digest"
+            ? "Memory digestion run"
+            : intent === "command" || intent === "notify" ? "" : message,
           ...(request.name === undefined ? {} : { name: request.name }),
           schedule: scheduleOf(request, zone),
-          mode: intent === "digest" ? "origin" : intent === "command" ? "background" : request.isolated === false ? "origin" : "background",
+          mode: intent === "digest"
+            ? "origin"
+            : intent === "command" || intent === "notify" ? "background"
+              : request.isolated === false ? "origin" : "background",
           intent,
           ...(request.preset === undefined ? {} : { preset: request.preset.trim() }),
           ...(intent === "command" ? { command } : request.command === undefined ? {} : { command }),
@@ -667,6 +738,9 @@ export function createCronTool(options: CronToolOptions): CronTool {
           ...(request.route === undefined ? {} : {
             route: { name: request.route.trim(), mode: request.route_mode ?? "probe" },
           }),
+          ...(request.max_fires === undefined ? {} : { maxFires: request.max_fires }),
+          ...(request.expires_at === undefined ? {} : { expiresAtMs: parseCronInstant(request.expires_at) }),
+          ...(request.on_expire === undefined ? {} : { onExpire: request.on_expire }),
           // A provider may reuse one tool-call ID in two threads. A non-redirected add stays keyed by
           // it, exactly as before, but a redirected add puts two threads' jobs in one document, so it
           // uses the host's own tool-task identity, in a namespace that can never collide with a

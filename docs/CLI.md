@@ -22,8 +22,8 @@ pedellus agent --config /path/to/config.json     # attach a terminal to that gat
 ```
 
 Without `--config`, `init`, `gateway`, `agent`, `login`, `logout`, `models`, `recovery`, `cron`,
-`app` and `doctor` use `~/.pedellus/config.json`, resolved from the runtime user home rather than
-the shell's working directory. A secondary instance passes its own explicit
+`event`, `app` and `doctor` use `~/.pedellus/config.json`, resolved from the runtime user home
+rather than the shell's working directory. A secondary instance passes its own explicit
 `--config`. There is no config discovery, merging, search, auto-generation or
 migration (only the explicit `init` below creates a file, and never over an
 existing one), and a missing default file fails with a fixed message (`models list`
@@ -79,6 +79,7 @@ pedellus logout --help
 pedellus models --help
 pedellus recovery --help
 pedellus cron --help
+pedellus event --help
 pedellus app --help
 ```
 
@@ -364,8 +365,8 @@ conversation itself. `--origin` must name an already mapped chat. `create` also
 accepts `--command <shell>` (a guarded shell job with no model turn, in place of
 `--message`), `--check <shell>` (a pre-check gate before a `--message` turn),
 `--timeout <s>` (1-600, for either shell form), `--mcp-tools <a,b>` (exact MCP
-tool names a `--command` may call through its run's gateway bridge; see
-[cron](./CRON.md#mcp-calls-from-command-jobs)), `--preset <name>` (a configured
+tool names a `--command` or a `--check` gate may call through its run's gateway bridge; see
+[cron](./CRON.md#mcp-calls-from-shell-gates)), `--preset <name>` (a configured
 model preset for a background message job), `--classify-file <path>` (a JSON
 [classifier decision tree](./CRON.md#classifier-decision-trees) routing `--check`
 output) and `--silent`; the shell forms need
@@ -375,6 +376,56 @@ recorded cancellation separately from a post-commit cleanup failure. If the gate
 stops answering, the command reports an unknown outcome and points at the retry-safe
 or verify-first path instead of claiming a result. There is no bulk, run-now,
 re-arm or schedule-editing command. See [cron](./CRON.md#operator-controls).
+
+Two further create forms reach the same trigger-gate-action pipeline:
+
+- **`--event-source <name> [--event-kind <name>]`** subscribes the job to local push events instead
+  of a clock, and replaces `--at`/`--after`/`--every`/`--cron`, so exactly one trigger form is
+  given. The watch takes only events from that exact source, narrowed to that exact kind when
+  `--event-kind` is given. `--notify` makes it deliver the bounded event payload itself with no
+  model turn, and is valid only with `--event-source`; without it the event goes to a model turn,
+  optionally routed by `--classify-file` first. An event watch refuses `--command`, `--check`,
+  `--timeout` and `--mcp-tools`; see
+  [local events](./CRON.md#local-push-events-and-event-subscriptions).
+- **`--max-fires <n>`, `--expires-at <iso>`, `--on-expire silent|notify`** bound a repeating or
+  event watch's lifetime; see [watch lifecycle](./CRON.md#watch-lifecycle). `--max-fires` takes 1
+  to 10 000 real fires, `--expires-at` an ISO 8601 instant with an explicit offset or `Z` like
+  `--at`, and `--on-expire` requires `--expires-at`: it defaults to `silent`, which retires the
+  watch quietly, while `notify` queues one final notice. All three are refused on `--at` and
+  `--after`.
+
+## Local events
+
+`pedellus event emit` pushes one bounded local event to the already-armed event watches of this
+store's mapped chats. It is a process subcommand for a local producer — a hook, a file watcher, a
+build step — not a chat action, and it attaches to the running gateway over the private local
+socket like `agent` and `cron`. There is no HTTP listener and no public port: intake is the same
+owner-private socket every other local command uses.
+
+```sh
+pedellus event emit --source ci --key run-1 --kind finished --payload "3 jobs failed"
+git log -1 --format=%B | pedellus event emit --source git --key HEAD --payload-stdin
+```
+
+- `--source <name>` (required) and `--kind <name>` (optional) are 1-64 characters of letters,
+  digits, `.`, `-` or `_`. A watch that names a kind accepts only an exact match, and both are
+  matched literally, never as a pattern.
+- `--key <dedupeKey>` (required) is 1-128 printable non-space characters. The producer chooses its
+  shape, and one `(source, key)` pair is admitted once per chat.
+- `--payload <text>` and `--payload-stdin` are exclusive. A payload is trimmed and truncated at
+  16 000 characters with a fixed `[truncated]` marker (the stdin reader is bounded before the
+  parse), so a noisy producer cannot grow stored state or a model request without limit.
+- `--config <path>` selects the configuration like every other process command.
+
+The receipt is one terse line: `Event accepted: N matched, N admitted, N skipped, N deduplicated.`
+A matching watch that already has an occurrence in flight is not queued behind it; the receipt
+counts that event as skipped. A repeated pair prints `Event deduplicated.` and starts nothing, even
+after a gateway restart. With no armed trigger the line reads `Event ignored; no trigger matched.`;
+nothing is admitted and no dedupe entry is written, so the same pair can still start a run once a
+matching watch is armed. A malformed invocation prints only the usage line. A refused event names
+the input rule, never the value, and a gateway that stops answering is reported as an unknown
+outcome pointing at re-running the identical emit with the same `--key` (which deduplicates), never
+as a made-up receipt.
 
 ## Recovery
 
