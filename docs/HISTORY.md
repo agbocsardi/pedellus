@@ -757,8 +757,8 @@ session key, and the summary text is model output over untrusted source.
 ## Digestion input and cursor
 
 `src/history/digestion.ts` is the one bounded, source-labeled evidence reader for conversation
-digestion (memory curation) and its one durable cursor; the historical completed-turn `read()` and
-legacy cursor mapping live in `digestion-legacy.ts`. `openGateway` injects it into
+digestion (memory curation) and its one durable cursor (including mapping legacy closed-episode
+cursor documents on read). `openGateway` injects it into
 `src/history/memory-digest.ts` below; a run still starts only on an explicit manual command or cron
 intent. The module calls no model, writes no memory, creates no task, schedules nothing and adds no
 tool surface. There is no second reader or second cursor.
@@ -768,20 +768,16 @@ createDigestSource({
   harness,                       // the same Harness openGateway already owns
   sessions: mappedChatSessions,  // the host-validated provider the index/catalog use
 });
-const result = await source.read(context);    // DigestBatch | DigestIdle
-await source.acknowledge(batch, context);     // only after the caller consumed it
-await source.cursor(conversationId, context); // status/tests, read-only
+const result = await source.readClosed(context); // DigestBatch | DigestIdle
+await source.acknowledge(batch, context);        // only after the caller consumed it
+await source.cursor(conversationId, context);    // status/tests, read-only
 ```
 
-Eligibility is a **completed-turn high-water**, not a closed episode. A segment ends just before a
-`pi.reset` that follows an owner (`pi.user`/`nanobot.cron`) turn, just before the next owner or
-scheduled input, or at a terminal assistant entry whose tool calls are all paired. An in-progress
-tail — an owner message still awaiting an answer, an assistant tool round, or a tool result awaiting
-its next assistant entry — is never offered. An assistant entry stopped by an explicit error or abort
-cannot close a turn. A reset before the first owner input stays inside the next segment's prefix, so a
-leading system/reset block is consumed without its own model-free batch. One read offers only
-evidence that was already a completed exchange when the read began; entries appended later belong to
-a later segment, and an accepted batch's bounds never move.
+Eligibility is **reset-closed episodes**: `readClosed()` selects only episodes closed by a
+`pi.reset` marker, starting at the existing cursor frontier and never replaying consumed prefixes.
+An open, in-progress episode stays queued until it is reset-closed. One read offers only committed
+evidence up to the closing reset; entries appended later belong to a later episode, and an accepted
+batch's bounds never move.
 
 One scan tracks the furthest completed turn and admits one range covering every completed turn it
 reaches inside its 4,000-entry discovery bound, so three short turns are one batch, not three. A
