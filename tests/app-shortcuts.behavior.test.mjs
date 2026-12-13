@@ -356,3 +356,23 @@ test('the app command parses shortcut add, list and revoke', async () => {
   // Labels follow the gateway's own rule: inner spaces are fine.
   assert.deepEqual(parseAppInvocation(['shortcut', 'add', '--label', 'morning run']).command, { kind: 'shortcut-add', label: 'morning run' });
 });
+
+test('the app command accepts --config on revoke and still refuses bad revoke usage', async () => {
+  const { parseAppInvocation, AppUsageError } = await import(
+    new URL('../dist/channels/app-operator-cli.js', import.meta.url).href
+  );
+  assert.deepEqual(parseAppInvocation(['revoke', 'my-phone', '--config', '/tmp/config.json']), {
+    command: { kind: 'revoke', label: 'my-phone' },
+    configPath: '/tmp/config.json',
+  });
+  assert.deepEqual(parseAppInvocation(['revoke', 'my-phone']), {
+    command: { kind: 'revoke', label: 'my-phone' },
+    configPath: undefined,
+  });
+  for (const args of [
+    ['revoke', 'my-phone', '--label', 'x'],
+    ['revoke'],
+  ]) {
+    assert.throws(() => parseAppInvocation(args), AppUsageError, `usage: ${JSON.stringify(args)}`);
+  }
+});

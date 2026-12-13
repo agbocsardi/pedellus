@@ -135,7 +135,7 @@ export function parseAppInvocation(args: readonly string[]): AppInvocation {
     index += 1;
   }
   if (positional.length > 0 && action !== "revoke") throw usage();
-  if (action === "revoke" && (positional.length !== 1 || flags.size > 0)) throw usage();
+  if (action === "revoke" && positional.length !== 1) throw usage();
   if (action === "revoke") {
     const label = positional[0]!;
     if (!validLabelArg(label)) {
