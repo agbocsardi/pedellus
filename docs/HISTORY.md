@@ -779,12 +779,9 @@ An open, in-progress episode stays queued until it is reset-closed. One read off
 evidence up to the closing reset; entries appended later belong to a later episode, and an accepted
 batch's bounds never move.
 
-One scan tracks the furthest completed turn and admits one range covering every completed turn it
-reaches inside its 4,000-entry discovery bound, so three short turns are one batch, not three. A
-range whose evidence fits both batch bounds is one batch, delivered with `complete: true` and
-acknowledged once. Only a larger range splits, into independent ordered chunks that each carry their
-own acknowledgement. The tail, a reset after an owner turn, or the scan bound ends the range at its
-last completed turn, so an unfinished trailing turn is never cut into it and stays queued. There is
+One episode whose evidence fits both batch bounds is one batch, delivered with `complete: true` and
+acknowledged once. Only a larger episode splits, into independent ordered chunks that each carry
+their own acknowledgement. An open episode stays queued until a closing `pi.reset` commits. There is
 no carry-over note, running summary or cross-chunk state.
 
 Evidence shape and trust labels:
@@ -805,12 +802,9 @@ Evidence shape and trust labels:
 - A batch with no evidence is still acknowledged and counts as processed; the consumer advances it
   without a provider call.
 
-Ordering, fairness and bounds: batches are served oldest first by Durable entry ID across the mapped
-chats; the discovery scan is bounded to 4,000 examined entries per read and rotates its starting
-conversation, so one busy chat cannot starve the others, and a postponed chat is offered later
-instead of skipped. The scan position cache is derived, dropped when the cursor moves or the chat is
-unmapped, and lost on restart; losing it costs a repeated bounded scan, never evidence. A pathological
-entry (more than 1,024 steps, more than 256 open calls, or an over-long call id) fails the read closed.
+Ordering and bounds: batches are served oldest first by Durable entry ID across the mapped chats. A
+pathological entry (more than 1,024 steps, more than 256 open calls, or an over-long call id) fails
+the read closed.
 `DIGEST_LIMITS` holds 2,000 entries and 200,000 evidence characters per batch with minimums of 2 and
 2; the character bound is the real size limit and the entry cap is a flood guard. The `digest` config
 block may override the batch bounds, and a resumed batch is re-derived with the bounds captured when
@@ -840,15 +834,15 @@ ingestion or cursor migration project; an old *batch record* (no step position) 
 re-derived as different evidence.
 
 `readBatch(ref)` re-derives one chunk a consumer already recorded from its durable identity without
-advancing anything, which makes a resumable consumer independent of cross-conversation scan ordering;
-`read()` still chooses the oldest pending batch. `read()` reports `status: "idle"` with `caughtUp`,
-`examinedChats`, `postponedChats`, `unfinishedChats` and `missingChats`; `caughtUp` is true only when
-every mapped chat was examined to its tail. See `tests/history-digestion.behavior.test.mjs` for the
-checked-in evidence over a real Durable Harness: completed-turn eligibility, open tool rounds,
-untrusted tool labels and previews, reset/system/compaction/thinking exclusion, lossless Unicode
-fragmentation, durable pairing across chunks and reopens, forged/stale/tail-less batch rejection,
-two-chat interleaved IDs and fresh-start gap proof, the legacy cursor mapping at entry and character
-boundaries, the two-entry minimum, the verification bound, and the no-evidence batch.
+advancing anything, which makes a resumable consumer independent of cross-conversation ordering;
+`readClosed()` chooses the oldest pending reset-closed batch and reports `status: "idle"` with
+`caughtUp`, `examinedChats`, `postponedChats`, `unfinishedChats` and `missingChats` when no closed
+episode is ready. See `tests/history-digestion.behavior.test.mjs` for the checked-in evidence over a
+real Durable Harness: reset-closed episode eligibility, open tool rounds, untrusted tool labels and
+previews, reset/system/compaction/thinking exclusion, lossless Unicode fragmentation, durable pairing
+across chunks and reopens, forged/stale/tail-less batch rejection, two-chat interleaved IDs and
+fresh-start gap proof, the legacy cursor mapping at entry and character boundaries, the two-entry
+minimum, the verification bound, and the no-evidence batch.
 
 ## Memory digestion execution
 

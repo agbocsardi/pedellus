@@ -8,7 +8,7 @@
   "modelPreset": "deep",
   "workspaceContext": {
     "memoryFiles": ["memory/MEMORY.md"],
-    "memoryManifest": true,
+    "memory": "manifest",
     "skills": {}
   },
   "toolAllowlist": ["read", "write", "edit"],
