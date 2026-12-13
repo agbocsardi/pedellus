@@ -9,13 +9,11 @@ import { deflateSync } from "node:zlib";
 
 const outDir = resolve(dirname(fileURLToPath(import.meta.url)), "../public/icons");
 
-const sheet = readFileSync(new URL("../src/Carpathians.xcassets/Observer.imageset/Observer.svg", import.meta.url), "utf8");
-const icon = sheet.replace('width="720" height="240" viewBox="0 0 720 240"',
-  'width="120" height="120" viewBox="0 0 120 120"');
+const icon = readFileSync(new URL("../public/icons/kunyho-icon.svg", import.meta.url), "utf8");
 
 function render(size) {
   const image = new Resvg(icon, {
-    background: "#1d2924", fitTo: { mode: "width", value: size }, font: { loadSystemFonts: false },
+    background: "#1e2d34", fitTo: { mode: "width", value: size }, font: { loadSystemFonts: false },
   }).render();
   if (image.width !== size || image.height !== size) throw new Error("Unexpected sprite sheet layout");
   return png(size, size, image.pixels);
