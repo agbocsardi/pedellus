@@ -174,7 +174,6 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
   // MCP is a separate, explicit connection authority. Connecting starts external clients, so the
   // config switch must be on and at least one server enabled; otherwise no client is created.
   const mcpConfig = config.mcp;
-  let liveMcpConfig: McpConfig | undefined = mcpConfig;
   const mcpConfigured = mcpHasEnabledServers(mcpConfig);
   const mcpSurfaces = config.configFile === undefined ? undefined : createMcpSurfaceRegistry();
   // Owner-question delivery is a channel-neutral capability, not a coding tool: mapped chats are
@@ -222,7 +221,7 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
     throw new TypeError("agentHistory must be a boolean");
   }
   const background = resolveBackgroundModels(config, options, startupModels);
-  const { digestChoice, workerPreset, visionHandoff, configuredSummary, episodeSummaryModel } = background;
+  const { digestChoice, workerPreset, visionHandoff, configuredSummary } = background;
   let preparedDataDirectory: Awaited<ReturnType<typeof prepareDataDirectory>>;
   try {
     preparedDataDirectory = await prepareDataDirectory(config);
@@ -721,7 +720,7 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
     mcpSurfaces,
     codeModeConfig,
     codeModeEnabled,
-    liveMcpConfig,
+    liveMcpConfig: mcpConfig as McpConfig | undefined,
     classifierGrant,
     classifierGrantKey,
     // Hosts, the authority policy they feed, and the tool registrations it filters.
