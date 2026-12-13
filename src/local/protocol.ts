@@ -13,7 +13,7 @@ import { CRON_OPERATOR_LIMITS } from "../automation/operator.js";
 import { CRON_DIAGNOSTIC_LIMITS, CRON_DIAGNOSTIC_REFUSALS, type CronDiagnosticResult } from "../automation/cron-diagnostics.js";
 import type { LocalEventEmitResult, LocalEventInput } from "../automation/events.js";
 import { sanitizeTerminalText } from "../terminal/text.js";
-import { MAX_DATE_MS } from "../automation/cron-schedule.js";
+import { CRON_MAX_FIRES_LIMIT, MAX_DATE_MS } from "../automation/cron-schedule.js";
 import type { CronScheduleInput } from "../automation/cron.js";
 import type { BackgroundStatus } from "../background-status.js";
 import type { AppDeviceListing, AppPairingCreated, AppPairingRefusal } from "../channels/app.js";
@@ -415,11 +415,45 @@ function cronJobView(value: unknown, what: string): CronOperatorJob {
   const mode = job.mode;
   if (mode !== "background" && mode !== "origin") unexpected(what);
   const intent = job.intent;
-  if (intent !== "message" && intent !== "digest" && intent !== "command") unexpected(what);
+  if (intent !== "message" && intent !== "digest" && intent !== "command" && intent !== "notify") unexpected(what);
   const preset = job.preset === undefined ? undefined : projectedText(job.preset, CRON_OPERATOR_LIMITS.maxNameChars, what);
   const command = job.command === undefined ? undefined : projectedText(job.command, CRON_OPERATOR_LIMITS.maxMessageLineChars, what);
   const check = job.check === undefined ? undefined : projectedText(job.check, CRON_OPERATOR_LIMITS.maxMessageLineChars, what);
+  const mcpTools = job.mcpTools === undefined
+    ? undefined
+    : projectedText(job.mcpTools, CRON_OPERATOR_LIMITS.maxMessageLineChars, what);
   const classify = job.classify === undefined ? undefined : projectedText(job.classify, CRON_OPERATOR_LIMITS.maxMessageLineChars, what);
+  let maxFires: number | undefined;
+  if (job.maxFires !== undefined) {
+    if (typeof job.maxFires !== "number" || !Number.isSafeInteger(job.maxFires)
+      || job.maxFires < 1 || job.maxFires > CRON_MAX_FIRES_LIMIT) {
+      unexpected(what);
+    }
+    maxFires = job.maxFires;
+  }
+  let firesCount: number | undefined;
+  if (job.firesCount !== undefined) {
+    if (typeof job.firesCount !== "number" || !Number.isSafeInteger(job.firesCount) || job.firesCount < 0) {
+      unexpected(what);
+    }
+    firesCount = job.firesCount;
+  }
+  let expiresAtMs: number | undefined;
+  if (job.expiresAtMs !== undefined) {
+    const value = cronTimestamp(job.expiresAtMs, what);
+    if (value === null) unexpected(what);
+    expiresAtMs = value;
+  }
+  let onExpire: CronOperatorJob["onExpire"];
+  if (job.onExpire !== undefined) {
+    if (job.onExpire !== "silent" && job.onExpire !== "notify") unexpected(what);
+    onExpire = job.onExpire;
+  }
+  let disarmedReason: CronOperatorJob["disarmedReason"];
+  if (job.disarmedReason !== undefined) {
+    if (job.disarmedReason !== "max_fires" && job.disarmedReason !== "expired") unexpected(what);
+    disarmedReason = job.disarmedReason;
+  }
   let timeoutSeconds: number | undefined;
   if (job.timeoutSeconds !== undefined) {
     if (typeof job.timeoutSeconds !== "number" || !Number.isSafeInteger(job.timeoutSeconds)
@@ -437,6 +471,12 @@ function cronJobView(value: unknown, what: string): CronOperatorJob {
     ...(preset === undefined ? {} : { preset }),
     ...(command === undefined ? {} : { command }),
     ...(check === undefined ? {} : { check }),
+    ...(mcpTools === undefined ? {} : { mcpTools }),
+    ...(maxFires === undefined ? {} : { maxFires }),
+    ...(firesCount === undefined ? {} : { firesCount }),
+    ...(expiresAtMs === undefined ? {} : { expiresAtMs }),
+    ...(onExpire === undefined ? {} : { onExpire }),
+    ...(disarmedReason === undefined ? {} : { disarmedReason }),
     ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
     ...(classify === undefined ? {} : { classify }),
     ...(job.allowQuiet === true ? { allowQuiet: true as const } : {}),

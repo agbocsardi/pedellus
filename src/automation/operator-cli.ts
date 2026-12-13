@@ -12,7 +12,7 @@ import type { Context } from "@earendil-works/chord";
 import type { CronScheduleInput, CronWithdrawal } from "./cron.js";
 import type { CronDiagnosticResult } from "./cron-diagnostics.js";
 import { sanitizeTerminalText } from "../terminal/text.js";
-import { parseCronInstant, type CronScheduleRequest } from "./cron-schedule.js";
+import { CRON_MAX_FIRES_LIMIT, parseCronInstant, type CronScheduleRequest } from "./cron-schedule.js";
 import {
   CRON_OPERATOR_LIMITS,
   CronOperatorInputError,
@@ -79,14 +79,24 @@ function seconds(raw: string, flag: string): number {
 
 /** One schedule flag into the foundation's own request vocabulary. */
 function scheduleOf(flags: Map<string, string>): CronScheduleRequest {
-  const selected = ["--at", "--after", "--every", "--cron"].filter((flag) => flags.has(flag));
+  if (flags.has("--event-kind") && !flags.has("--event-source")) {
+    throw refused("--event-kind requires --event-source.");
+  }
+  const selected = ["--at", "--after", "--every", "--cron", "--event-source"].filter((flag) => flags.has(flag));
   if (selected.length !== 1) {
-    throw refused("create requires exactly one of --at, --after, --every or --cron.");
+    throw refused("create requires exactly one of --at, --after, --every, --cron or --event-source.");
   }
   if (flags.has("--tz") && !flags.has("--cron")) throw refused("--tz only applies to --cron.");
   if (flags.has("--at")) return { kind: "at", at: instant(flags.get("--at")!) };
   if (flags.has("--after")) return { kind: "after", afterMs: seconds(flags.get("--after")!, "--after") };
   if (flags.has("--every")) return { kind: "every", everyMs: seconds(flags.get("--every")!, "--every") };
+  if (flags.has("--event-source")) {
+    return {
+      kind: "event",
+      source: flags.get("--event-source")!,
+      ...(flags.has("--event-kind") ? { eventKind: flags.get("--event-kind")! } : {}),
+    };
+  }
   return {
     kind: "cron",
     expr: flags.get("--cron")!,
@@ -113,9 +123,10 @@ export function parseCronInvocation(args: readonly string[]): CronInvocation {
     ? new Set([
       "--config", "--origin", "--key", "--message", "--command", "--check", "--timeout", "--mcp-tools",
       "--classify-file", "--preset", "--name", "--mode", "--at", "--after", "--every", "--cron", "--tz",
+      "--event-source", "--event-kind", "--max-fires", "--expires-at", "--on-expire",
     ])
     : new Set(action === "list" ? ["--config", "--offset"] : action === "diagnose" ? ["--config", "--run"] : ["--config"]);
-  const booleanFlags = action === "create" ? new Set(["--silent", "--allow-quiet"]) : new Set<string>();
+  const booleanFlags = action === "create" ? new Set(["--silent", "--allow-quiet", "--notify"]) : new Set<string>();
   const flags = new Map<string, string>();
   const positional: string[] = [];
   for (let index = 0; index < rest.length;) {
@@ -172,11 +183,30 @@ export function parseCronInvocation(args: readonly string[]): CronInvocation {
   const key = flags.get("--key");
   const message = flags.get("--message");
   const command = flags.get("--command");
-  if (origin === undefined || key === undefined || (message === undefined && command === undefined)) {
-    throw refused("create requires --origin, --key and either --message or --command.");
+  const check = flags.get("--check");
+  const notify = flags.has("--notify");
+  if (origin === undefined || key === undefined || (message === undefined && command === undefined && !notify)) {
+    throw refused("create requires --origin, --key and either --message or --command, or --notify for an event watch.");
   }
   if (message !== undefined && command !== undefined) {
     throw refused("create accepts either --message or --command, not both.");
+  }
+  if (notify && (message !== undefined || command !== undefined || check !== undefined)) {
+    throw refused("create accepts --notify alone; it cannot be combined with --message, --command or --check.");
+  }
+  const expiresAt = flags.get("--expires-at");
+  const onExpire = flags.get("--on-expire");
+  if (onExpire !== undefined && onExpire !== "silent" && onExpire !== "notify") {
+    throw refused("--on-expire takes silent or notify.");
+  }
+  if (onExpire !== undefined && expiresAt === undefined) throw refused("--on-expire requires --expires-at.");
+  const rawMaxFires = flags.get("--max-fires");
+  let maxFires: number | undefined;
+  if (rawMaxFires !== undefined) {
+    if (!/^[1-9][0-9]{0,4}$/.test(rawMaxFires) || Number(rawMaxFires) > CRON_MAX_FIRES_LIMIT) {
+      throw refused(`--max-fires takes a whole number of fires from 1 to ${CRON_MAX_FIRES_LIMIT}.`);
+    }
+    maxFires = Number(rawMaxFires);
   }
   const mode = flags.get("--mode");
   const rawTimeout = flags.get("--timeout");
@@ -199,15 +229,19 @@ export function parseCronInvocation(args: readonly string[]): CronInvocation {
   let request: CronScheduleInput;
   try {
     request = parseCronOperatorRequest({
+      ...(notify ? { intent: "notify" } : {}),
       ...(message === undefined ? {} : { message }),
       ...(command === undefined ? {} : { intent: "command", command }),
-      ...(flags.has("--check") ? { check: flags.get("--check") } : {}),
+      ...(check === undefined ? {} : { check }),
       ...(flags.has("--preset") ? { preset: flags.get("--preset") } : {}),
       ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
       ...(flags.has("--mcp-tools") ? { mcpTools: flags.get("--mcp-tools")!.split(",").map((name) => name.trim()) } : {}),
       ...(classify === undefined ? {} : { classify }),
       ...(flags.has("--silent") ? { silent: true } : {}),
       ...(flags.has("--allow-quiet") ? { allowQuiet: true } : {}),
+      ...(maxFires === undefined ? {} : { maxFires }),
+      ...(expiresAt === undefined ? {} : { expiresAtMs: instant(expiresAt) }),
+      ...(onExpire === undefined ? {} : { onExpire }),
       idempotencyKey: key,
       ...(flags.has("--name") ? { name: flags.get("--name") } : {}),
       ...(mode === undefined ? {} : { mode }),
@@ -261,7 +295,10 @@ export function renderCronJob(job: CronOperatorJob): string {
     ...(job.allowQuiet === true ? ["  quiet: a run may answer [QUIET] to skip its own delivery"] : []),
     `  status: ${job.status}`,
     `  next: ${iso(job.nextAtMs)}`,
-    ...(job.intent === "command" ? [] : [`  message: ${job.message}`]),
+    ...(job.maxFires === undefined ? [] : [`  fires: ${job.firesCount ?? 0}/${job.maxFires}`]),
+    ...(job.expiresAtMs === undefined ? [] : [`  expires: ${iso(job.expiresAtMs)} (${job.onExpire ?? "silent"})`]),
+    ...(job.disarmedReason === undefined ? [] : [`  disarmed: ${job.disarmedReason}`]),
+    ...(job.intent === "command" || job.intent === "notify" ? [] : [`  message: ${job.message}`]),
   ];
   if (job.lastOutcome !== null) {
     lines.push(`  last run: ${job.lastOutcome.status} at ${iso(job.lastOutcome.finishedAtMs)}` +

@@ -157,7 +157,12 @@ export const COMMANDS: readonly CommandHelp[] = [
       { flags: "--preset <name>", text: "create: configured model preset for a --message job (origin mode: must be the chat's current model, or the run fails)." },
       { flags: "--silent", text: "create: suppress automatic delivery of successful runs (failures still notify)." },
       { flags: "--allow-quiet", text: "create: with --check, a run whose answer starts with the line [QUIET] is not delivered (failures still notify)." },
-      { flags: "--at <iso>|--after <s>|--every <s>|--cron <expr> [--tz <zone>]", text: "create: exactly one schedule." },
+      { flags: "--at <iso>|--after <s>|--every <s>|--cron <expr> [--tz <zone>]|--event-source <name>", text: "create: exactly one schedule; --event-source watches pushed local events instead of a clock." },
+      { flags: "--event-kind <name>", text: "create: with --event-source, accept only this event kind." },
+      { flags: "--notify", text: "create: an event watch delivers the pushed payload itself with no model turn (exclusive with --message, --command, --check)." },
+      { flags: "--max-fires <n>", text: "create: auto-disarm a repeating or event watch after 1-10000 real fires (empty checks, skips and [QUIET] do not count)." },
+      { flags: "--expires-at <iso>", text: "create: ISO 8601 deadline with an explicit UTC offset or Z; a repeating or event watch retires there." },
+      { flags: "--on-expire silent|notify", text: "create: with --expires-at, retire quietly (default) or send one final expiry notice." },
       { flags: "--mode background|origin", text: "create: background (default) or in the origin chat." },
     ],
     details: [

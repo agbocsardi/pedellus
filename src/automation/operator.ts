@@ -15,7 +15,7 @@
 import type { Context } from "@earendil-works/chord";
 import { diagnoseCronOccurrence, type CronDiagnosticResult } from "./cron-diagnostics.js";
 import type { ConversationId, Harness } from "@earendil-works/pi-durable";
-import { CronScheduleError, cronScheduleText, parseCronScheduleRequest, type CronScheduleRequest } from "./cron-schedule.js";
+import { CronScheduleError, cronScheduleText, parseCronScheduleRequest, parseWatchOptions, type CronExpireAction, type CronScheduleRequest } from "./cron-schedule.js";
 import type {
   CronActor,
   CronFoundation,
@@ -80,6 +80,14 @@ export interface CronOperatorJob {
   readonly classify?: string;
   /** Present when a run may answer `[QUIET]` to skip its own delivery. */
   readonly allowQuiet?: true;
+  /** A watch's fire bound and how many real fires it has spent. */
+  readonly maxFires?: number;
+  readonly firesCount?: number;
+  /** A watch's deadline and what passing it does. */
+  readonly expiresAtMs?: number;
+  readonly onExpire?: CronExpireAction;
+  /** Set once the watch retired itself at its bound or its deadline. */
+  readonly disarmedReason?: "max_fires" | "expired";
   readonly schedule: string;
   readonly status: CronJobStatus;
   readonly nextAtMs: number | null;
@@ -200,8 +208,15 @@ function parseSchedule(value: unknown): CronScheduleRequest {
       expr: record.expr as string,
       ...(record.timeZone === undefined ? {} : { timeZone: record.timeZone as string }),
     };
+  } else if (kind === "event") {
+    onlyFields(record, ["kind", "source", "eventKind"]);
+    request = {
+      kind: "event",
+      source: record.source as string,
+      ...(record.eventKind === undefined ? {} : { eventKind: record.eventKind as string }),
+    };
   } else {
-    throw new CronOperatorInputError("schedule kind must be 'at', 'after', 'every', or 'cron'");
+    throw new CronOperatorInputError("schedule kind must be 'at', 'after', 'every', 'cron', or 'event'");
   }
   try {
     return parseCronScheduleRequest(request);
@@ -216,11 +231,11 @@ function parseSchedule(value: unknown): CronScheduleRequest {
  */
 export function parseCronOperatorRequest(value: unknown): CronScheduleInput {
   const record = asRecord(value, "request");
-  onlyFields(record, ["message", "name", "mode", "intent", "preset", "command", "check", "timeoutSeconds", "mcpTools", "classify", "silent", "allowQuiet", "schedule", "idempotencyKey"]);
+  onlyFields(record, ["message", "name", "mode", "intent", "preset", "command", "check", "timeoutSeconds", "mcpTools", "classify", "silent", "allowQuiet", "maxFires", "expiresAtMs", "onExpire", "schedule", "idempotencyKey"]);
   let intent: CronIntent | undefined;
   if (record.intent !== undefined) {
-    if (record.intent !== "message" && record.intent !== "command") {
-      throw new CronOperatorInputError("intent must be 'message' or 'command'");
+    if (record.intent !== "message" && record.intent !== "command" && record.intent !== "notify") {
+      throw new CronOperatorInputError("intent must be 'message', 'command', or 'notify'");
     }
     intent = record.intent;
   }
@@ -273,7 +288,52 @@ export function parseCronOperatorRequest(value: unknown): CronScheduleInput {
     throw new CronOperatorInputError("allowQuiet must be a boolean");
   }
   const allowQuiet = record.allowQuiet === true;
+  const schedule = parseSchedule(record.schedule);
+  // An event watch is admitted by a pushed payload, never by a clock slot: it takes no shell work at
+  // all, and its only two intents are the payload itself (`notify`) and a routed model turn (`message`).
+  const eventSchedule = schedule.kind === "event";
   const effectiveIntent: CronIntent = intent ?? (command !== undefined ? "command" : "message");
+  if (eventSchedule && effectiveIntent === "command") {
+    throw new CronOperatorInputError("event schedules do not take command intent; use intent 'notify' or 'message'");
+  }
+  if (!eventSchedule && effectiveIntent === "notify") {
+    throw new CronOperatorInputError("notify intent requires an event schedule");
+  }
+  if (eventSchedule
+    && (command !== undefined || check !== undefined || timeoutSeconds !== undefined || mcpTools !== undefined)) {
+    throw new CronOperatorInputError(
+      "event schedules receive pushed payloads and do not take command, check, mcpTools, or timeoutSeconds",
+    );
+  }
+  if (effectiveIntent === "notify") {
+    // The pushed payload is delivered as it arrived: there is no model turn to preset, classify or
+    // quiet, so those settings would be stored differences that never act.
+    if (preset !== undefined) throw new CronOperatorInputError("notify intent runs no model turn, so it cannot take a preset");
+    if (record.allowQuiet !== undefined) throw new CronOperatorInputError("notify intent runs no model turn, so it cannot take allowQuiet");
+    if (classify !== undefined) throw new CronOperatorInputError("notify intent runs no model turn, so it cannot take classify");
+  }
+  if (effectiveIntent === "command") {
+    if (check !== undefined) throw new CronOperatorInputError("command intent cannot also take a check command");
+    if (preset !== undefined) throw new CronOperatorInputError("command intent runs no model turn, so it cannot take a preset");
+  } else if (command !== undefined) {
+    throw new CronOperatorInputError("command is only valid with intent 'command'");
+  }
+  let maxFires: number | undefined;
+  let expiresAtMs: number | undefined;
+  let onExpire: CronExpireAction | undefined;
+  try {
+    const watch = parseWatchOptions({
+      maxFires: record.maxFires,
+      expiresAtMs: record.expiresAtMs,
+      onExpire: record.onExpire,
+      scheduleKind: schedule.kind,
+    });
+    maxFires = watch.maxFires;
+    expiresAtMs = watch.expiresAtMs;
+    onExpire = watch.onExpire;
+  } catch (error) {
+    throw new CronOperatorInputError(errorText(error));
+  }
   const rawMessage = record.message;
   let message = "";
   if (effectiveIntent === "message") {
@@ -283,13 +343,17 @@ export function parseCronOperatorRequest(value: unknown): CronScheduleInput {
       );
     }
     message = rawMessage;
-  } else {
+  } else if (effectiveIntent === "command") {
     if (command === undefined) {
       throw new CronOperatorInputError("command intent requires a non-empty command");
     }
     if (rawMessage !== undefined && (typeof rawMessage !== "string" || rawMessage.length > CRON_OPERATOR_LIMITS.maxMessageChars)) {
       throw new CronOperatorInputError(`message must be a string of at most ${CRON_OPERATOR_LIMITS.maxMessageChars} characters`);
     }
+  } else if (rawMessage !== undefined
+    && (typeof rawMessage !== "string" || rawMessage.length > CRON_OPERATOR_LIMITS.maxMessageChars)) {
+    // A notify watch carries the pushed payload instead of a message of its own.
+    throw new CronOperatorInputError(`message must be a string of at most ${CRON_OPERATOR_LIMITS.maxMessageChars} characters`);
   }
   // The bridge hangs off a shell gate: a `command`, or the `check` of a `message` job. Refused here
   // so an operator sees it before a request is sent, with the foundation's own text.
@@ -325,9 +389,12 @@ export function parseCronOperatorRequest(value: unknown): CronScheduleInput {
     ...(classify === undefined ? {} : { classify }),
     ...(silent === undefined ? {} : { silent }),
     ...(allowQuiet ? { allowQuiet } : {}),
+    ...(maxFires === undefined ? {} : { maxFires }),
+    ...(expiresAtMs === undefined ? {} : { expiresAtMs }),
+    ...(onExpire === undefined ? {} : { onExpire }),
     ...(name === undefined ? {} : { name }),
     ...(mode === undefined ? {} : { mode }),
-    schedule: parseSchedule(record.schedule),
+    schedule,
     idempotencyKey,
   };
 }
@@ -341,7 +408,9 @@ function projectJob(origin: string, view: CronJobView): CronOperatorJob {
     // Names and expressions come from model or operator text, so they carry the same line bound.
     name: projectedLine(job.name, CRON_OPERATOR_LIMITS.maxNameChars),
     mode: job.mode,
-    intent: job.intent === "digest" ? "digest" : job.intent === "command" ? "command" : "message",
+    intent: job.intent === "digest" ? "digest"
+      : job.intent === "command" ? "command"
+        : job.intent === "notify" ? "notify" : "message",
     ...(job.preset === undefined ? {} : { preset: projectedLine(job.preset, CRON_OPERATOR_LIMITS.maxNameChars) }),
     ...(job.command === undefined ? {} : { command: projectedLine(job.command, CRON_OPERATOR_LIMITS.maxMessageLineChars) }),
     ...(job.check === undefined ? {} : { check: projectedLine(job.check, CRON_OPERATOR_LIMITS.maxMessageLineChars) }),
@@ -360,6 +429,13 @@ function projectJob(origin: string, view: CronJobView): CronOperatorJob {
       ),
     }),
     ...(job.allowQuiet === true ? { allowQuiet: true as const } : {}),
+    ...(job.maxFires === undefined ? {} : { maxFires: job.maxFires }),
+    ...(job.firesCount === undefined ? {} : { firesCount: job.firesCount }),
+    ...(job.expiresAtMs === undefined ? {} : { expiresAtMs: job.expiresAtMs }),
+    ...(job.onExpire === undefined ? {} : { onExpire: job.onExpire }),
+    ...(job.disarmedReason === undefined || job.disarmedReason === null
+      ? {}
+      : { disarmedReason: job.disarmedReason }),
     schedule: projectedLine(cronScheduleText(job.schedule), CRON_OPERATOR_LIMITS.maxMessageLineChars),
     status: view.status,
     nextAtMs: view.nextAtMs,

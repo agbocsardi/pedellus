@@ -576,7 +576,7 @@ test("the cron command refuses ambiguous and incomplete forms before anything is
   assert.throws(() => parseCronInvocation(["create", "--key", "k", "--message", "m", "--after", "600"]),
     /requires --origin, --key and either --message or --command/);
   for (const [args, message] of [
-    [["create", "--key", "k", "--message", "m"], /exactly one of --at, --after, --every or --cron/],
+    [["create", "--key", "k", "--message", "m"], /exactly one of --at, --after, --every, --cron or --event-source/],
     [["create", "--key", "k", "--message", "m", "--after", "600", "--every", "60"], /exactly one/],
     [["create", "--message", "m", "--after", "600"], /requires --origin, --key and either --message or --command/],
     [["create", "--key", "k", "--after", "600"], /requires --origin, --key and either --message or --command/],
@@ -590,6 +590,118 @@ test("the cron command refuses ambiguous and incomplete forms before anything is
       assert.match(error.message, message);
       return true;
     });
+  }
+});
+
+test("create carries event triggers and watch lifetimes through the CLI, operator and show", { timeout: 60_000 }, async (t) => {
+  const store = await syntheticGateway(t, "watch-lifecycle");
+  const origin = await store.gateway.conversationFor(CLI_CHAT, context);
+  const client = await store.connect("operator");
+  const deadline = new Date(Date.now() + HOUR).toISOString();
+
+  // The parser maps the new flags into the operator request vocabulary.
+  const parsed = parseCronInvocation([
+    "create", "--origin", CLI_CHAT, "--key", "event-1", "--event-source", "ci", "--event-kind", "build",
+    "--notify", "--max-fires", "3", "--expires-at", deadline, "--on-expire", "notify",
+  ]);
+  assert.deepEqual(parsed.command, {
+    kind: "create",
+    origin: CLI_CHAT,
+    request: {
+      message: "",
+      intent: "notify",
+      maxFires: 3,
+      expiresAtMs: Date.parse(deadline),
+      onExpire: "notify",
+      schedule: { kind: "event", source: "ci", eventKind: "build" },
+      idempotencyKey: "event-1",
+    },
+  });
+
+  const created = capture();
+  await runCronCommand({ client, command: parsed.command, output: created.output, context });
+  assert.match(created.text(), /^Scheduled on cli:operator\./);
+  assert.match(created.text(), /schedule: on event ci:build/);
+  assert.match(created.text(), /mode: background  intent: notify/);
+  assert.match(created.text(), /fires: 0\/3/);
+  assert.ok(created.text().includes(`expires: ${new Date(deadline).toISOString()} (notify)`), created.text());
+  assert.doesNotMatch(created.text(), /disarmed:/);
+
+  const stored = async () => (await store.harness.snapshot(CronJobsDoc, origin.id, context)).jobs;
+  const [eventJob] = await stored();
+  assert.equal(eventJob.intent, "notify");
+  assert.deepEqual(eventJob.schedule, { kind: "event", source: "ci", eventKind: "build" });
+  assert.equal(eventJob.maxFires, 3);
+  assert.equal(eventJob.expiresAtMs, Date.parse(deadline));
+  assert.equal(eventJob.onExpire, "notify");
+  assert.equal(eventJob.timerTaskId !== null, true, "a deadline arms the listening watch's timer");
+
+  // A deadline without --on-expire retires the watch quietly.
+  const silentDeadline = new Date(Date.now() + 2 * HOUR).toISOString();
+  const silent = parseCronInvocation([
+    "create", "--origin", CLI_CHAT, "--key", "event-2", "--event-source", "ci", "--notify",
+    "--expires-at", silentDeadline,
+  ]);
+  // The operator normalizes an omitted --on-expire to the silent default beside the deadline.
+  assert.equal(silent.command.request.onExpire, "silent");
+  const silentCreated = capture();
+  await runCronCommand({ client, command: silent.command, output: silentCreated.output, context });
+  assert.ok(silentCreated.text().includes(`expires: ${new Date(silentDeadline).toISOString()} (silent)`), silentCreated.text());
+  const silentJob = (await stored()).find((job) => job.idempotencyKey === "event-2");
+  assert.equal(silentJob.onExpire, "silent");
+
+  // An event watch with intent message keeps the message it routes to the push.
+  const messageWatch = parseCronInvocation([
+    "create", "--origin", CLI_CHAT, "--key", "event-3", "--event-source", "ci", "--message", "Summarise the push",
+    "--max-fires", "2",
+  ]);
+  assert.deepEqual(messageWatch.command.request, {
+    message: "Summarise the push",
+    maxFires: 2,
+    schedule: { kind: "event", source: "ci" },
+    idempotencyKey: "event-3",
+  });
+  const messageCreated = capture();
+  await runCronCommand({ client, command: messageWatch.command, output: messageCreated.output, context });
+  assert.match(messageCreated.text(), /schedule: on event ci\b/);
+  assert.match(messageCreated.text(), /fires: 0\/2/);
+  assert.doesNotMatch(messageCreated.text(), /intent: notify/);
+
+  const shown = capture();
+  await runCronCommand({ client, command: { kind: "show", jobId: eventJob.id }, output: shown.output, context });
+  assert.match(shown.text(), /fires: 0\/3/);
+  assert.ok(shown.text().includes(`expires: ${new Date(deadline).toISOString()} (notify)`), shown.text());
+
+  const unknownKind = parseCronInvocation([
+    "create", "--origin", CLI_CHAT, "--key", "event-4", "--event-source", "ci", "--message", "m",
+  ]);
+  assert.deepEqual(unknownKind.command.request.schedule, { kind: "event", source: "ci" });
+
+  // Every new flag refuses its own malformed or contradictory form before anything is sent.
+  for (const [args, message] of [
+    [["--event-source", "ci", "--notify", "--message", "m"], /--notify alone/],
+    [["--event-source", "ci", "--notify", "--command", "true"], /--notify alone/],
+    [["--event-source", "ci", "--notify", "--check", "true"], /--notify alone/],
+    [["--event-kind", "build", "--message", "m", "--after", "600"], /--event-kind requires --event-source/],
+    [["--event-source", "ci", "--message", "m", "--after", "600"], /exactly one of --at, --after, --every, --cron or --event-source/],
+    [["--event-source", "ci", "--notify", "--max-fires", "0"], /--max-fires takes a whole number/],
+    [["--event-source", "ci", "--notify", "--max-fires", "10001"], /--max-fires takes a whole number/],
+    [["--event-source", "ci", "--notify", "--on-expire", "notify"], /--on-expire requires --expires-at/],
+    [["--event-source", "ci", "--notify", "--on-expire", "loud", "--expires-at", deadline], /--on-expire takes silent or notify/],
+    [["--event-source", "ci", "--notify", "--expires-at", "2026-11-01T09:00:00"], /explicit UTC offset or Z/],
+    [["--event-source", "bad source", "--notify"], /event schedule source must be/],
+    [["--after", "600", "--message", "m", "--max-fires", "1"], /maxFires is only meaningful/],
+    [["--after", "600", "--notify"], /notify intent requires an event schedule/],
+    [["--event-source", "ci", "--message", "m", "--command", "true"], /either --message or --command/],
+  ]) {
+    assert.throws(
+      () => parseCronInvocation(["create", "--origin", CLI_CHAT, "--key", "bad", ...args]),
+      (error) => {
+        assert.ok(error instanceof CronCommandError, `refusal: ${JSON.stringify(args)}`);
+        assert.match(error.message, message);
+        return true;
+      },
+    );
   }
 });
 
