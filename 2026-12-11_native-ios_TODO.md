@@ -120,3 +120,4 @@ Optional integrations beyond PWA parity remain deferred until provisioning is kn
 ### 2026-12-13
 
 - [x] Match pairing fields, labels and focus colors on iOS and web. Built both clients and compared the iOS form with credential restore disabled in a temporary fixture.
+- [x] Match thread navigation and settings to pairing. Verified Clear search in an offline iOS demo.

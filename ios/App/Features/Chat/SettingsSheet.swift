@@ -42,7 +42,7 @@ struct SettingsSheet: View {
                             Text("Notifications")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(palette.ink)
-                            Text("Keep the web app installed for Web Push. This free Apple ID build catches up when you open it and cannot wake for messages.")
+                            Text("This app checks for new messages when you open it. Keep the web app installed for push notifications.")
                                 .font(.caption)
                                 .foregroundStyle(palette.secondaryInk)
                                 .fixedSize(horizontal: false, vertical: true)

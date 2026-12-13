@@ -66,7 +66,12 @@ export function ThreadList({ store, conn, online, onNew, onSelect }: {
     {store.threadListUnavailable && <p className="sheet-help">Could not refresh the thread list. Showing known threads.</p>}
     <div className="thread-list-body">
       {query ? (
-        results.length ? results.map(({ thread, snippet }) => row(thread, snippet)) : <p className="sheet-help">No matching threads.</p>
+        results.length ? results.map(({ thread, snippet }) => row(thread, snippet)) : (
+          <div className="thread-empty">
+            <p role="status">{online ? "No matching threads." : "No matches on this device. Reconnect to search titles on your gateway."}</p>
+            <button type="button" onClick={() => setInput("")}>Clear search</button>
+          </div>
+        )
       ) : <>
         <SheetItem icon={PLUS_ICON} title="New thread" sub="Start an empty conversation" onClick={onNew} />
         {[...store.creates.values()].map((c) => <p className="sheet-help" key={c.key}>

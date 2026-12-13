@@ -3,6 +3,7 @@ import SwiftUI
 struct ChatView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var palette
+    @Environment(\.colorScheme) private var scheme
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showThreads = false
@@ -21,6 +22,7 @@ struct ChatView: View {
 
     var body: some View {
         @Bindable var model = model
+        let panel = palette.forNavigation(scheme)
         VStack(spacing: 0) {
             ChatHeader(
                 title: model.selectedThread.isMain ? model.agentName : model.selectedThread.title,
@@ -68,9 +70,13 @@ struct ChatView: View {
         }
         .sheet(isPresented: $showThreads) {
             ThreadsSheet()
+                .environment(\.palette, panel)
+                .tint(panel.accent)
         }
         .sheet(isPresented: $showSettings) {
             SettingsSheet()
+                .environment(\.palette, panel)
+                .tint(panel.accent)
         }
     }
 

@@ -3,15 +3,15 @@ import SwiftUI
 /// Semantic colors copied from `pwa/app/src/styles.css` (light and dark), plus
 /// the derived values the PWA computes with `color-mix(in oklab, …)`.
 struct Palette: Sendable {
-    let background: Color
-    let ink: Color
-    let secondaryInk: Color
-    let card: Color
-    let muted: Color
-    let border: Color
+    var background: Color
+    var ink: Color
+    var secondaryInk: Color
+    var card: Color
+    var muted: Color
+    var border: Color
     let sidebar: Color
-    let accent: Color
-    let accentInk: Color
+    var accent: Color
+    var accentInk: Color
     let destructive: Color
     let amber: Color
     let bubble: Color
@@ -96,8 +96,23 @@ struct Palette: Sendable {
     var headerRule: Color { border.opacity(0.7) }
 }
 
-// Only the invitation uses paper and moss. Conversation colors and avatar
-// materials continue to follow the user's chat palette.
+// Pairing and navigation share the same colors. Keep conversation bubbles and avatar materials intact.
+extension Palette {
+    func forNavigation(_ scheme: ColorScheme) -> Palette {
+        let colors = InvitationColors(scheme)
+        var panel = self
+        panel.background = colors.paper
+        panel.card = colors.card
+        panel.ink = colors.ink
+        panel.secondaryInk = colors.secondary
+        panel.border = colors.rule
+        panel.accent = colors.moss
+        panel.accentInk = colors.onMoss
+        panel.muted = colors.moss.opacity(0.12)
+        return panel
+    }
+}
+
 struct InvitationColors {
     let paper: Color
     let card: Color
@@ -125,7 +140,7 @@ extension EnvironmentValues {
 
 enum Typography {
     static let pairingTitle = Font.system(.title, design: .serif, weight: .medium)
-    static let sheetTitle = Font.system(.title2, design: .rounded, weight: .semibold)
+    static let sheetTitle = Font.system(.title2, design: .serif, weight: .medium)
     static let headerTitle = Font.system(.headline, design: .rounded, weight: .semibold)
     static let prose = Font.system(.body, design: .default)
     static let caption = Font.system(.caption, design: .default)

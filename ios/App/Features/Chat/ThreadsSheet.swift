@@ -308,11 +308,21 @@ struct ThreadsSheet: View {
                     .padding(.vertical, 24)
                     .accessibilityAddTraits(.updatesFrequently)
             } else {
-                Text("No matching threads.")
-                    .font(.footnote)
-                    .foregroundStyle(palette.secondaryInk)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 24)
+                VStack(spacing: 8) {
+                    Text(isLive && !isOnline ? "No matches on this iPhone" : "No matching threads")
+                        .font(.headline)
+                        .foregroundStyle(palette.ink)
+                    if isLive && !isOnline {
+                        Text("Reconnect to search titles on your gateway.")
+                            .font(.footnote)
+                            .foregroundStyle(palette.secondaryInk)
+                    }
+                    Button("Clear search") { center.searchQuery = "" }
+                        .frame(minHeight: 44)
+                }
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 24)
             }
         } else {
             ForEach(Array(center.searchHits.enumerated()), id: \.element.id) { index, hit in

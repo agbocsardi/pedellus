@@ -150,8 +150,8 @@ svg {
 .dim {
   color: var(--muted-ink);
 }
-/* Scope the pairing page and installed status strip together. */
-body:has(.screen .card.pair) {
+/* Keep pairing and navigation on paper without recoloring messages. */
+body:has(.screen .card.pair), .sheet-layer, .sidebar {
   --card: #fffaeb;
   --bg: #faf6e9;
   --ink: #243529;
@@ -161,7 +161,7 @@ body:has(.screen .card.pair) {
   --muted-ink: #646a58;
 }
 @media (prefers-color-scheme: dark) {
-  body:has(.screen .card.pair) {
+  body:has(.screen .card.pair), .sheet-layer, .sidebar {
     --card: #293831;
     --bg: #1d2924;
     --ink: #faf6e9;
@@ -1461,11 +1461,19 @@ input#pair-code {
   font-weight: 600;
   font-size: 1rem;
 }
+.sheet-layer, .sidebar {
+  color: var(--ink);
+  --muted: color-mix(in srgb, var(--accent) 12%, var(--bg));
+}
 .sheet-heading {
   margin: 8px 10px;
-  font-size: 1.1rem;
-  font-weight: 650;
+  font: 500 1.4rem/1.2 Georgia, serif;
+  letter-spacing: -.025em;
 }
+.thread-row[aria-current="true"] { box-shadow: inset 3px 0 var(--accent); }
+.thread-empty { padding: 20px 12px; text-align: center; color: var(--muted-ink); }
+.thread-empty p { margin: 0; }
+.thread-empty button { min-height: 44px; padding: 0 12px; color: var(--accent); font-weight: 600; }
 .thread-row {
   min-height: 44px;
 }
