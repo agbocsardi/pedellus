@@ -34,27 +34,15 @@ import { setTimeout as delay } from "node:timers/promises";
 import { defineDoc, AssistantEntry, InboxDoc, LiveDoc, UserEntry } from "@earendil-works/pi-durable";
 import type { Context, Draft } from "@earendil-works/chord";
 import { copyJson } from "@earendil-works/chord";
-import { withCancel, withoutAbortSignal, withTelemetry } from "@earendil-works/chord/context";
-import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
+import { withCancel, withoutAbortSignal } from "@earendil-works/chord/context";
 import { journalEvent, observeOperation } from "../observability.js";
-import type { Conversation, ConversationId, DocumentReader, EntryId, Harness, LiveState, Submission, Tx } from "@earendil-works/pi-durable";
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { Conversation, ConversationId, DocumentReader, EntryId, Harness, LiveState, Tx } from "@earendil-works/pi-durable";
 import type { AppVoiceConfig, FollowUpMode } from "../config.js";
 import type { CronDeliveryRecord } from "../automation/cron-delivery.js";
-import { renderMcpListing } from "../mcp/admin.js";
-import { looksLikeOAuthCallback } from "../mcp/surface.js";
 import { createAppLoginSurface } from "./app-login.js";
 import { isTurnInterruptionNotice } from "../recovery/interruption.js";
 import { CHANNEL_STATE_SESSION_SUFFIX } from "../history/scope.js";
-import {
-  conversationCommandRefusal,
-  conversationCommandUsage,
-  conversationDetailBlock,
-  conversationHelpListing,
-  findConversationCommand,
-  offeredConversationCommands,
-} from "../help/commands.js";
-import { AskQuestionsDoc, cancelPendingQuestions, claimOutcomeText, claimQuestionAnswer, claimTypedQuestionAnswer, type AskQuestionsDocument } from "../questions/index.js";
+import { AskQuestionsDoc, cancelPendingQuestions, type AskQuestionsDocument } from "../questions/index.js";
 import {
   openQuestionEvent,
   questionMarkOf,
@@ -64,8 +52,6 @@ import {
 import type { GatewayModelPresets, GatewayModelSelection } from "../runtime.js";
 import {
   createSingleHostRegistry,
-  detectHostCapabilities,
-  offeredChannelCommandNames,
   type ChannelGateway,
   type HostRestartController,
   type StatusDocumentReader,
@@ -76,51 +62,24 @@ import {
   createRestartRequester,
   executeChannelControl,
   executeNewSession,
-  handleOAuthCallback,
-  matchingPresetName,
-  MCP_UNAVAILABLE_HOST,
-  MODEL_LISTING_UNAVAILABLE,
-  modelPresetRefusal,
-  parseModelArgument,
   pruneControls,
-  readModelListing,
-  readStatusNotice,
   recoverInterruptedControls,
-  renderDigestStatus,
-  renderModelListing,
   RESTART_LIVE,
   type ControlLedger,
   type ControlOutcome,
   type ControlRecord,
 } from "./controls.js";
 import { createOutboxDrainer } from "./outbox-drainer.js";
+import { SubmissionOrderQueue } from "./turn-runtime.js";
+import type { AppTaskCancelResult, AppTaskList } from "./app-tasks.js";
 import {
-  createPreviewWatcher,
-  isLiveGenerating,
-  resolveOwnerBusyMode,
-  resolveSharedDeliveryGroup,
-  SubmissionOrderQueue,
-  type SubmissionSlot,
-} from "./turn-runtime.js";
-import { taskCancelReceipt, type AppTaskCancelResult, type AppTaskList } from "./app-tasks.js";
-import {
-  APP_CLOSE,
   APP_LIMITS,
   APP_MAIN_THREAD,
-  APP_PROTOCOL_VERSION,
-  APP_QUESTION_OPTION_IDS,
-  APP_REQUEST_OPS,
-  parseHelloCursor,
-  parseQuestionId,
+  parseThreadId,
   validAppAgentName,
   validVapidPrivateKey,
   validVapidPublicKey,
   validVapidSubject,
-  appPresetInfos,
-  parseThreadId,
-  parsePushSubscription,
-  validAppPresetName,
-  type AppCommandInfo,
   type AppControlRecord,
   type AppDeviceRecord,
   type AppDurableEvent,
@@ -130,37 +89,26 @@ import {
   type AppThreadBadge,
   type AppThreadInfo,
   type AppThreadOrigin,
-  type AppActivityStep,
-  type AppUploadRecord,
 } from "./app-protocol.js";
-import type { ModelFailureReason } from "./generated/protocol-v2.js";
 import { createAppPushDispatcher, pushPayload, type AppPushDispatcher, type AppPushOptions } from "./app-push.js";
-import { absorbActivity, activityForWire, emptyActivity, type ActivityTally } from "./app-activity.js";
-import { startAppListener, type AppDeviceSession, type AppSessionHooks } from "./app-listener.js";
-import { createVoiceCalls, voiceInputPrefix, type VoiceCalls, type VoiceHangup, type VoiceSchedule } from "./app-voice.js";
+import { startAppListener } from "./app-listener.js";
+import { createVoiceCalls, type VoiceCalls, type VoiceHangup, type VoiceSchedule } from "./app-voice.js";
 import {
-  CALL_NOTES_PER_THREAD, CALL_SUMMARY_TIMEOUT_MS,
-  callSummaryContext, callTranscript, type CallSummaryNote,
+  CALL_SUMMARY_TIMEOUT_MS, callTranscript, type CallSummaryNote,
 } from "./app-call-handback.js";
 import { createCallFeed } from "./app-call-feed.js";
 import type { AppShortcutRecord } from "./app-shortcuts.js";
-import {
-  AppFileRejected,
-  createAppFiles,
-  type AppMediaOptions,
-} from "./app-files.js";
+import { createAppFiles, type AppMediaOptions } from "./app-files.js";
 import { createAppActionHost } from "./app-actions.js";
 import type { ThreadBadgeRequest } from "./app-badge.js";
+import { createAppCommands } from "./app-commands.js";
+import { createAppDelivery, type AppDelivery } from "./app-delivery.js";
 import { createAppDevices, type AppConsole } from "./app-devices.js";
+import type { AppSession } from "./app-session.js";
 import { canOpenSideThread, createAppThreads, openThread, setArchived, threadInfo } from "./app-threads.js";
 import type { AppActionRegistry } from "./app-tool.js";
-import {
-  isReaction,
-  reactionChangeSummary,
-  retainReactionNote,
-  takeReactionContextText,
-  type AppReactionNote,
-} from "./app-reactions.js";
+import type { AppReactionNote } from "./app-reactions.js";
+import { createChannelControlLedger, submitFlushedOwnerInput } from "./session-runtime.js";
 
 export type {
   AppConsole,
@@ -180,18 +128,12 @@ export function threadOf(record: { readonly thread?: string }): string {
   return record.thread ?? APP_MAIN_THREAD;
 }
 
-const PREVIEW_COALESCE_MS = 700;
-/** Tool steps are coalesced like previews; the first change of a turn goes out at once. */
-const ACTIVITY_COALESCE_MS = 400;
-/** Entries read per transcript page while deriving a turn's activity steps. */
-const ACTIVITY_SCAN_PAGE = 200;
-const MAX_DELIVERY_FAILURES = 10;
 const SCHEDULED_SCAN_INTERVAL_MS = 2_000;
 const MAX_SCHEDULED_ACTIVE = 4;
-const MAX_NOTICE_CHARS = 1_500;
+export const MAX_NOTICE_CHARS = 1_500;
 const DAY_MS = 86_400_000;
-const MAX_LATE_CONTROL_CHARS = 4_000;
-const QUEUE_FULL = "app durable output queue is full";
+export const MAX_LATE_CONTROL_CHARS = 4_000;
+export const QUEUE_FULL = "app durable output queue is full";
 
 export type AppChannelState = {
   /** Next durable cursor; positive, strictly increasing, never reused. */
@@ -391,13 +333,6 @@ export type AppOptions = {
   };
 };
 
-type LiveSocket = {
-  readonly session: AppDeviceSession;
-  hello: boolean;
-  /** Highest durable cursor sent on this socket; live pushes continue from here. */
-  lastSent: number;
-};
-
 /** One durable event without its cursor, distributive over the union. */
 type WithoutCursor<T> = T extends { cursor: number } ? Omit<T, "cursor"> : never;
 type AppEventInput = WithoutCursor<AppDurableEvent> & { thread: string | AppThreadInfo };
@@ -436,7 +371,7 @@ export interface AppCore {
 }
 
 /** One admitted app control: the shared record plus the inputs that were queued before it. */
-type AppControl = ControlRecord<string, string> & { readonly earlierKeys: Set<string> };
+export type AppControl = ControlRecord<string, string> & { readonly earlierKeys: Set<string> };
 
 /** Resolve an app message, not an arbitrary entry ID, to a typed committed transcript entry. */
 export async function appForkEntry(
@@ -494,7 +429,7 @@ export function pruneKeys<T extends { readonly atMs: number }>(keys: readonly T[
 }
 
 /** Trim the durable event log: acknowledged events first, then the hard cap keeps the newest. */
-function pruneEvents(doc: Draft<AppChannelState>): void {
+export function pruneEvents(doc: Draft<AppChannelState>): void {
   let floor = doc.floor;
   const activeAcks = doc.devices
     .filter((device) => device.revokedAtMs === undefined)
@@ -615,7 +550,7 @@ export function appendMessage(doc: Draft<AppChannelState>, event: AppMessageInpu
 }
 
 /** Message events carry stable ids, so a replayed or crashed append can be recognized exactly. */
-function rememberAnswer(doc: Draft<AppChannelState>, id: string, thread: string, at: number): void {
+export function rememberAnswer(doc: Draft<AppChannelState>, id: string, thread: string, at: number): void {
   if (doc.answerAnchors === undefined) doc.answerAnchors = { [id]: { thread, at } };
   else doc.answerAnchors[id] = { thread, at };
 }
@@ -628,7 +563,7 @@ type DurableMessageEvent = Extract<AppDurableEvent, { event: "message" }>;
 type DurableReactionEvent = Extract<AppDurableEvent, { event: "reaction" }>;
 
 /** The durable `message` a reaction may target: in this thread, and its first part when split. */
-function findDurableMessage(
+export function findDurableMessage(
   doc: AppChannelState, thread: string, id: string,
 ): DurableMessageEvent | undefined {
   return doc.events.find((event): event is DurableMessageEvent => event.event === "message" &&
@@ -636,7 +571,7 @@ function findDurableMessage(
 }
 
 /** The thread's latest reaction event for one message; the log is ascending, so the last wins. */
-function latestReaction(
+export function latestReaction(
   doc: AppChannelState, thread: string, message: string,
 ): DurableReactionEvent | undefined {
   let found: DurableReactionEvent | undefined;
@@ -665,7 +600,7 @@ export function publishQuestionEvents(
 }
 
 /** Keep the control log bounded: a terminal record stays only while its report is still queued. */
-function pruneAppControls(doc: Draft<AppChannelState>): void {
+export function pruneAppControls(doc: Draft<AppChannelState>): void {
   const max = APP_LIMITS.maxUnresolvedControls;
   const queued = new Set(doc.pending.filter((item) => item.notice === true).map((item) => item.key));
   const reported = new Set(doc.reportedControls ?? []);
@@ -700,7 +635,7 @@ function heldAcknowledgement(doc: AppChannelState, thread: string): boolean {
 }
 
 /** Queue one host notice in the caller's commit; the sequence stamp makes its event id unique. */
-function queueNotice(
+export function queueNotice(
   doc: Draft<AppChannelState>, key: string, thread: string, text: string, nowMs: number, hold?: true,
   callHandback?: AppPendingInput["callHandback"],
 ): void {
@@ -741,18 +676,12 @@ const ARCHIVED_CONTROL_TEXT =
   "That command was not applied: its thread is archived. Restore the thread first.";
 
 /** Bound one host notice; a shortened notice says so instead of dropping its tail silently. */
-function boundNotice(text: string, limit: number): string {
+export function boundNotice(text: string, limit: number): string {
   if (text.length <= limit) return text;
   const marker = "\n… (truncated)";
   let end = Math.max(0, limit - marker.length);
   if (end > 0 && /[\uD800-\uDBFF]/u.test(text[end - 1]!)) end -= 1;
   return `${text.slice(0, end)}${marker}`;
-}
-
-/** A fixed usage notice: the catalogue's app line, a no-argument note, and the no-effect tail. */
-function usageNotice(name: string): string {
-  const argumentsNote = findConversationCommand(name)?.args === undefined ? " (no arguments)." : "";
-  return `${conversationCommandUsage(name, "app")}${argumentsNote} Nothing was sent to the assistant.`;
 }
 
 function aborted(signal: AbortSignal | undefined): Promise<void> {
@@ -804,39 +733,9 @@ export function validateOptions(options: AppOptions): void {
 
 // ── The adapter ──────────────────────────────────────────────────────────────
 
-/**
- * The tool steps of a run, read from its committed transcript entries (protocol v2, "Activity").
- * `from` is the run's first entry and `to` its answer; the walk is one bounded page at a time and
- * keeps only tool names, states and times, never arguments, results, paths or error text.
- */
-async function readRunActivity(
-  conversation: Conversation,
-  conversationId: ConversationId,
-  from: EntryId,
-  to: EntryId | undefined,
-  context: Context,
-): Promise<ActivityTally> {
-  const tally = emptyActivity();
-  let minEntryId: number | undefined = from;
-  while (minEntryId !== undefined) {
-    const page = await conversation.commit((tx) => tx.scanEntries({
-      conversationId,
-      minEntryId: minEntryId as EntryId,
-      order: "ascending",
-      ...(to === undefined ? {} : { maxEntryId: to }),
-    }, ACTIVITY_SCAN_PAGE), context);
-    absorbActivity(tally, page.items.filter((entry) => entry.conversationId === conversationId),
-      APP_LIMITS.activityToolChars);
-    const last = page.items.at(-1)?.id;
-    minEntryId = page.items.length < ACTIVITY_SCAN_PAGE || last === undefined ? undefined : last + 1;
-  }
-  return tally;
-}
-
 export async function runApp(gateway: AppGateway, options: AppOptions, context: Context): Promise<void> {
   validateOptions(options);
   const now = options.now ?? (() => Date.now());
-  const agentName = options.agentName ?? "Pedellus";
   const scanIntervalMs = options.scanIntervalMs ?? SCHEDULED_SCAN_INTERVAL_MS;
   /** How long a shortcut waits for its turn before the endpoint answers `pending`. */
   const askWaitMs = options.askWaitMs ?? APP_LIMITS.askWaitMs;
@@ -868,58 +767,20 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     context: adapterContext,
     now,
   });
-  /**
-   * The busy-mode each admitted input asked for, written onto it so a later configuration change or
-   * a recovery never re-reads it. Delivery may still fall back to follow-up queueing when another
-   * path owns the run, exactly as the Telegram adapter decides.
-   */
-  const admittedWhenBusy = options.followUpMode === "steer" ? "steer" as const : undefined;
   /** Set just before the listener opens; deliveries during recovery have no call to feed. */
   let voice: VoiceCalls | undefined;
 
-  const sockets = new Map<string, LiveSocket>();
-  const delivering = new Set<string>();
-  const failedThisCycle = new Set<string>();
-  const deliveryFailures = new Map<string, number>();
   /** Per-thread submission order, shared by deliveries, control flushes and archive fences. */
   const order = new SubmissionOrderQueue<string>();
-  const earlySubmissions = new Map<string, Submission>();
+  /** Adapter work in flight that is neither a delivery nor a call handback; awaited on shutdown. */
   const active = new Set<Promise<void>>();
   const handbacks = new Set<Promise<void>>();
-  const activeReplies = new Map<string, number>();
-  let activeNotices = 0;
   let fatal: unknown;
   let stopping = false;
   const stopped = (): boolean => stopping || signal?.aborted === true;
-  /**
-   * Optional host operations, resolved once. A narrow SDK host keeps new, abort/stop and help only;
-   * the rest are neither listed in `hello.commands` nor applied.
-   */
-  const capabilities = detectHostCapabilities(gateway as Omit<AppGateway, "harness">, options.restart);
-  /** The `status` host: the snapshot reader only when this host really has one. */
-  const snapshotReader = typeof gateway.harness?.snapshot === "function"
-    ? gateway.harness as StatusDocumentReader
-    : undefined;
-  const statusHost: Parameters<typeof readStatusNotice>[0] = {
-    conversationFor: (sessionKey, ctx) => gateway.conversationFor(sessionKey, ctx),
-    ...(snapshotReader === undefined ? {} : { harness: snapshotReader }),
-    ...(gateway.listModels === undefined ? {} : { listModels: (sessionKey, ctx) => gateway.listModels!(sessionKey, ctx) }),
-    ...(gateway.backgroundStatus === undefined
-      ? {}
-      : { backgroundStatus: (sessionKey, ctx) => gateway.backgroundStatus!(sessionKey, ctx) }),
-  };
-  /** The catalogued app commands this host really implements, in catalogue order. */
-  const offeredCommands = offeredChannelCommandNames("app", capabilities);
-  const commandInfos: AppCommandInfo[] = offeredConversationCommands("app", offeredCommands).map((command) => ({
-    name: command.name,
-    ...(command.args === undefined ? {} : { args: command.args }),
-    summary: command.summary,
-    usage: conversationCommandUsage(command.name, "app"),
-  }));
   let recoveryComplete = false;
   let scheduledScanning = false;
   let scanTimer: ReturnType<typeof setInterval> | undefined;
-  const statuses = new Map<string, string>();
 
   const mutateState = async (
     change: (doc: Draft<AppChannelState>, tx: Tx) => void | Promise<void>,
@@ -966,97 +827,13 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     if (push === undefined) return;
     for (const device of state.devices) {
       if (device.revokedAtMs !== undefined || device.pushSubscription === undefined) continue;
-      const live = sockets.get(device.id);
-      if (live !== undefined && live.hello && live.session.isOpen()) continue;
+      // A device already streaming this thread needs no wake-up.
+      if (commands.live(device.id)) continue;
       push.notify(device.id, thread);
     }
   };
 
-  // ── Egress: the durable cursor log, replayed and pushed ──────────────────
-
-  const wireEvent = (event: AppDurableEvent): string =>
-    JSON.stringify({ type: "event", ...event, thread: event.thread ?? APP_MAIN_THREAD });
-
-  /** Push every durable event after one socket's position, in order; only hello'd sockets receive live events. */
-  const pushEvents = (socket: LiveSocket): void => {
-    if (!socket.hello || !socket.session.isOpen()) return;
-    for (const event of state.events) {
-      if (event.cursor <= socket.lastSent) continue;
-      socket.session.send(wireEvent(event));
-      socket.lastSent = event.cursor;
-    }
-  };
-
-  const pushEventsToSockets = (): void => {
-    // Every commit that appends events funnels through here; a settled shortcut ask resolves from
-    // the log before the sockets are pushed, so an ask never polls.
-    devices.wake();
-    for (const socket of sockets.values()) pushEvents(socket);
-  };
-
-  const headCursor = (): number | null => state.nextCursor > 1 ? state.nextCursor - 1 : null;
-  const statusFrame = (thread: string, stateValue: string): string =>
-    JSON.stringify({ type: "event", event: "status", thread, state: stateValue });
-
-  const broadcastStatus = (thread: string, stateValue: string): void => {
-    if ((statuses.get(thread) ?? "idle") === stateValue) return;
-    if (stateValue === "idle") statuses.delete(thread);
-    else statuses.set(thread, stateValue);
-    const frame = statusFrame(thread, stateValue);
-    for (const socket of sockets.values()) {
-      if (socket.hello && socket.session.isOpen()) socket.session.send(frame);
-    }
-  };
-
-  /**
-   * Non-durable `model` events: each thread's current preset name (`null` outside the presets) to one
-   * socket or every hello'd one. Never stored in the outbox and never consumes a cursor.
-   */
-  // Pushes run one after another so a slow read can never send an older selection after a newer one.
-  let modelPushes: Promise<void> = Promise.resolve();
-  function pushModelEvents(
-    threads: readonly string[], only?: LiveSocket, preferred?: string, request?: string,
-  ): Promise<void> {
-    const next = modelPushes.then(() => sendModelEvents(threads, only, preferred, request));
-    modelPushes = next.catch(() => undefined);
-    return next;
-  }
-
-  async function sendModelEvents(
-    threads: readonly string[], only?: LiveSocket, preferred?: string, request?: string,
-  ): Promise<void> {
-    for (const thread of threads) {
-      const host = gateway.modelPresets?.();
-      if (host === undefined || gateway.selectedModel === undefined || !openThread(state, thread)) continue;
-      // Name only presets hello.presets can list; anything dropped by the wire bounds reads as null.
-      const listed = new Set(appPresetInfos(host.presets).map((info) => info.name));
-      if (listed.size === 0) continue;
-      let selected: GatewayModelSelection | undefined;
-      try {
-        selected = await gateway.selectedModel(sessionForThread(thread), adapterContext);
-      } catch {
-        // An unreadable selection is unknown, never reported as the default.
-        continue;
-      }
-      // Keep an explicitly requested alias only when it matches the effective native selection.
-      // Otherwise report the first *listed* equivalent, not null for an unlisted alias of it.
-      const visible = host.presets.filter((entry) => listed.has(entry.name));
-      const requested = visible.find((entry) => entry.name === preferred);
-      const preset = selected === undefined
-        ? (listed.has(host.defaultPreset) ? host.defaultPreset : null)
-        : (requested === undefined ? undefined : matchingPresetName({ models: [], selected, presets: [requested] }))
-          ?? matchingPresetName({ models: [], selected, presets: visible }) ?? null;
-      if (!openThread(state, thread)) continue;
-      // `request` names the applied control that pushed this event; snapshot pushes leave it out,
-      // so a client can confirm its own switch and never a coincidental fresh value.
-      const frame = JSON.stringify({ type: "event", event: "model", thread, preset, ...(request === undefined ? {} : { request }) });
-      for (const socket of only === undefined ? sockets.values() : [only]) {
-        if (socket.hello && socket.session.isOpen()) socket.session.send(frame);
-      }
-    }
-  }
-
-  // ── Extracted modules: devices, threads and the model tool's file delivery ──
+  // ── The shared session, delivery loop and request path ────────────────────
 
   const core: AppCore = {
     gateway,
@@ -1065,16 +842,36 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     stateConversation,
     state: () => state,
     mutateState,
-    publish: () => pushEventsToSockets(),
+    // The live streams own the fan-out: every commit that appends events publishes through them.
+    publish: () => commands.publish(),
     notifyPush: (thread) => notifyPush(thread),
     stopped,
   };
+  /**
+   * What the extracted request-path modules share: the core above plus this adapter's options, file
+   * surface, submission order, thread gates and the two fan-outs only the live streams can perform.
+   */
+  const session: AppSession = {
+    ...core,
+    options,
+    files,
+    cleanupContext,
+    signal,
+    order,
+    gated: (thread) => controls.gated(thread),
+    archiving: (thread) => threads.archiving(thread),
+    ready: () => recoveryComplete,
+    broadcast: (frame) => commands.broadcast(frame),
+    broadcastStatus: (thread, stateValue) => commands.broadcastStatus(thread, stateValue),
+    releaseWithheld: (thread) => releaseWithheld(thread),
+  };
+  const delivery: AppDelivery = createAppDelivery(session);
   const devices = createAppDevices({
     core,
     askWaitMs,
-    admitSend: (deviceId, frame) => admitSend(deviceId, frame),
+    admitSend: (deviceId, frame) => commands.admitSend(deviceId, frame),
     closeDevice(deviceId) {
-      sockets.get(deviceId)?.session.close(APP_CLOSE.unauthorized, "revoked");
+      commands.closeDevice(deviceId);
       voice?.closeDevice(deviceId);
     },
   });
@@ -1083,1230 +880,37 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     archiveAfterMs,
     gated: (thread) => controls.gated(thread),
     submitInOrder: (thread, work) => order.submitInOrder(thread, work),
-    drain: () => drain(),
-    pushModelEvents: (list) => pushModelEvents(list),
+    drain: () => delivery.drain(),
+    pushModelEvents: (list) => commands.pushModelEvents(list),
   });
-
-  // ── Sockets ───────────────────────────────────────────────────────────────
-
-  const onSocket = (session: AppDeviceSession, hooks: AppSessionHooks): void => {
-    if (stopping || signal?.aborted) {
-      session.close(1001, "stopping");
-      return;
-    }
-    const previous = sockets.get(session.deviceId);
-    if (previous !== undefined) {
-      // The newer stream wins; the older one learns it was replaced, not unauthorized.
-      sockets.delete(session.deviceId);
-      previous.session.close(APP_CLOSE.replaced, "replaced");
-    }
-    const live: LiveSocket = { session, hello: false, lastSent: state.floor };
-    sockets.set(session.deviceId, live);
-    hooks.onFrame((frame) => {
-      if (stopping || signal?.aborted) return;
-      const task = handleFrame(live, frame).catch(() => undefined).finally(() => active.delete(task));
-      active.add(task);
-    });
-    hooks.onClosed(() => {
-      if (sockets.get(session.deviceId) === live) sockets.delete(session.deviceId);
-    });
-  };
-
-  async function handleFrame(socket: LiveSocket, text: string): Promise<void> {
-    let frame: Record<string, unknown>;
-    try {
-      frame = JSON.parse(text) as Record<string, unknown>;
-    } catch {
-      socket.session.close(APP_CLOSE.protocol, "bad json");
-      return;
-    }
-    if (frame === null || typeof frame !== "object" || Array.isArray(frame) ||
-        frame.type !== "req" || typeof frame.id !== "string" || !APP_LIMITS.idPattern.test(frame.id) ||
-        typeof frame.op !== "string" || !APP_REQUEST_OPS.includes(frame.op)) {
-      socket.session.close(APP_CLOSE.protocol, "bad request");
-      return;
-    }
-    const id = frame.id;
-    if (frame.op !== "hello" && !socket.hello) {
-      socket.session.close(APP_CLOSE.protocol, "hello first");
-      return;
-    }
-    // Exactly one reply per request, even on an unexpected failure: the helpers mark the request
-    // answered, so the catch below never leaves a request silent and never double-replies.
-    let answered = false;
-    const sendOk = (body: Record<string, unknown> = {}): void => {
-      answered = true;
-      if (socket.session.isOpen()) {
-        socket.session.send(JSON.stringify({ type: "res", id, ok: true, ...body }));
-      }
-    };
-    const sendError = (error: AppErrorCode): void => {
-      answered = true;
-      if (socket.session.isOpen()) {
-        socket.session.send(JSON.stringify({ type: "res", id, ok: false, error }));
-      }
-    };
-    try {
-      switch (frame.op) {
-        case "hello":
-          await handleHello(socket, frame, sendOk, sendError);
-          return;
-        case "send":
-          await handleSendFrame(socket.session.deviceId, frame, sendOk, sendError);
-          return;
-        case "ack":
-          await handleAck(socket, frame, sendOk, sendError);
-          return;
-        case "control":
-          await handleControlFrame(frame, sendOk, sendError);
-          return;
-        case "answer":
-          await handleAnswerFrame(frame, sendOk, sendError);
-          return;
-        case "threads": {
-          const query = frame.query;
-          if (query !== undefined && (typeof query !== "string" || query.length === 0 ||
-              Array.from(query).length > APP_LIMITS.threadTitleChars)) return sendError("bad_request");
-          const sorted = [...(state.threads ?? [])].sort((a, b) => b.lastAt.localeCompare(a.lastAt));
-          let archived = 0;
-          const needle = query?.toLowerCase();
-          const threads = needle === undefined
-            ? sorted.filter((thread) => !thread.archived || archived++ < APP_LIMITS.maxListedArchivedThreads)
-            : sorted.filter((thread) => thread.title.toLowerCase().includes(needle)).slice(0, APP_LIMITS.maxListedArchivedThreads);
-          sendOk({ threads });
-          return;
-        }
-        case "thread.create":
-          await threads.create(frame, sendOk, sendError);
-          return;
-        case "thread.rename":
-          await threads.rename(frame, sendOk, sendError);
-          return;
-        case "thread.archive":
-          await threads.archive(frame, sendOk, sendError);
-          return;
-        case "push.key":
-          if (options.push === undefined) return sendError("unsupported");
-          sendOk({ key: options.push.publicKey });
-          return;
-        case "push.subscribe":
-          return await handlePushSubscribe(socket, frame, sendOk, sendError);
-        case "push.unsubscribe":
-          return await handlePushUnsubscribe(socket, sendOk, sendError);
-        case "react":
-          await handleReactFrame(frame, sendOk, sendError);
-          return;
-        case "read":
-          await handleReadFrame(frame, sendOk, sendError);
-          return;
-        case "ping":
-          sendOk();
-          return;
-        case "history":
-          sendError("unsupported");
-          return;
-        case "tasks": {
-          const thread = parseThreadId(frame.thread === undefined ? APP_MAIN_THREAD : frame.thread);
-          if (thread === undefined) return sendError("bad_request");
-          if (gateway.appTasks === undefined) return sendError("unsupported");
-          // Read-only expansion: listing never maps a thread, so an unknown thread lists nothing.
-          const listed = await gateway.appTasks(sessionForThread(thread), adapterContext);
-          sendOk({ tasks: [...listed.tasks] });
-          return;
-        }
-        case "task.cancel": {
-          const thread = parseThreadId(frame.thread === undefined ? APP_MAIN_THREAD : frame.thread);
-          const task = frame.task;
-          if (thread === undefined || typeof task !== "string" || !APP_LIMITS.taskIdPattern.test(task)) {
-            return sendError("bad_request");
-          }
-          if (gateway.appTaskCancel === undefined) return sendError("unsupported");
-          // An archived thread is read-only here as it is for `send` and `control`.
-          if (!openThread(state, thread)) return sendError("bad_request");
-          const result = await gateway.appTaskCancel(sessionForThread(thread), task, adapterContext);
-          sendOk({ outcome: result.outcome });
-          // The visible receipt is a durable `notice`; a full queue must not turn a recorded
-          // cancellation into a failure reply, so only the notice is lost and it is journaled.
-          try {
-            await admitNotice(thread, `task.cancel:${id}`, taskCancelReceipt(result));
-          } catch (error) {
-            journalEvent("app.task.cancel.receipt-failed", { op: "task.cancel" }, error);
-          }
-          return;
-        }
-        default:
-          socket.session.close(APP_CLOSE.protocol, "unknown op");
-      }
-    } catch (error) {
-      if (stopping || signal?.aborted) return;
-      // A request is never left unanswered: an unexpected failure is one fixed `internal` reply.
-      journalEvent("app.request.failed", { op: String(frame.op) }, error);
-      if (!answered) sendError("internal");
-    }
-  }
-
-  async function handleHello(
-    socket: LiveSocket,
-    frame: Record<string, unknown>,
-    sendOk: (body?: Record<string, unknown>) => void,
-    sendError: (error: AppErrorCode) => void,
-  ): Promise<void> {
-    if (frame.v !== APP_PROTOCOL_VERSION) {
-      socket.session.close(APP_CLOSE.version, "unsupported version");
-      return;
-    }
-    const cursor = parseHelloCursor(frame.cursor);
-    if (cursor === undefined) {
-      sendError("bad_request");
-      return;
-    }
-    // Synchronous host read: no await between here and `hello = true`, so no frame slips in first.
-    const presets = appPresetInfos(gateway.modelPresets?.()?.presets);
-    socket.hello = true;
-    sendOk({
-      v: APP_PROTOCOL_VERSION, device: socket.session.label, head: headCursor(), agent: agentName, commands: commandInfos,
-      presets, uploads: files.available,
-      ...(options.voice === undefined ? {} : { voice: true }),
-      ...(options.voice?.preset === undefined ? {} : { voicePreset: options.voice.preset }),
-    });
-    // Replay from the acknowledged position (or the retention floor), oldest first, bounded.
-    const head = headCursor();
-    socket.lastSent = head === null ? state.floor : Math.min(Math.max(cursor ?? 0, state.floor), head);
-    let sent = 0;
-    for (const event of state.events) {
-      if (event.cursor <= socket.lastSent) continue;
-      if (sent >= APP_LIMITS.replayBatch) break;
-      if (!socket.session.isOpen()) return;
-      socket.session.send(wireEvent(event));
-      socket.lastSent = event.cursor;
-      sent += 1;
-    }
-    // After the replay the socket always learns the current presence state; unknown means idle.
-    if (socket.session.isOpen()) {
-      socket.session.send(statusFrame(APP_MAIN_THREAD, statuses.get(APP_MAIN_THREAD) ?? "idle"));
-      for (const [thread, status] of statuses) {
-        if (thread !== APP_MAIN_THREAD) socket.session.send(statusFrame(thread, status));
-      }
-      if (presets.length > 0) {
-        const open = (state.threads ?? []).filter((entry) => entry.id !== APP_MAIN_THREAD && !entry.archived);
-        await pushModelEvents([APP_MAIN_THREAD, ...open.map((entry) => entry.id)], socket);
-      }
-    }
-  }
-
-  async function handleAck(
-    socket: LiveSocket,
-    frame: Record<string, unknown>,
-    sendOk: (body?: Record<string, unknown>) => void,
-    sendError: (error: AppErrorCode) => void,
-  ): Promise<void> {
-    const cursor = parseHelloCursor(frame.cursor);
-    if (cursor === null || cursor === undefined) {
-      sendError("bad_request");
-      return;
-    }
-    const deviceId = socket.session.deviceId;
-    await mutateState((doc) => {
-      // An ack never advances past what exists: clamping keeps the retention cursor honest.
-      const head = doc.events.length === 0 ? doc.floor : doc.events.at(-1)!.cursor;
-      const clamped = Math.min(cursor, head);
-      const previous = doc.acks[deviceId];
-      if (previous !== undefined && Number.isSafeInteger(previous) && previous >= clamped) return;
-      doc.acks[deviceId] = clamped;
-      pruneEvents(doc);
-    });
-    sendOk();
-  }
-
-  async function handlePushSubscribe(
-    socket: LiveSocket,
-    frame: Record<string, unknown>,
-    sendOk: (body?: Record<string, unknown>) => void,
-    sendError: (error: AppErrorCode) => void,
-  ): Promise<void> {
-    if (options.push === undefined) {
-      sendError("unsupported");
-      return;
-    }
-    const subscription = parsePushSubscription(frame.subscription);
-    if (subscription === undefined) {
-      sendError("bad_request");
-      return;
-    }
-    const deviceId = socket.session.deviceId;
-    await mutateState((doc) => {
-      const device = doc.devices.find((entry) => entry.id === deviceId && entry.revokedAtMs === undefined);
-      // One subscription per device: a new one replaces the old, endpoints and keys included.
-      if (device !== undefined) device.pushSubscription = subscription;
-    });
-    sendOk();
-  }
-
-  async function handlePushUnsubscribe(
-    socket: LiveSocket,
-    sendOk: (body?: Record<string, unknown>) => void,
-    sendError: (error: AppErrorCode) => void,
-  ): Promise<void> {
-    if (options.push === undefined) {
-      sendError("unsupported");
-      return;
-    }
-    const deviceId = socket.session.deviceId;
-    await mutateState((doc) => {
-      const device = doc.devices.find((entry) => entry.id === deviceId);
-      if (device !== undefined) delete device.pushSubscription;
-    });
-    // Idempotent: a device that never subscribed is simply already unsubscribed.
-    sendOk();
-  }
-
-  // ── Ingress ───────────────────────────────────────────────────────────────
-
-  /**
-   * One tapped option becomes one ordinary follow-up turn only after the durable record accepts it.
-   * The claim and the admission share one commit, so a duplicate, stale, expired, cancelled or
-   * replayed tap can never admit a second turn; the gateway replies and then publishes the change.
-   */
-  async function handleAnswerFrame(
-    frame: Record<string, unknown>,
-    sendOk: (body?: Record<string, unknown>) => void,
-    sendError: (error: AppErrorCode) => void,
-  ): Promise<void> {
-    const thread = parseThreadId(frame.thread === undefined ? APP_MAIN_THREAD : frame.thread);
-    if (thread === undefined || !openThread(state, thread)) return sendError("bad_request");
-    if (threads.archiving(thread)) return sendError("not_ready");
-    const questionId = parseQuestionId(frame.question);
-    const option = frame.option;
-    if (questionId === undefined || typeof option !== "string" || !APP_QUESTION_OPTION_IDS.includes(option)) {
-      return sendError("bad_request");
-    }
-    const sessionKey = sessionForThread(thread);
-    let accepted = false;
-    let elicitationOption: "a" | "b" | "c" | "d" | undefined;
-    let blocked: AppErrorCode | undefined;
-    try {
-      const conversation = await gateway.conversationFor(sessionKey, adapterContext);
-      await mutateState(async (doc, tx) => {
-        if (!openThread(doc, thread)) { blocked = "bad_request"; return; }
-        if (threads.archiving(thread)) { blocked = "not_ready"; return; }
-        const questions = await tx.doc(AskQuestionsDoc, conversation.id);
-        // Repair a delivery mark lost in a crash before the claim reads the record, so a live open
-        // card is answerable even when a read already quarantined it.
-        publishQuestionEvents(doc, questions, thread, now());
-        const claim = claimQuestionAnswer(questions, {
-          questionId, optionId: option, sessionKey, nowMs: now(),
-        });
-        // Expiry, and every other settled record, becomes durable before this reply leaves.
-        publishQuestionEvents(doc, questions, thread, now());
-        if (claim.result.status !== "accepted") {
-          // Nothing is admitted. A retried request id explains once; a fresh tap explains again.
-          const noticeId = `notice:answer:${questionId}:${frame.id as string}`;
-          if (!hasEventId(doc, noticeId)) {
-            appendMessage(doc, {
-              event: "message", thread, id: noticeId, role: "notice",
-              text: claimOutcomeText(claim.result), at: new Date(now()).toISOString(),
-            });
-          }
-          return;
-        }
-        if (gateway.isPendingMcpElicitation?.(questionId) === true) {
-          elicitationOption = claim.result.optionId;
-          accepted = true;
-          return;
-        }
-        if (doc.pending.length >= APP_LIMITS.maxPending) throw new Error(QUEUE_FULL);
-        // Only the stored record's own label is admitted, never a client-supplied payload.
-        doc.pending.push({
-          key: `answer:${questionId}`,
-          thread,
-          text: claim.result.text,
-          admittedAtMs: now(),
-          ...(admittedWhenBusy === undefined ? {} : { whenBusy: admittedWhenBusy }),
-        });
-        accepted = true;
-      });
-    } catch (error) {
-      if (stopping || signal?.aborted) return;
-      if (error instanceof Error && error.message === QUEUE_FULL) return sendError("not_ready");
-      journalEvent("app.answer.failed", {}, error);
-      sendError("internal");
-      return;
-    }
-    if (blocked !== undefined) return sendError(blocked);
-    if (elicitationOption !== undefined) {
-      gateway.resolveMcpElicitation?.(questionId, elicitationOption);
-    }
-    // The reply precedes the state event; the app still treats the card as answered only once the
-    // `question` event arrives (protocol v2, "Owner questions").
-    sendOk({ accepted });
-    pushEventsToSockets();
-    if (accepted && elicitationOption === undefined) {
-      journalEvent("app.answered", { "send.key": `answer:${questionId}` });
-      drain();
-    }
-  }
-
-  /**
-   * A `send`'s attachment ids: `undefined` for none, `"bad"` for a list that refuses the request.
-   * Upload ids are the only attachment authority: this device's, unexpired, unused, bounded. An
-   * empty list is indistinguishable from no attachments at all, and without media storage no
-   * upload can exist, so every id is unknown. A shortcut request has no attachments field at all.
-   */
-  const attachmentIdsFor = (raw: unknown): string[] | "bad" | undefined => {
-    if (raw === undefined) return undefined;
-    if (!Array.isArray(raw) || raw.length > APP_LIMITS.maxAttachments ||
-        raw.some((id) => typeof id !== "string" || !APP_LIMITS.uploadIdPattern.test(id))) return "bad";
-    if (raw.length > 0 && !files.available) return "bad";
-    return raw.length === 0 ? undefined : raw as string[];
-  };
-
-  /**
-   * One callback-shaped `send`: consumed before admission and offered to the MCP login lifecycle.
-   *
-   * The callback text never enters channel state, a push, a log or the model. Only the lifecycle's
-   * fixed notice is appended, and the attempt is bound to this thread's exact session, so a
-   * callback pasted into another thread is refused. The send key keeps its idempotency: it is
-   * claimed in a durable commit before the lifecycle sees the text, so a re-sent key answers
-   * `duplicate` and cannot start a second exchange.
-   */
-  async function handleCallbackSend(
-    thread: string, key: string, text: string,
-    sendOk: (body?: Record<string, unknown>) => void,
-    sendError: (error: AppErrorCode) => void,
-  ): Promise<void> {
-    const noticeKey = `callback:${key}`;
-    let duplicate = true;
-    let blocked: AppErrorCode | undefined;
-    try {
-      await mutateState((doc) => {
-        if (!openThread(doc, thread)) { blocked = "bad_request"; return; }
-        if (threads.archiving(thread)) { blocked = "not_ready"; return; }
-        // A key whose echo or notice is still in the log is a duplicate even if its window entry
-        // was pruned.
-        if (doc.sendKeys.some((entry) => entry.key === key) || hasEventId(doc, `send:${key}`) ||
-            hasEventId(doc, `notice:${noticeKey}`) || doc.pending.some((entry) => entry.key === noticeKey) ||
-            doc.events.some((event) => event.event === "message" && event.id.startsWith(`notice:${noticeKey}#`))) return;
-        if (doc.pending.length >= APP_LIMITS.maxPending) { blocked = "not_ready"; return; }
-        duplicate = false;
-        doc.sendKeys = pruneKeys([...doc.sendKeys, { key, atMs: now() }], now());
-        // Reserve the notice slot before offering the callback so a full queue never consumes an
-        // OAuth callback without delivering its receipt.
-        queueNotice(doc, noticeKey, thread, "", now(), true);
-      });
-    } catch (error) {
-      if (stopping || signal?.aborted) return;
-      journalEvent("app.send.failed", {}, error);
-      sendError("internal");
-      return;
-    }
-    if (blocked !== undefined) return sendError(blocked);
-    if (duplicate) return sendOk({ duplicate: true });
-
-    // A failure to offer the callback still must not echo, store or model the text: the shared
-    // handler answers only fixed wording or the lifecycle's own credential-free text.
-    const admin = gateway.mcpAdmin;
-    const reply = (await handleOAuthCallback(
-      admin === undefined
-        ? undefined
-        : (callback) => admin.submitCallback(sessionForThread(thread), callback, adapterContext),
-      text,
-      { scope: "thread" },
-    )).text;
-    try {
-      // Release the reserved notice slot with the receipt text; still ordered behind any held ack.
-      await mutateState((doc) => {
-        const reserved = doc.pending.find((entry) => entry.notice === true && entry.key === noticeKey);
-        if (reserved !== undefined) {
-          reserved.text = boundNotice(reply, MAX_NOTICE_CHARS);
-          delete reserved.hold;
-        } else if (doc.pending.length < APP_LIMITS.maxPending) {
-          queueNotice(doc, noticeKey, thread, boundNotice(reply, MAX_NOTICE_CHARS), now());
-        } else {
-          throw new Error(QUEUE_FULL);
-        }
-      });
-      drain();
-    } catch (error) {
-      if (stopping || signal?.aborted) return;
-      journalEvent("app.send.failed", {}, error);
-      sendError(error instanceof Error && error.message === QUEUE_FULL ? "not_ready" : "internal");
-      return;
-    }
-    sendOk({ duplicate: false });
-  }
-
-  /**
-   * The one owner-message admission path: `send` frames and `POST /v1/ask` both come through here,
-   * so a shortcut gets exactly a device send's bounds, idempotency by key, echo event, pending
-   * record and question settlement. `deviceId` is absent only for a shortcut, which can never name
-   * an upload (its request has no attachments field).
-   */
-  async function admitSend(
-    deviceId: string | undefined,
-    frame: Record<string, unknown>,
-    /**
-     * A spoken utterance from a voice call: framed for the model and always offered as a steer,
-     * and refused unless `deviceId` is still a live device at the admission commit.
-     */
-    spoken?: { readonly interrupted: boolean },
-  ): Promise<SendAdmission> {
-    const thread = parseThreadId(frame.thread === undefined ? APP_MAIN_THREAD : frame.thread);
-    if (thread === undefined || !openThread(state, thread)) return { kind: "error", error: "bad_request" };
-    if (threads.archiving(thread)) return { kind: "error", error: "not_ready" };
-    const key = frame.key;
-    const text = frame.text;
-    const attachmentIds = attachmentIdsFor(frame.attachments);
-    if (attachmentIds === "bad") return { kind: "error", error: "bad_request" };
-    if (typeof key !== "string" || !APP_LIMITS.idPattern.test(key) || typeof text !== "string" ||
-        (text.length === 0 && (attachmentIds === undefined || attachmentIds.length === 0))) {
-      return { kind: "error", error: "bad_request" };
-    }
-    if (text.length > APP_LIMITS.sendTextChars) {
-      return { kind: "error", error: "too_large" };
-    }
-    // The first send into a thread creates its mapping and snapshot: reserve that before the
-    // admission is acked, so nothing is admitted that the host cannot hold.
-    if (state.sendKeys.some((item) => item.key === key) || hasEventId(state, `send:${key}`)) {
-      return { kind: "admitted", duplicate: true };
-    }
-    if (gateway.reserveAppThread !== undefined) {
-      // Rechecked here, immediately before the reservation, so an archived thread is refused
-      // before its snapshot can be reinstalled, whatever awaits are added above this point.
-      if (!openThread(state, thread)) return { kind: "error", error: "bad_request" };
-      let reserved: "ok" | "full";
-      try {
-        reserved = await gateway.reserveAppThread(thread, adapterContext);
-      } catch (error) {
-        if (stopping || signal?.aborted) return { kind: "stopped" };
-        journalEvent("app.reserve.failed", {}, error);
-        return { kind: "error", error: "internal" };
-      }
-      if (reserved === "full") {
-        journalEvent("app.send.refused", { reason: "capacity" });
-        return { kind: "error", error: "not_ready" };
-      }
-    }
-    // A typed ordinary message settles the oldest delivered question in this thread in the same
-    // commit as its admission, as Telegram and the terminal do; commands never count (callback text
-    // never reaches here), and an attachment-only send has no text to count with.
-    const answerConversation = gateway.askSurfaces === undefined
-      ? undefined
-      : await gateway.conversationFor(sessionForThread(thread), adapterContext).catch((error: unknown) => {
-          if (!stopping && !signal?.aborted) journalEvent("app.send.failed", {}, error);
-          return undefined;
-        });
-    let duplicate = true;
-    let blocked: AppErrorCode | undefined;
-    try {
-      await mutateState(async (doc, tx) => {
-        if (!openThread(doc, thread)) { blocked = "bad_request"; return; }
-        if (threads.archiving(thread)) { blocked = "not_ready"; return; }
-        // Revocation commits on this same line, so a revoked device's call admits nothing more.
-        if (spoken !== undefined &&
-            !doc.devices.some((device) => device.id === deviceId && device.revokedAtMs === undefined)) {
-          blocked = "bad_request";
-          return;
-        }
-        if (doc.sendKeys.some((entry) => entry.key === key)) return;
-        if (doc.pending.some((entry) => entry.key === key && entry.notice !== true)) return;
-        // A key whose echo is still in the log is a duplicate even if its window entry was pruned.
-        const eventId = `send:${key}`;
-        if (hasEventId(doc, eventId)) return;
-        if (doc.pending.length >= APP_LIMITS.maxPending) throw new Error(QUEUE_FULL);
-        duplicate = false;
-        const atMs = now();
-        const at = new Date(atMs).toISOString();
-        // Claimed inside this transaction: an unknown, foreign, expired or reused id refuses the
-        // whole send and the commit admits nothing, not even the idempotency key.
-        let claimed: AppUploadRecord[] | undefined;
-        if (attachmentIds !== undefined) {
-          // Only a paired device owns uploads; a shortcut caller has no device to claim with.
-          if (deviceId === undefined) { blocked = "bad_request"; return; }
-          try {
-            claimed = await files.claim(tx, { deviceId, ids: attachmentIds, atMs, messageId: eventId });
-          } catch (error) {
-            if (!(error instanceof AppFileRejected)) throw error;
-            blocked = "bad_request";
-            return;
-          }
-        }
-        doc.sendKeys = pruneKeys([...doc.sendKeys, { key, atMs }], atMs);
-        appendMessage(doc, {
-          event: "message", thread, id: eventId, role: "user", text, at, key,
-          ...(claimed === undefined || claimed.length === 0 ? {} : { attachments: files.infos(claimed) }),
-        });
-        // This thread's retained reaction notes are passive context for the model-facing input only:
-        // the echo above keeps the owner's exact text, and the notes are cleared in this same commit
-        // so a replay cannot attach them twice.
-        const retained = doc.reactions?.[thread];
-        let notes: string | undefined;
-        if (retained !== undefined) {
-          notes = takeReactionContextText(retained, atMs);
-          // Written back even when empty: the consumption is the commit's own record of it.
-          doc.reactions![thread] = retained;
-        }
-        const callNotes = doc.callSummaries?.[thread];
-        const passive = callNotes === undefined ? [] : callSummaryContext(callNotes, atMs);
-        if (callNotes !== undefined) delete doc.callSummaries![thread];
-        if (notes !== undefined) passive.unshift(notes);
-        const modelText = [...passive, text].join("\n");
-        const whenBusy = spoken === undefined ? admittedWhenBusy : "steer";
-        doc.pending.push({
-          key, thread, admittedAtMs: atMs,
-          text: spoken === undefined ? modelText : `${voiceInputPrefix(spoken.interrupted)}\n${modelText}`,
-          ...(claimed === undefined ? {} : { attachments: claimed }),
-          ...(whenBusy === undefined ? {} : { whenBusy }),
-        });
-        if (thread === APP_MAIN_THREAD) doc.origin = { admittedAtMs: atMs };
-        else if (doc.sideOrigins === undefined) doc.sideOrigins = { [thread]: { admittedAtMs: atMs } };
-        else doc.sideOrigins[thread] = { admittedAtMs: atMs };
-        if (answerConversation !== undefined) {
-          const questions = await tx.doc(AskQuestionsDoc, answerConversation.id);
-          // The read repairs a delivery mark lost in a crash before the claim, so a live open card
-          // can be answered by typing as well as by tapping.
-          publishQuestionEvents(doc, questions, thread, atMs);
-          claimTypedQuestionAnswer(questions, sessionForThread(thread), text, atMs);
-          publishQuestionEvents(doc, questions, thread, atMs);
-        }
-      });
-    } catch (error) {
-      if (stopping || signal?.aborted) return { kind: "stopped" };
-      if (error instanceof Error && error.message === QUEUE_FULL) {
-        journalEvent("app.send.refused", { reason: "queue-full" });
-        return { kind: "error", error: "not_ready" };
-      }
-      journalEvent("app.send.failed", {}, error);
-      return { kind: "error", error: "internal" };
-    }
-    if (blocked !== undefined) return { kind: "error", error: blocked };
-    pushEventsToSockets();
-    if (!duplicate) {
-      journalEvent("app.admitted", { "send.key": key, "queue.depth": state.pending.length });
-      void releaseWithheld(thread);
-      drain();
-      // The message this admission just stored is the badge trigger, handed over as its own text so
-      // no transcript read can supply a trimmed or wrong one; it never delays this send.
-      threads.badge(thread, { message: text });
-    }
-    return { kind: "admitted", duplicate };
-  }
-
-  async function handleSendFrame(
-    deviceId: string,
-    frame: Record<string, unknown>,
-    sendOk: (body?: Record<string, unknown>) => void,
-    sendError: (error: AppErrorCode) => void,
-  ): Promise<void> {
-    // A callback-shaped line is consumed before admission and offered to the MCP login lifecycle: it
-    // never becomes a turn, so there is nothing to admit. Its send key keeps its own idempotency.
-    // Only the frame's own preconditions are checked here; everything else takes `admitSend`.
-    const callback = frame.text;
-    if (typeof callback === "string" && looksLikeOAuthCallback(callback)) {
-      const thread = parseThreadId(frame.thread === undefined ? APP_MAIN_THREAD : frame.thread);
-      if (thread === undefined || !openThread(state, thread)) return sendError("bad_request");
-      if (threads.archiving(thread)) return sendError("not_ready");
-      if (attachmentIdsFor(frame.attachments) === "bad") return sendError("bad_request");
-      const key = frame.key;
-      if (typeof key !== "string" || !APP_LIMITS.idPattern.test(key)) return sendError("bad_request");
-      if (callback.length > APP_LIMITS.sendTextChars) return sendError("too_large");
-      await handleCallbackSend(thread, key, callback, sendOk, sendError);
-      return;
-    }
-    const admission = await admitSend(deviceId, frame);
-    if (admission.kind === "stopped") return;
-    if (admission.kind === "error") return sendError(admission.error);
-    sendOk({ duplicate: admission.duplicate });
-  }
-
-  // ── Reactions ──────────────────────────────────────────────────────────
-
-  /**
-   * `react`: one owner reaction (or its clear) on a durable message of an open thread. It appends
-   * the durable `reaction` event every device renders and retains a bounded passive note for the
-   * thread's next ordinary owner message; it never admits input and never starts a turn.
-   */
-  async function handleReactFrame(
-    frame: Record<string, unknown>,
-    sendOk: (body?: Record<string, unknown>) => void,
-    sendError: (error: AppErrorCode) => void,
-  ): Promise<void> {
-    const thread = parseThreadId(frame.thread === undefined ? APP_MAIN_THREAD : frame.thread);
-    const message = frame.message;
-    const emoji = frame.emoji;
-    if (thread === undefined || !openThread(state, thread) || threads.archiving(thread)) return sendError("bad_request");
-    if (typeof message !== "string" || message.length === 0 || message.length > 256) return sendError("bad_request");
-    if (emoji !== null && !isReaction(emoji)) return sendError("bad_request");
-    let blocked: AppErrorCode | undefined;
-    try {
-      await mutateState((doc) => {
-        // Rechecked inside the commit exactly as a send does: an archive may have landed, or be in
-        // flight, while this request waited for its own commit.
-        if (!openThread(doc, thread) || threads.archiving(thread)) { blocked = "bad_request"; return; }
-        const target = findDurableMessage(doc, thread, message);
-        // A gateway `notice` is neither the owner's nor the agent's message. Summarising it would
-        // attribute the gateway's own text to the owner, so it is not a target at all.
-        if (target === undefined || target.role === "notice") { blocked = "bad_request"; return; }
-        const previous = latestReaction(doc, thread, message)?.emoji ?? null;
-        const atMs = now();
-        if (doc.reactions === undefined) doc.reactions = {};
-        // Build the next list before assigning it: a draft stores the assigned value, so an array
-        // created by a property write is not the one the commit keeps.
-        const notes = [...(doc.reactions[thread] ?? [])];
-        retainReactionNote(notes, {
-          messageId: message,
-          emoji,
-          text: reactionChangeSummary({ messageId: message, role: target.role, text: target.text, previous, emoji }),
-          observedAtMs: atMs,
-        });
-        doc.reactions[thread] = notes;
-        appendEvent(doc, { event: "reaction", thread, message, by: "owner", emoji });
-      });
-    } catch (error) {
-      if (stopping || signal?.aborted) return;
-      journalEvent("app.react.failed", {}, error);
-      sendError("internal");
-      return;
-    }
-    if (blocked !== undefined) return sendError(blocked);
-    sendOk();
-    pushEventsToSockets();
-  }
-
-  /**
-   * `read`: the owner has seen a known thread (open or archived) up to one durable cursor on some
-   * device. Only a rise is recorded, as one durable `read` event every device applies; it never
-   * admits input and never starts a turn.
-   */
-  async function handleReadFrame(
-    frame: Record<string, unknown>,
-    sendOk: (body?: Record<string, unknown>) => void,
-    sendError: (error: AppErrorCode) => void,
-  ): Promise<void> {
-    const thread = parseThreadId(frame.thread);
-    const upTo = frame.upTo;
-    if (thread === undefined || typeof upTo !== "number" || !Number.isSafeInteger(upTo) || upTo < 1) {
-      return sendError("bad_request");
-    }
-    // Already read that far: no commit at all. The commit below rechecks, so a race only repeats this.
-    if ((thread === APP_MAIN_THREAD || threadInfo(state, thread) !== undefined) && upTo < state.nextCursor &&
-        upTo <= (state.reads?.[thread] ?? 0)) return sendOk();
-    let blocked = false;
-    let appended = false;
-    try {
-      await mutateState((doc) => {
-        if ((thread !== APP_MAIN_THREAD && threadInfo(doc, thread) === undefined) || upTo >= doc.nextCursor) {
-          blocked = true;
-          return;
-        }
-        if (upTo <= (doc.reads?.[thread] ?? 0)) return;
-        doc.reads = { ...doc.reads, [thread]: upTo };
-        appendEvent(doc, { event: "read", thread, upTo });
-        appended = true;
-      });
-    } catch (error) {
-      if (stopping || signal?.aborted) return;
-      journalEvent("app.read.failed", {}, error);
-      sendError("internal");
-      return;
-    }
-    if (blocked) return sendError("bad_request");
-    sendOk();
-    if (appended) pushEventsToSockets();
-  }
-
-  // ── Delivery of admitted work ─────────────────────────────────────────────
-
-  const drain = (): void => {
-    if (stopped() || !recoveryComplete) return;
-    // A thread's notices keep admission order behind an acknowledgement that is still held, so a
-    // later notice can never overtake a control's outcome in the same thread.
-    const heldThreads = new Set<string>();
-    for (const item of [...state.pending]) {
-      const notice = item.notice === true;
-      const thread = threadOf(item);
-      if (item.hold === true) {
-        heldThreads.add(thread);
-        continue;
-      }
-      if (item.held === true) continue;
-      if (notice && heldThreads.has(thread)) continue;
-      if (notice ? activeNotices >= 8 : (activeReplies.get(thread) ?? 0) >= 8) continue;
-      // A gated thread holds its inputs; a notice is never a model submission, so it still goes out.
-      if (!notice && (controls.gated(thread) || threads.archiving(thread))) continue;
-      if (delivering.has(item.key) || failedThisCycle.has(item.key)) continue;
-      delivering.add(item.key);
-      if (notice) activeNotices += 1;
-      else activeReplies.set(thread, (activeReplies.get(thread) ?? 0) + 1);
-      const slot = order.beginSubmission(thread);
-      const task = observeOperation("gateway.app.delivery", {
-        "send.key": item.key, notice, "queue.depth": state.pending.length,
-        attempt: (deliveryFailures.get(item.key) ?? 0) + 1,
-      }, (trace) => deliver(item, slot, trace)).catch(async (error: unknown) => {
-        failedThisCycle.add(item.key);
-        await holdFailedDelivery(item.key, error).catch(() => undefined);
-      }).finally(() => {
-        slot.release();
-        if (notice) activeNotices -= 1;
-        else {
-          const remaining = (activeReplies.get(thread) ?? 1) - 1;
-          if (remaining === 0) activeReplies.delete(thread);
-          else activeReplies.set(thread, remaining);
-        }
-        active.delete(task);
-        delivering.delete(item.key);
-        if (!stopped()) drain();
-      });
-      active.add(task);
-    }
-  };
-
-  /** The request IDs of this thread's admitted owner inputs, read just before a busy-mode decision. */
-  const ownerRequestIds = (thread: string): string[] => state.pending
-    .filter((candidate) => candidate.notice !== true && threadOf(candidate) === thread)
-    .map((candidate) => requestIdFor(candidate.key));
-
-  const submissionMode = (conversation: Conversation, current: AppPendingInput): Promise<"steer" | "followUp"> =>
-    resolveOwnerBusyMode(conversation, current.whenBusy, ownerRequestIds(threadOf(current)), adapterContext);
-
-  const deliver = async (item: AppPendingInput, slot: SubmissionSlot, trace: TelemetrySpan): Promise<void> => {
-    const thread = threadOf(item);
-    if (item.notice === true) {
-      const id = `notice:${item.key}#${item.noticeSeq ?? item.admittedAtMs}`;
-      let appended = false;
-      let closedHandback = false;
-      await mutateState((doc) => {
-        if (!doc.pending.some((entry) => entry.key === item.key)) return;
-        // Publish, retain passive context, and retire in one transaction. No replay can append a
-        // second notice even if its event has aged out of the cursor log since the first commit.
-        retireNotice(doc, item.key);
-        if (hasEventId(doc, id)) return; // Older versions could append before retiring.
-        if (item.callHandback !== undefined && !openThread(doc, thread)) {
-          closedHandback = true;
-          return;
-        }
-        const atMs = now();
-        appendMessage(doc, {
-          event: "message", thread, id, role: "notice", text: item.text, at: new Date(atMs).toISOString(),
-        });
-        const summary = item.callHandback?.summary;
-        if (summary !== undefined) {
-          doc.callSummaries ??= {};
-          const notes = doc.callSummaries[thread] ?? [];
-          doc.callSummaries[thread] = [...notes, { title: item.callHandback!.title, summary, atMs }]
-            .slice(-CALL_NOTES_PER_THREAD);
-        }
-        appended = true;
-      });
-      deliveryFailures.delete(item.key);
-      earlySubmissions.delete(item.key);
-      if (closedHandback) journalEvent("app.voice.handback_skipped", { reason: "source_closed" });
-      pushEventsToSockets();
-      if (appended) notifyPush(thread);
-      return;
-    }
-    await observeOperation("gateway.app.queue", {}, () => slot.prior, trace);
-    if (!state.pending.some((entry) => entry.key === item.key)) return;
-    const conversation = await observeOperation("gateway.app.conversation", {},
-      () => gateway.conversationFor(sessionForThread(thread), adapterContext), trace);
-    trace.setAttributes({ "conversation.id": conversation.id });
-    const requestId = requestIdFor(item.key);
-    let submissionId: number | undefined;
-    let watchStopped = false;
-    // Live activity: the run's tool steps, derived from its committed transcript entries and sent
-    // as non-durable events whenever they change (protocol v2, "Activity").
-    let activityFrom: EntryId | undefined;
-    let activityTimer: ReturnType<typeof setTimeout> | undefined;
-    let activityWork: Promise<void> | undefined;
-    let activityDirty = false;
-    let activitySent: string | undefined;
-    const publishPreview = async (text: string): Promise<void> => {
-      if (text.trim() === "" || signal?.aborted) return;
-      // A preview must fit one frame; the final message carries the whole answer, so a cut is honest.
-      let shown = text;
-      let frame = JSON.stringify({ type: "event", event: "preview", thread, key: item.key, text: shown });
-      for (let bytes = Buffer.byteLength(frame); bytes > APP_LIMITS.frameBytes && shown.length > 0;
-        bytes = Buffer.byteLength(frame)) {
-        // Estimate the cut in code units, then recheck the serialized UTF-8 byte count.
-        const excessUnits = Math.ceil((bytes - APP_LIMITS.frameBytes) * shown.length / bytes);
-        shown = shown.slice(0, Math.max(0, shown.length - Math.max(64, excessUnits)));
-        if (shown.length > 0 && /[\uD800-\uDBFF]/u.test(shown.at(-1) ?? "")) shown = shown.slice(0, -1);
-        frame = JSON.stringify({ type: "event", event: "preview", thread, key: item.key, text: shown });
-      }
-      for (const socket of sockets.values()) {
-        if (socket.hello && socket.session.isOpen()) socket.session.send(frame);
-      }
-    };
-    const sendActivity = (wire: { steps: AppActivityStep[]; omitted?: number }): void => {
-      const signature = JSON.stringify(wire);
-      if (signature === activitySent) return;
-      activitySent = signature;
-      const frame = JSON.stringify({ type: "event", event: "activity", thread, key: item.key, ...wire });
-      for (const socket of sockets.values()) {
-        if (socket.hello && socket.session.isOpen()) socket.session.send(frame);
-      }
-    };
-    const publishActivity = async (): Promise<void> => {
-      const from = activityFrom;
-      if (from === undefined || watchStopped || signal?.aborted) return;
-      const tally = await readRunActivity(conversation, conversation.id, from, undefined, adapterContext);
-      if (watchStopped || signal?.aborted) return;
-      const wire = activityForWire(tally, APP_LIMITS.maxActivitySteps);
-      if (wire.steps.length > 0) sendActivity(wire);
-    };
-    const queueActivity = (): void => {
-      if (watchStopped || signal?.aborted || activityFrom === undefined) return;
-      activityDirty = true;
-      if (activityTimer !== undefined || activityWork !== undefined) return;
-      activityTimer = setTimeout(() => {
-        activityTimer = undefined;
-        activityDirty = false;
-        activityWork = publishActivity().catch(() => undefined).finally(() => {
-          activityWork = undefined;
-          if (activityDirty && !watchStopped && !signal?.aborted) queueActivity();
-        });
-      }, activitySent === undefined ? 0 : ACTIVITY_COALESCE_MS);
-      activityTimer.unref?.();
-    };
-    const stopActivity = async (): Promise<void> => {
-      if (activityTimer !== undefined) {
-        clearTimeout(activityTimer);
-        activityTimer = undefined;
-      }
-      activityDirty = false;
-      await activityWork;
-    };
-    /**
-     * The run's whole step list for the final message: one fresh scan of the run's entries, so a
-     * coalesced publish can never leave the answer with fewer steps than the run took.
-     */
-    const finalActivity = async (
-      answer: EntryId,
-    ): Promise<{ steps: AppActivityStep[]; omitted?: number } | undefined> => {
-      let from = activityFrom;
-      if (from === undefined) {
-        const record = await conversation.commit((tx) => tx.submissionByRequest(conversation.id, requestId), adapterContext);
-        from = record?.type === "input" ? record.entry : undefined;
-      }
-      if (from === undefined) return undefined;
-      const tally = await readRunActivity(conversation, conversation.id, from, answer, adapterContext);
-      const wire = activityForWire(tally, APP_LIMITS.maxActivitySteps);
-      return wire.steps.length === 0 ? undefined : wire;
-    };
-    const syncStatus = (view: { docs: Record<string, unknown> }, queued = false): void => {
-      const live = view.docs["pi.live"] as Parameters<typeof isLiveGenerating>[0];
-      const inbox = view.docs["pi.inbox"] as { items?: unknown[] } | undefined;
-      if (live?.run === undefined) {
-        broadcastStatus(thread, queued || (inbox?.items?.length ?? 0) > 0 ? "queued" : "idle");
-        return;
-      }
-      broadcastStatus(thread, isLiveGenerating(live) ? "thinking" : "tool");
-    };
-    const refreshStatus = () => conversation.commit(async (tx) => {
-      syncStatus({ docs: {
-        "pi.live": await tx.doc(LiveDoc, conversation.id),
-        "pi.inbox": await tx.doc(InboxDoc, conversation.id),
-      } });
-    }, adapterContext);
-    // One preview per run: the run's first input owns the single live preview and activity stream.
-    const watcher = await createPreviewWatcher({
-      conversation,
-      context: adapterContext,
-      delayMs: PREVIEW_COALESCE_MS,
-      publish: publishPreview,
-      onFrame(view, frame) {
-        syncStatus(view, submissionId === undefined);
-        if (!frame.inRun) return;
-        // The run's first entry bounds its activity scan; it is kept for the final answer's steps.
-        if (frame.live?.run?.first !== undefined) activityFrom = frame.live.run.first as EntryId;
-        if (frame.ownsRun) queueActivity();
-      },
-      ...(signal === undefined ? {} : { signal }),
-    });
-    const stopPreviewWatch = async (): Promise<void> => {
-      if (watchStopped) return;
-      watchStopped = true;
-      try {
-        await watcher.stop();
-      } finally {
-        await stopActivity();
-      }
-    };
-    try {
-      let submission = earlySubmissions.get(item.key);
-      earlySubmissions.delete(item.key);
-      if (submission === undefined) {
-        const whenBusy = await submissionMode(conversation, item);
-        // Recheck after the last await before submitting. Archive retires unsubmitted input;
-        // a native submission may still settle after archive and must not be submitted again.
-        if (threads.archiving(thread) || !openThread(state, thread)) {
-          const existing = await conversation.commit((tx) => tx.submissionByRequest(conversation.id, requestId), adapterContext);
-          if (existing === undefined) return;
-          submission = await gateway.harness?.submission(existing.id, adapterContext);
-          if (submission === undefined) return;
-        } else {
-          // The same content shape Telegram submits: text plus labeled metadata, images natively.
-          const content = await observeOperation("gateway.app.attachments", {},
-            () => files.prepare(item.attachments, item.text, signal), trace);
-          await gateway.beforeOwnerInput?.(sessionForThread(thread), conversation.id, content, adapterContext);
-          submission = await conversation.submit({
-            type: "input", content, requestId, whenBusy,
-          }, withTelemetry(trace, adapterContext));
-        }
-      }
-      slot.release();
-      submissionId = submission.id;
-      watcher.setSubmission(submission.id);
-      syncStatus(watcher.value);
-      trace.setAttributes({ "submission.id": submission.id });
-      const settled = await observeOperation("gateway.app.settlement", { "submission.id": submission.id },
-        () => submission.wait(adapterContext), trace);
-      trace.setAttributes({ status: settled.status });
-      await stopPreviewWatch();
-      if (settled.status !== "done" || settled.type !== "input") {
-        // A native abort or a queued reset deliberately ends the turn; it is not a failure to report.
-        const intentional = settled.status === "unanswered" &&
-          (settled.reason === "aborted" || settled.reason === "reset");
-        if (!intentional) {
-          trace.setStatus({ status: "error" });
-          broadcastStatus(thread, "error");
-        }
-        await settleOne(item, intentional ? "aborted" : "failed",
-          settled.status === "unanswered" && settled.reason === "model_error" ? modelFailureReason(settled.detail) : undefined);
-        await refreshStatus();
-        return;
-      }
-      const answer = await conversation.commit((tx) => tx.entry(AssistantEntry, settled.answer), adapterContext);
-      const message = answer?.model?.[0] as AssistantMessage | undefined;
-      const answerText = message?.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("") ?? "";
-      const text = answerText.trim() === "" ? "The assistant returned no text response." : answerText;
-      // The final complete step list goes out before the answer, which carries it too.
-      const steps = await finalActivity(settled.answer);
-      if (steps !== undefined) sendActivity(steps);
-      await settleShared(thread, conversation, settled.answer, text, steps);
-      await refreshStatus();
-    } finally {
-      await stopPreviewWatch();
-    }
-  };
-
-  /** A failed or aborted settlement settles exactly this key; failures are never grouped by text. */
-  const settleOne = async (
-    item: AppPendingInput, outcome: "failed" | "aborted", reason?: ModelFailureReason,
-  ): Promise<void> => {
-    await mutateState((doc) => {
-      if (!doc.pending.some((entry) => entry.key === item.key && entry.notice !== true)) return;
-      appendEvent(doc, {
-        event: "settled", thread: threadOf(item), key: item.key, outcome, ...(reason === undefined ? {} : { reason }),
-      });
-      doc.pending = doc.pending.filter((entry) => entry.key !== item.key);
-    }, cleanupContext);
-    deliveryFailures.delete(item.key);
-    pushEventsToSockets();
-  };
-
-  /**
-   * The shared-answer commit: inside one transaction, re-derive every pending input this committed
-   * answer settled, append the assistant message once (attributed to the earliest submission's
-   * key) and one `settled{answered}` per key, then retire them all. Serialized by the state commit,
-   * it is idempotent: a sibling that settles later finds its record already retired and stays
-   * silent, and a crash before the commit replays it exactly once.
-   */
-  const settleShared = async (
-    thread: string,
-    conversation: Conversation,
-    answerEntry: number,
-    answerText: string,
-    steps?: { steps: AppActivityStep[]; omitted?: number },
-  ): Promise<void> => {
-    let appended = false;
-    await mutateState(async (doc, tx) => {
-      const group = await resolveSharedDeliveryGroup(tx, conversation.id, doc.pending
-        .filter((candidate) => candidate.notice !== true && threadOf(candidate) === thread)
-        .map((candidate) => ({ key: candidate.key, requestId: requestIdFor(candidate.key) })), answerEntry);
-      const retired = new Set(group.keys);
-      const answerId = thread === APP_MAIN_THREAD ? `answer:${answerEntry}` : `answer:${thread}:${answerEntry}`;
-      if (group.keys.length > 0 && !hasEventId(doc, answerId)) {
-        rememberAnswer(doc, answerId, thread, answerEntry);
-        appendMessage(doc, {
-          event: "message",
-          thread,
-          id: answerId,
-          role: "assistant",
-          text: answerText,
-          at: new Date(now()).toISOString(),
-          ...(group.owner === undefined ? {} : { key: group.owner }),
-          ...(steps === undefined ? {} : { steps: steps.steps, ...(steps.omitted === undefined ? {} : { omitted: steps.omitted }) }),
-        });
-        for (const key of group.keys) {
-          appendEvent(doc, { event: "settled", thread, key, outcome: "answered" });
-        }
-        appended = true;
-      }
-      doc.pending = doc.pending.filter((entry) => !retired.has(entry.key));
-      pruneAppControls(doc);
-    }, cleanupContext);
-    pushEventsToSockets();
-    if (appended) notifyPush(thread);
-  };
-
-  /** A repeatedly failing delivery is held for inspection, exactly like the other channels. */
-  async function holdFailedDelivery(key: string, _error: unknown): Promise<void> {
-    const attempts = (deliveryFailures.get(key) ?? 0) + 1;
-    deliveryFailures.set(key, attempts);
-    if (attempts < MAX_DELIVERY_FAILURES) return;
-    deliveryFailures.delete(key);
-    await mutateState((doc) => {
-      const item = doc.pending.find((entry) => entry.key === key);
-      if (item !== undefined) item.held = true;
-    }, cleanupContext).catch(() => undefined);
-    console.warn(`App delivery for ${key} is held after ${attempts} failure(s); inspect the app channel state.`);
-  }
-
-  const retireNotice = (doc: Draft<AppChannelState>, key: string): void => {
-    doc.pending = doc.pending.filter((entry) => entry.key !== key);
-    // A delivered terminal report keeps its record (bounded) so a replayed request id is answered
-    // from it and never runs the command again.
-    const entry = doc.controls.find((item) => item.key === key);
-    if (entry !== undefined && (entry.status === "unconfirmed" || entry.status === "refused")) {
-      doc.reportedControls = [...(doc.reportedControls ?? []).filter((item) => item !== key), key];
-    }
-    pruneAppControls(doc);
-  };
 
   // ── Controls ──────────────────────────────────────────────────────────────
 
-  async function handleControlFrame(
-    frame: Record<string, unknown>,
-    sendOk: (body?: Record<string, unknown>) => void,
-    sendError: (error: AppErrorCode) => void,
-  ): Promise<void> {
-    const thread = parseThreadId(frame.thread === undefined ? APP_MAIN_THREAD : frame.thread);
-    if (thread === undefined || !openThread(state, thread)) return sendError("bad_request");
-    if (threads.archiving(thread)) return sendError("not_ready");
-    const command = frame.command;
-    // Only an absent `args` means none; `null` or any other non-string is malformed.
-    const rawArgs = frame.args === undefined ? "" : frame.args;
-    if (typeof command !== "string" || typeof rawArgs !== "string" ||
-        rawArgs.length > APP_LIMITS.controlArgsChars) {
-      sendError("bad_request");
-      return;
-    }
-    if (!offeredCommands.includes(command)) {
-      sendError("unsupported");
-      return;
-    }
-    const args = rawArgs.trim();
-    const key = thread === APP_MAIN_THREAD ? `c:${frame.id as string}` : `c:${thread}:${frame.id as string}`;
-    const sessionKey = sessionForThread(thread);
-    const recorded = state.controls.find((entry) => entry.key === key);
-    if (recorded !== undefined) {
-      // The command was durably admitted before its effect, so a replay reports it instead of
-      // rerunning. While it is still applying here, its own held acknowledgement is the answer.
-      const text = await controls.replay(recorded);
-      if (text !== undefined) await admitNotice(thread, key, text);
-      sendOk();
-      drain();
-      return;
-    }
-    // Read-only commands answer with one notice; a refused or malformed one has no effect.
-    const notice = async (text: string, limit?: number): Promise<void> => {
-      await admitNotice(thread, key, text, limit);
-      sendOk();
-      drain();
-    };
-    let mutation: AppControl["command"];
-    let option: string | undefined;
-    switch (command) {
-      case "help": {
-        if (args === "") return notice(conversationHelpListing("app", offeredCommands), MAX_LATE_CONTROL_CHARS);
-        const requested = args.toLowerCase();
-        const found = offeredCommands.includes(requested) ? findConversationCommand(requested) : undefined;
-        return notice(found === undefined
-          ? `${conversationCommandRefusal("app", requested, offeredCommands)} Nothing was sent to the assistant.`
-          : conversationDetailBlock(found, "app"), MAX_LATE_CONTROL_CHARS);
-      }
-      case "status":
-        if (args !== "") return notice(usageNotice("status"));
-        return notice(await readStatusNotice(statusHost, sessionKey, "thread", adapterContext));
-      case "mcp": {
-        const admin = gateway.mcpAdmin;
-        if (!capabilities.mcp || admin === undefined) return notice(MCP_UNAVAILABLE_HOST);
-        if (args !== "") return notice(usageNotice("mcp"));
-        // Read-only status; management itself is the model tool acting for this authenticated thread.
-        return notice(renderMcpListing(await admin.list(adapterContext), MAX_NOTICE_CHARS));
-      }
-      case "model": {
-        const argument = parseModelArgument(args);
-        // The shared preset-token validator: whatever the hello projection would drop, the control
-        // refuses too, instead of accepting names the advertised presets can never include.
-        if (argument.kind === "usage" || (argument.kind === "preset" && !validAppPresetName(argument.name))) {
-          return notice(usageNotice("model"));
-        }
-        const listing = await readModelListing(gateway, sessionKey, adapterContext);
-        if (argument.kind === "list") {
-          return notice(listing === undefined
-            ? MODEL_LISTING_UNAVAILABLE
-            : renderModelListing(listing, { scope: "thread" }), MAX_LATE_CONTROL_CHARS);
-        }
-        const refusal = modelPresetRefusal(listing, argument.name);
-        if (refusal !== undefined) return notice(refusal);
-        mutation = "model";
-        option = argument.name;
-        break;
-      }
-      case "digest":
-        // Read-only bounded status: no scan, no model call and no cursor change.
-        if (args.toLowerCase() === "status") return notice(await renderDigestStatus(gateway, sessionKey, adapterContext));
-        if (args !== "") return notice(usageNotice("digest"));
-        mutation = "digest";
-        break;
-      case "restart": {
-        if (args !== "") return notice(usageNotice("restart"));
-        const refusal = restartRequester.admissionRefusal();
-        if (refusal !== undefined) return notice(refusal);
-        mutation = "restart";
-        break;
-      }
-      case "new":
-      case "abort":
-      case "stop":
-        if (args !== "") return notice(usageNotice(command));
-        // `stop` is an alias of `abort`: the same durable record and effect.
-        mutation = command === "stop" ? "abort" : command;
-        break;
-      default:
-        sendError("unsupported");
-        return;
-    }
-    // A mutating control: the visible result arrives later as `message{role:"notice"}`.
-    try {
-      await controls.admit({
-        key, scope: thread, command: mutation, ...(option === undefined ? {} : { option }), earlierKeys: new Set(),
-      });
-    } catch (error) {
-      if (stopped()) return;
-      if (error instanceof Error && error.message === QUEUE_FULL) {
-        sendError("not_ready");
-        return;
-      }
-      journalEvent("app.control.failed", {}, error);
-      sendError("internal");
-      return;
-    }
-    sendOk();
-  }
-
-  /** Queue one bounded host notice through the same durable pending queue every reply uses. */
-  const admitNotice = async (thread: string, key: string, text: string, limit = MAX_NOTICE_CHARS): Promise<void> => {
-    await mutateState((doc) => {
-      if (doc.pending.some((entry) => entry.key === key)) return;
-      if (doc.pending.length >= APP_LIMITS.maxPending) throw new Error(QUEUE_FULL);
-      queueNotice(doc, key, thread, boundNotice(text, limit), now());
-    });
-    drain();
+  /**
+   * Queue one ordinary notice per recorded restart thread: the live confirmation in a replacement
+   * process, or the host-refusal report in the process that stayed up. Threads that do not fit stay owed.
+   */
+  const admitRestartNotices = (doc: Draft<AppChannelState>, text: string): void => {
+    const remaining = admitOwedRestartNotices(doc.restart ?? [], (thread) => {
+      if (doc.pending.length >= APP_LIMITS.maxPending) return false;
+      queueNotice(doc, `restart:${doc.nextNoticeSeq}`, thread, text, now());
+      return true;
+    }, (thread) => openThread(doc, thread));
+    if (remaining.length > 0) doc.restart = remaining;
+    else delete doc.restart;
   };
 
-  /** Rewrite (bounded) and release a still-queued acknowledgement; `undefined` when it is gone. */
+  /** The one host restart request of this adapter lifetime; a refusal is reported, never retried. */
+  const restartRequester = createRestartRequester(options.restart, {
+    label: "App",
+    onRefused(text) {
+      void mutateState((doc) => admitRestartNotices(doc, text), cleanupContext).then(() => {
+        if (!stopped()) delivery.drain();
+      }).catch(() => undefined);
+    },
+  });
+
+  /** Rewrite (bounded) and release a still-queued acknowledgement; whether it was still queued. */
   const releaseAck = (doc: Draft<AppChannelState>, key: string, text: string | undefined, limit: number): boolean => {
     const notice = doc.pending.find((item) => item.notice === true && item.key === key);
     if (notice === undefined) return false;
@@ -2328,102 +932,62 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     queueNotice(doc, record.key, record.scope, boundNotice(text, MAX_LATE_CONTROL_CHARS), now());
   };
 
-  const setControlStatus = (doc: Draft<AppChannelState>, key: string, status: AppControlRecord["status"]): void => {
-    const entry = doc.controls.find((item) => item.key === key);
-    if (entry !== undefined) entry.status = status;
-  };
-
   /** The shared coordinator's durable commits, each one commit of the app state document. */
-  const ledger: ControlLedger<string, string, AppControl> = {
-    status: (key) => state.controls.find((entry) => entry.key === key)?.status,
-    unresolved: () => {
+  const ledger = createChannelControlLedger<string, string, AppChannelState, AppControl>({
+    readState: () => state,
+    mutateState: (mutate, commitContext) => mutateState(mutate, commitContext),
+    adapterContext,
+    findEntry: (doc, key) => doc.controls.find((entry) => entry.key === key),
+    countUnresolved: (doc) => {
       // A delivered interruption report resolved its record for the owner; it is kept only for replay.
-      const reported = new Set(state.reportedControls ?? []);
-      return state.controls.filter((entry) => entry.status === "admitted" ||
+      const reported = new Set(doc.reportedControls ?? []);
+      return doc.controls.filter((entry) => entry.status === "admitted" ||
         (entry.status === "unconfirmed" && !reported.has(entry.key))).length;
     },
-    async admit(record, ackText) {
-      await mutateState((doc) => {
-        // The owner inputs already queued in this thread are placed before the control's effect.
-        for (const item of doc.pending) {
-          if (item.notice !== true && threadOf(item) === record.scope) record.earlierKeys.add(item.key);
-        }
-        if (!doc.controls.some((entry) => entry.key === record.key)) {
-          doc.controls = [...doc.controls, {
-            key: record.key, thread: record.scope, command: record.command,
-            ...(record.option === undefined ? {} : { option: record.option }), status: "admitted" as const,
-          }];
-          pruneAppControls(doc);
-        }
-        if (!doc.pending.some((entry) => entry.key === record.key)) {
-          if (doc.pending.length >= APP_LIMITS.maxPending) throw new Error(QUEUE_FULL);
-          queueNotice(doc, record.key, record.scope, ackText, now(), true);
-        }
-      });
+    onAdmit(doc, record, ackText) {
+      // The owner inputs already queued in this thread are placed before the control's effect.
+      for (const item of doc.pending) {
+        if (item.notice !== true && threadOf(item) === record.scope) record.earlierKeys.add(item.key);
+      }
+      if (!doc.controls.some((entry) => entry.key === record.key)) {
+        doc.controls = [...doc.controls, {
+          key: record.key, thread: record.scope, command: record.command,
+          ...(record.option === undefined ? {} : { option: record.option }), status: "admitted",
+        }];
+      }
+      if (!doc.pending.some((entry) => entry.key === record.key)) {
+        if (doc.pending.length >= APP_LIMITS.maxPending) throw new Error(QUEUE_FULL);
+        queueNotice(doc, record.key, record.scope, ackText, now(), true);
+      }
     },
-    async markApplied(record) {
-      await mutateState((doc) => {
-        commitControlApplied(doc, { key: record.key, thread: record.scope, command: record.command },
-          new Date(now()).toISOString());
-      });
-      pushEventsToSockets();
+    onApplied(doc, record) {
+      commitControlApplied(doc, { key: record.key, thread: record.scope, command: record.command },
+        new Date(now()).toISOString());
     },
-    async release(key, text) {
-      await mutateState((doc) => { releaseAck(doc, key, text, MAX_NOTICE_CHARS); }, cleanupContext);
-      drain();
+    onSettleNotice(doc, key, text, lateRecord) {
+      // The helper bounded `text` already; a released acknowledgement keeps that wording, and a late
+      // outcome whose acknowledgement is gone becomes one fresh notice instead.
+      const limit = lateRecord === undefined ? MAX_NOTICE_CHARS : MAX_LATE_CONTROL_CHARS;
+      if (releaseAck(doc, key, text, limit)) return;
+      if (lateRecord !== undefined && text !== undefined) queueLate(doc, lateRecord, text);
     },
-    async markRefused(record, text, late) {
-      await mutateState((doc) => {
-        setControlStatus(doc, record.key, "refused");
-        if (!releaseAck(doc, record.key, text, MAX_LATE_CONTROL_CHARS) && late === true) queueLate(doc, record, text);
-        pruneAppControls(doc);
-      }, cleanupContext);
-      drain();
-    },
-    async markUnconfirmed(key, text, lateRecord) {
-      await mutateState((doc) => {
-        setControlStatus(doc, key, "unconfirmed");
-        if (!releaseAck(doc, key, text, MAX_NOTICE_CHARS) && lateRecord !== undefined) queueLate(doc, lateRecord, text);
-      }, cleanupContext);
-      drain();
-    },
-    async publishLate(record, text) {
-      await mutateState((doc) => {
-        if (!releaseAck(doc, record.key, text, MAX_LATE_CONTROL_CHARS)) queueLate(doc, record, text);
-      }, cleanupContext);
-      drain();
-    },
-    async refuse(record, text) {
-      await admitNotice(record.scope, record.key, text);
-    },
-  };
-
-  /**
-   * Queue one ordinary notice per recorded restart thread: the live confirmation in a replacement
-   * process, or the host-refusal report in the process that stayed up. Threads that do not fit stay owed.
-   */
-  const admitRestartNotices = (doc: Draft<AppChannelState>, text: string): void => {
-    const remaining = admitOwedRestartNotices(doc.restart ?? [], (thread) => {
-      if (doc.pending.length >= APP_LIMITS.maxPending) return false;
-      queueNotice(doc, `restart:${doc.nextNoticeSeq}`, thread, text, now());
-      return true;
-    }, (thread) => openThread(doc, thread));
-    if (remaining.length > 0) doc.restart = remaining;
-    else delete doc.restart;
-  };
-
-  /** The one host restart request of this adapter lifetime; a refusal is reported, never retried. */
-  const restartRequester = createRestartRequester(options.restart, {
-    label: "App",
-    onRefused(text) {
-      void mutateState((doc) => admitRestartNotices(doc, text), cleanupContext).then(() => {
-        if (!stopped()) drain();
-      }).catch(() => undefined);
-    },
+    onPrune: pruneAppControls,
+    onRefuse: (record, text) => delivery.admitNotice(record.scope, record.key, text),
+    maxNoticeChars: MAX_NOTICE_CHARS,
+    maxLateControlChars: MAX_LATE_CONTROL_CHARS,
   });
 
+  /** The applied commit may append the `new` divider, so it is published as it lands. */
+  const appLedger: ControlLedger<string, string, AppControl> = {
+    ...ledger,
+    async markApplied(record) {
+      await ledger.markApplied(record);
+      commands.publish();
+    },
+  };
+
   const controls = createControlCoordinator<string, string, AppControl, AppPendingInput>({
-    ledger,
+    ledger: appLedger,
     order,
     flush: {
       inputs: (record) => state.pending.filter((item) => record.earlierKeys.has(item.key)),
@@ -2441,16 +1005,17 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
         return files.prepare(earlier.attachments, earlier.text, signal);
       },
       async submit(earlier, content, record) {
-        const sessionKey = sessionForThread(record.scope);
-        const conversation = await gateway.conversationFor(sessionKey, adapterContext);
-        const whenBusy = await submissionMode(conversation, earlier);
-        await gateway.beforeOwnerInput?.(sessionKey, conversation.id, content, adapterContext);
-        const submission = await conversation.submit({
-          type: "input", content: typeof content === "string" ? content : [...content],
-          requestId: requestIdFor(earlier.key), whenBusy,
-        }, adapterContext);
-        // The normal delivery path reuses this turn, so a control-forced input is answered once.
-        earlySubmissions.set(earlier.key, submission);
+        await submitFlushedOwnerInput({
+          // The app's own host surface, minus the narrower `harness` a shared path never reads.
+          gateway: gateway as Omit<AppGateway, "harness">,
+          context: adapterContext,
+          sessionKey: sessionForThread(record.scope),
+          content,
+          requestId: requestIdFor(earlier.key),
+          key: earlier.key,
+          earlySubmissions: delivery.earlySubmissions,
+          resolveWhenBusy: (conversation) => delivery.submissionMode(conversation, earlier),
+        });
       },
     },
     async execute(record) {
@@ -2466,7 +1031,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
         ...(record.option === undefined ? {} : { option: record.option }),
       }, adapterContext, { scope: "thread" });
       if (outcome.kind === "applied" && record.command === "model") {
-        await pushModelEvents([record.scope], undefined, record.option, controlRequestId(record));
+        await commands.pushModelEvents([record.scope], record.option, controlRequestId(record));
       }
       return outcome;
     },
@@ -2475,9 +1040,18 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       fatal ??= error;
       scope.cancel(error instanceof Error ? error : new Error("App control command failed"));
     },
-    drain: () => drain(),
+    drain: () => delivery.drain(),
     active: () => !stopped(),
     maxUnresolved: APP_LIMITS.maxUnresolvedControls,
+  });
+
+  const commands = createAppCommands({
+    session,
+    delivery,
+    threads,
+    devices,
+    controls,
+    restartRefusal: () => restartRequester.admissionRefusal(),
   });
 
   /**
@@ -2514,7 +1088,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       cancelPendingQuestions(questions);
       changed = publishQuestionEvents(doc, questions, thread, now()) || changed;
     });
-    if (changed) pushEventsToSockets();
+    if (changed) commands.publish();
     return outcome;
   }
 
@@ -2542,7 +1116,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       changed = publishQuestionEvents(
         doc, await tx.doc(AskQuestionsDoc, conversation.id), thread, now());
     });
-    if (changed) pushEventsToSockets();
+    if (changed) commands.publish();
   };
 
   /**
@@ -2624,7 +1198,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       delete entry.error;
     }, cleanupContext);
     await mutateState(() => undefined);
-    pushEventsToSockets();
+    commands.publish();
     if (appended) notifyPush(thread);
     if (restored) await gateway.reserveAppThread?.(thread, adapterContext);
     // The record was settled (or left pending) in the commit above.
@@ -2777,7 +1351,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       });
     });
     if (sourceClosed) journalEvent("app.voice.handback_skipped", { reason: "source_closed" });
-    else drain();
+    else delivery.drain();
   };
 
   voice = options.voice === undefined ? undefined : createVoiceCalls({
@@ -2827,7 +1401,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       },
       // Exactly a device `send`: same admission, bounds, echo, idempotency key and question claim.
       admit: async (utterance) => {
-        const result = await admitSend(utterance.deviceId, {
+        const result = await commands.admitSend(utterance.deviceId, {
           thread: utterance.thread, key: utterance.key, text: utterance.text,
         }, { interrupted: utterance.interrupted });
         return result.kind === "admitted" && !result.duplicate;
@@ -2859,7 +1433,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     host: {
       pairRedeem: (code, label) => devices.pairRedeem(code, label),
       authenticate: (token) => devices.authenticate(token),
-      onSocket: (session, hooks) => onSocket(session, hooks),
+      onSocket: (session, hooks) => commands.onSocket(session, hooks),
       ...(voiceCalls === undefined ? {} : { onVoiceSocket: (socket, hooks) => voiceCalls.onSocket(socket, hooks) }),
       upload: (device, request) => files.upload({ deviceId: device.deviceId, ...request }),
       // A shortcut token is its own credential class: only `POST /v1/ask` resolves it.
@@ -2924,7 +1498,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       // The commit above is the delivery. A failing live push must not report it as failed: every
       // device replays the same durable event after `hello`.
       try {
-        pushEventsToSockets();
+        commands.publish();
       } catch {
         // A closed socket is replaced by its own reconnect and replay.
       }
@@ -2946,29 +1520,23 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       return openThread(state, thread) ? thread : undefined;
     },
     broadcast(_thread, frame) {
-      let delivered = 0;
-      for (const socket of sockets.values()) {
-        if (!socket.hello || !socket.session.isOpen()) continue;
-        socket.session.send(frame);
-        delivered += 1;
-      }
-      return delivered;
+      return commands.broadcast(frame);
     },
     async notice(thread, text) {
-      await admitNotice(thread, `mcp-login:${randomBytes(8).toString("hex")}`, text);
+      await delivery.admitNotice(thread, `mcp-login:${randomBytes(8).toString("hex")}`, text);
     },
   });
   const detachMcpSurface = appLoginSurface === undefined ? undefined : gateway.mcpSurfaces!.attach(appLoginSurface);
   recoveryComplete = true;
   journalEvent("app.serving", { port: listener.port, "queue.depth": state.pending.length });
   options.onListening?.(listener.port);
-  drain();
+  delivery.drain();
   requestScheduledScan();
   await pruneUploads();
   scanTimer = setInterval(() => {
-    failedThisCycle.clear();
+    delivery.resetCycle();
     controls.resumeDeferred();
-    drain();
+    delivery.drain();
     requestScheduledScan();
     void pruneUploads();
   }, scanIntervalMs);
@@ -2983,25 +1551,14 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     detachActions?.();
     detachAskSurface?.();
     detachMcpSurface?.();
-    for (const socket of sockets.values()) socket.session.close(1001, "stopping");
+    commands.closeAll(1001, "stopping");
     voice?.close();
-    sockets.clear();
     scope.cancel(new DOMException("App adapter stopped", "AbortError"));
-    await Promise.allSettled([...active, ...handbacks, controls.idle(), outboxDrainer.idle()]);
+    await Promise.allSettled([
+      ...active, ...handbacks, commands.settle(), delivery.settle(), controls.idle(), outboxDrainer.idle(),
+    ]);
     await push?.close();
     await listener.close().catch(() => undefined);
   }
   if (fatal !== undefined) throw fatal;
-}
-
-/**
- * The owner-facing class of a model failure, from Durable's `model_error` detail (the provider's
- * error text). Only the class reaches the app; the provider text itself never does.
- */
-function modelFailureReason(detail: unknown): ModelFailureReason {
-  const text = typeof detail === "string" ? detail : "";
-  if (/insufficient_quota|quota|usage.?limit|billing|out of budget|credit balance/i.test(text)) return "quota";
-  if (/(?<![a-z0-9])(?:401|403)(?![a-z0-9])|unauthori[sz]ed|forbidden|authentication|invalid.{0,20}(?:api.?key|token)|expired/i.test(text)) return "auth";
-  if (/rate.?limit|too many requests|(?<![a-z0-9])429(?![a-z0-9])/i.test(text)) return "rate_limit";
-  return "model";
 }
