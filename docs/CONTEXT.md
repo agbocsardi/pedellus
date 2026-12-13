@@ -215,8 +215,8 @@ For provenance, semantic references are `nanobot/agent/context.py`,
 `nanobot/templates/{AGENTS,SOUL,USER}.md`, and
 `nanobot/templates/memory/MEMORY.md`. The conversion decision is deliberate:
 
-- the host supplies identity values and chooses trustworthy sources; the identity
-  helper renders a deliberately reduced subset in full and reads no ambient state;
+- the host supplies identity text and chooses trustworthy sources; nothing here
+  discovers or expands ambient state;
 - this extension only composes supplied strings and never decides whether a file
   or skill is trusted;
 - host-mapped snapshots in a dedicated per-Harness registry replace automatic

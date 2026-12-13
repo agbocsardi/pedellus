@@ -86,8 +86,8 @@ described below; Code Mode is not part of this slice.
   [`HISTORY.md`](./HISTORY.md#agent-facing-history-tool).
 
 Every Gateway opened from an on-disk configuration file also offers one `mcp`
-management tool to authenticated mapped chat conversations (`status`, `add` /
-`configure`, `login`, `logout`, `remove`). It performs the requested operation:
+management tool to authenticated mapped chat conversations (`status`, `add`,
+`login`, `logout`, `remove`). It performs the requested operation:
 it validates and atomically writes one server entry and activates it live, starts
 one login whose URL goes directly to this owner surface, deletes a stored grant
 or removes an entry. There is no `/mcp approve` gate. A worker, fork, root,

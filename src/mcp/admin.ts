@@ -588,7 +588,7 @@ export function createMcpAdmin(options: McpAdminOptions): McpAdmin {
               oauth: Type.Optional(Type.Union([
                 Type.Boolean(),
                 Type.Object({
-                  clientIdEnv: Type.String(),
+                  clientIdEnv: Type.Optional(Type.String()),
                   clientSecretEnv: Type.Optional(Type.String()),
                   scopes: Type.Optional(Type.Array(Type.String())),
                   callbackPort: Type.Optional(Type.Integer()),
@@ -657,7 +657,7 @@ export function createMcpAdmin(options: McpAdminOptions): McpAdmin {
                     output: [{
                       type: "text" as const,
                       text: `Server "${name}" is configured with enabled: false, so a login could not activate it. ` +
-                        "Add or configure it as enabled first.",
+                        "Add it as enabled first.",
                     }],
                     isError: true,
                   };
