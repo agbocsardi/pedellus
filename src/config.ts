@@ -268,14 +268,11 @@ export interface DigestConfig {
 export interface WorkspaceContextConfig {
   /** Additional memory files in output order; system Markdown is always discovered by the loader. Defaults to []. */
   readonly memoryFiles: readonly string[];
-  /** Topic discovery in the system prompt or as per-turn hints; absent defaults to off. */
-  readonly memory?: "off" | "manifest" | "proactive";
   /**
-   * Legacy opt-in topic memory manifest; mutually exclusive with memory. Actually injected explicit and system files are marked loaded and
-   * the remaining `memory/**\/*.md` topics are listed for on-demand reads.
-   * Absent or false leaves the snapshot unchanged.
+   * Topic discovery in the system prompt or as per-turn hints; absent defaults to off.
+   * The legacy `memoryManifest: true` input is normalized to `"manifest"` at parse time.
    */
-  readonly memoryManifest?: boolean;
+  readonly memory?: "off" | "manifest" | "proactive";
   /** Explicit opt-in for workspace/builtin skill discovery; absent means no skills are read. */
   readonly skills?: WorkspaceSkillsConfig;
 }
@@ -855,17 +852,17 @@ function skillNames(value: unknown, label: string): readonly string[] {
 function workspaceContextConfig(value: unknown): WorkspaceContextConfig {
   const raw = object(value, "workspaceContext");
   rejectUnknownKeys(raw, ["memoryFiles", "memory", "memoryManifest", "skills"], "workspaceContext");
-  const memory = raw.memory;
   if (Object.hasOwn(raw, "memory") && Object.hasOwn(raw, "memoryManifest")) {
     throw new Error("workspaceContext.memory cannot be combined with workspaceContext.memoryManifest");
-  }
-  if (memory !== undefined && memory !== "off" && memory !== "manifest" && memory !== "proactive") {
-    throw new Error("workspaceContext.memory must be off, manifest or proactive");
   }
   if (raw.memoryManifest !== undefined && typeof raw.memoryManifest !== "boolean") {
     throw new Error("workspaceContext.memoryManifest must be a boolean");
   }
-  const memoryManifest = raw.memoryManifest === true;
+  // The legacy boolean is an input alias only: `true` selects manifest mode, `false` stays off.
+  const memory = raw.memoryManifest === true ? "manifest" : raw.memory;
+  if (memory !== undefined && memory !== "off" && memory !== "manifest" && memory !== "proactive") {
+    throw new Error("workspaceContext.memory must be off, manifest or proactive");
+  }
   let memoryFiles: readonly string[] = Object.freeze([]);
   if (raw.memoryFiles !== undefined) {
     try {
@@ -877,7 +874,7 @@ function workspaceContextConfig(value: unknown): WorkspaceContextConfig {
       throw error;
     }
   }
-  if (memoryManifest || memory === "manifest" || memory === "proactive") {
+  if (memory === "manifest" || memory === "proactive") {
     try {
       validateMemoryLoadedFiles(memoryFiles);
     } catch (error) {
@@ -891,7 +888,6 @@ function workspaceContextConfig(value: unknown): WorkspaceContextConfig {
   return Object.freeze({
     memoryFiles,
     ...(memory === undefined ? {} : { memory }),
-    ...(memoryManifest ? { memoryManifest: true } : {}),
     ...(raw.skills === undefined ? {} : { skills: workspaceSkillsConfig(raw.skills) }),
   });
 }

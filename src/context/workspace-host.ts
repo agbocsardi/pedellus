@@ -53,8 +53,7 @@ export function workspaceContextGatewayOptions(
     workspaceRoot: config.workspace,
     memoryFiles: Object.freeze([...config.workspaceContext.memoryFiles]),
   });
-  const memoryMode = config.workspaceContext.memory
-    ?? (config.workspaceContext.memoryManifest === true ? "manifest" : "off");
+  const memoryMode = config.workspaceContext.memory ?? "off";
   const skills = config.workspaceContext.skills;
   if (skills === undefined && memoryMode === "off") {
     return {

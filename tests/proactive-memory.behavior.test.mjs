@@ -100,7 +100,10 @@ test("validates proactive config, keeps startup-only fields, and reports safe do
   assert.throws(() => parseConfig({ ...PROACTIVE, workspaceContext: {
     memory: "proactive", memoryFiles: [`memory/${"x".repeat(65)}.md`],
   } }), /workspaceContext.memoryFiles is invalid/);
-  assert.equal(parseConfig({ ...BASE, workspaceContext: { memoryManifest: true } }).workspaceContext.memoryManifest, true);
+  const legacyManifest = parseConfig({ ...BASE, workspaceContext: { memoryManifest: true } }).workspaceContext;
+  assert.equal(legacyManifest.memory, "manifest");
+  assert.equal(Object.hasOwn(legacyManifest, "memoryManifest"), false);
+  assert.equal(parseConfig({ ...BASE, workspaceContext: { memoryManifest: false } }).workspaceContext.memory, undefined);
   assert.equal(parseConfig({ ...BASE, workspaceContext: { memory: "manifest" } }).workspaceContext.memory, "manifest");
   for (const [key, value] of [["timeoutMs", 99], ["timeoutMs", 15_001], ["maxTopics", 1.5], ["maxTopics", 21],
     ["topicGateThreshold", Infinity], ["topicMinProbability", -0.1], ["historyGateThreshold", 1.1]]) {

@@ -19,7 +19,7 @@ snapshot provider and `openGateway` installs no context extension.
   "workspace": "./workspace",
   "workspaceContext": {
     "memoryFiles": ["memory/MEMORY.md", "memory/system/preferences.md"],
-    "memoryManifest": true,
+    "memory": "manifest",
     "skills": {
       "builtinSkillsRoot": "/opt/nanobot/skills",
       "disabledSkills": ["clawhub"]
@@ -36,13 +36,16 @@ snapshot provider and `openGateway` installs no context extension.
   Explicit files stay in configured order; discovered paths follow in lexical order,
   with exact path duplicates removed. No new flag is needed. Paths are validated
   with the loader's rules at config parse time and again before reading.
-- `memoryManifest` is absent or `false` by default. When `true`, each snapshot
-  also appends the `# Memory Tree` manifest from
+- `memory` selects topic discovery and is absent (off) by default. `"manifest"`
+  appends the `# Memory Tree` manifest on each snapshot from
   [`MEMORY_CONTEXT.md`](./MEMORY_CONTEXT.md); explicit and discovered system files
   that were actually injected are its `loaded` entries and every other topic is read
-  on demand with the configured native `read` tool. An empty memory file is
-  omitted by this loader, so the manifest does not mark it `loaded`. `memoryFiles`
-  has no count cap.
+  on demand with the configured native `read` tool. `"proactive"` replaces the tree
+  with per-turn hints and needs the classifier described there. An empty memory file
+  is omitted by this loader, so the manifest does not mark it `loaded`. `memoryFiles`
+  has no count cap. The legacy boolean `memoryManifest: true` is accepted as an alias
+  for `"manifest"` at parse time and is normalized away; specifying both fields is
+  rejected.
 - `skills` is absent by default and adds no discovery. When present,
   `builtinSkillsRoot` must be an absolute path to an existing directory and
   `disabledSkills` is an explicit name list validated per entry, with no count
@@ -51,8 +54,8 @@ snapshot provider and `openGateway` installs no context extension.
   `<workspace>/skills`; there is no package, home-directory, or other default
   builtin root. See [`SKILLS_CONTEXT.md`](./SKILLS_CONTEXT.md) for metadata,
   requirement and port-builtin-curation rules.
-- Unknown `workspaceContext`, `workspaceContext.memoryManifest`, or
-  `workspaceContext.skills` fields are rejected.
+- Unknown `workspaceContext`, `workspaceContext.memory` (or its legacy boolean
+  `workspaceContext.memoryManifest`), or `workspaceContext.skills` fields are rejected.
   There is no bootstrap-file selection, general include glob, implicit
   `memory/MEMORY.md`, or skill auto-selection.
 - **Identity is omitted.** The host does not render the Python identity template
@@ -99,8 +102,9 @@ snapshot provider and `openGateway` installs no context extension.
 - Context-enabled gateways are limited to 256 mapped sessions, including channel
   state sessions; opening or creating sessions beyond that limit fails closed.
 
-The shipped `config.example.json` opts in with `memoryFiles: ["memory/MEMORY.md"]`,
-`memoryManifest: true` and a `skills` section so the documented CLI setup works;
+The shipped `config.example.json` opts in with `memoryFiles: ["memory/MEMORY.md"]`
+(as well as the legacy `memoryManifest: true`, an alias for `memory: "manifest"`) and
+a `skills` section so the documented CLI setup works;
 leaving `workspaceContext` out keeps every context loader off.
 
 ## SDK usage

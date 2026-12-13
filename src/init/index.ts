@@ -387,7 +387,7 @@ export async function runInit(options: InitOptions): Promise<InitResult> {
           deep: preset(providerId, deep, "high"),
         },
         modelPreset: "deep",
-        workspaceContext: { memoryFiles: ["memory/MEMORY.md"], memoryManifest: true, skills: {} },
+        workspaceContext: { memoryFiles: ["memory/MEMORY.md"], memory: "manifest", skills: {} },
         toolAllowlist: [...(fileTools ? ["read", "write", "edit"] : []), ...(shell ? ["bash"] : [])],
         followUpMode: "followUp",
         cron: { enabled: true, timeZone },

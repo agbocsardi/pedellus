@@ -197,7 +197,7 @@ test("empty memoryFiles loads system bodies and the topic tree through refresh a
     "memory/topic.md": "---\ndescription: Topic description\n---\nTOPIC_BODY_NOT_IN_PROMPT",
   });
   const config = hostConfig(workspace, join(temp, "state"), {
-    workspaceContext: { memoryFiles: [], memoryManifest: true },
+    workspaceContext: { memoryFiles: [], memory: "manifest" },
   });
   const captured = [];
   const models = setupModels("fixture", captured);
@@ -285,7 +285,7 @@ test("workspaceContext config rejects unsafe, duplicate, and unknown selections"
   // Selection count is the owner's choice: no source-count cap rejects a long list.
   const manyFiles = Array.from({ length: 200 }, (_value, index) => `memory/file-${index}.md`);
   assert.deepEqual(
-    parseConfig({ ...base, workspaceContext: { memoryFiles: manyFiles, memoryManifest: true } }).workspaceContext.memoryFiles,
+    parseConfig({ ...base, workspaceContext: { memoryFiles: manyFiles, memory: "manifest" } }).workspaceContext.memoryFiles,
     manyFiles,
   );
   assert.throws(

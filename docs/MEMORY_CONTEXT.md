@@ -14,10 +14,12 @@ separate configured capability for file edits. This module never creates, writes
 renames, or deletes a file, including a missing `memory/` directory.
 
 Set `workspaceContext.memory` to `"off"` (default), `"manifest"`, or `"proactive"`.
-The legacy `workspaceContext.memoryManifest: true` is equivalent to manifest mode;
-do not specify both fields, even with `memoryManifest: false`. Whenever workspace
-context is enabled, the loader injects configured `workspaceContext.memoryFiles` and
-all `memory/system/**/*.md`. Other topic bodies stay on disk. Only files actually
+The `workspaceContext.memoryManifest: true` form is a legacy input alias: parsing
+normalizes it to `memory: "manifest"`, so the parsed config carries only `memory`
+(`memoryManifest: false` normalizes to off). Do not specify both fields together.
+Whenever workspace context is enabled, the loader injects configured
+`workspaceContext.memoryFiles` and all `memory/system/**/*.md`. Other topic bodies
+stay on disk. Only files actually
 injected are marked loaded in the manifest; the discovery helper itself does not
 inject bodies.
 
