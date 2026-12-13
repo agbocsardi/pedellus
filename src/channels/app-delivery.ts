@@ -404,10 +404,12 @@ export function createAppDelivery(session: AppSession): AppDelivery {
     steps?: { steps: AppActivityStep[]; omitted?: number },
   ): Promise<void> => {
     let appended = false;
+    let retiredKeys: readonly string[] = [];
     await mutateState(async (doc, tx) => {
       const group = await resolveSharedDeliveryGroup(tx, conversation.id, doc.pending
         .filter((candidate) => candidate.notice !== true && threadOf(candidate) === thread)
         .map((candidate) => ({ key: candidate.key, requestId: requestIdFor(candidate.key) })), answerEntry);
+      retiredKeys = group.keys;
       const retired = new Set(group.keys);
       const answerId = thread === APP_MAIN_THREAD ? `answer:${answerEntry}` : `answer:${thread}:${answerEntry}`;
       if (group.keys.length > 0 && !hasEventId(doc, answerId)) {
@@ -430,6 +432,10 @@ export function createAppDelivery(session: AppSession): AppDelivery {
       doc.pending = doc.pending.filter((entry) => !retired.has(entry.key));
       pruneAppControls(doc);
     }, cleanupContext);
+    for (const key of retiredKeys) {
+      tracker.recordSuccess(key);
+      earlySubmissions.delete(key);
+    }
     session.publish();
     if (appended) session.notifyPush(thread);
   };

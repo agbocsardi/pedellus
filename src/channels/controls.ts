@@ -841,6 +841,7 @@ export function createControlCoordinator<Key, Scope, R extends ControlRecord<Key
           ack.value = "pending";
           ack.pendingWrite = Promise.resolve()
             .then(() => ledger.release(record.key, CONTROL_PENDING[record.command]))
+            .then(() => { if (options.active()) options.drain(); })
             .catch(() => undefined);
         }, pendingNoticeMs)
       : undefined;

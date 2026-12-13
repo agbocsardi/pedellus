@@ -191,11 +191,16 @@ export function createDiscordControls(
    * Rewrite (when given) and release a still-queued acknowledgement; `false` when it is gone or
    * already in flight, so the caller queues the outcome as a separate notice instead.
    */
-  const releaseNotice = (doc: Draft<DiscordChannelState>, key: string, text: string | undefined): boolean => {
+  const releaseNotice = (
+    doc: Draft<DiscordChannelState>,
+    key: string,
+    text: string | undefined,
+    limit: number = MAX_NOTICE_CHARS,
+  ): boolean => {
     const notice = doc.pending.find((item) => item.notice === true && item.key === key);
     if (notice === undefined || noticeInFlight(notice)) return false;
     delete notice.hold;
-    if (text !== undefined) notice.text = boundNotice(text, MAX_NOTICE_CHARS);
+    if (text !== undefined) notice.text = boundNotice(text, limit);
     return true;
   };
 
@@ -270,7 +275,8 @@ export function createDiscordControls(
         }
       },
       onSettleNotice(doc, key, text, lateRecord) {
-        if (releaseNotice(doc, key, text)) return;
+        const limit = lateRecord === undefined ? MAX_NOTICE_CHARS : MAX_LATE_CONTROL_CHARS;
+        if (releaseNotice(doc, key, text, limit)) return;
         // `text` is undefined only for a plain release, and a late outcome always carries its text.
         if (lateRecord === undefined || text === undefined) return;
         if (!queueLate(doc, lateRecord, text)) {
@@ -281,7 +287,6 @@ export function createDiscordControls(
         doc.controls = pruneRecords(doc.controls, doc.pending);
       },
       onRefuse: (record, text) => admitNotice(record.key, record, text),
-      onSettled: deps.drain,
       maxNoticeChars: MAX_NOTICE_CHARS,
       maxLateControlChars: MAX_LATE_CONTROL_CHARS,
     });

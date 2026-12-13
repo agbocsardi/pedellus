@@ -179,8 +179,6 @@ export interface ChannelControlLedgerOptions<Key, Scope, Doc, Record extends Con
   readonly onPrune?: (doc: Doc) => void;
   /** Queue one fixed notice for a control that was not admitted (busy gate, unresolved bound). */
   readonly onRefuse: (record: Record, text: string) => Promise<void>;
-  /** Optional post-commit hook (e.g. `drain()`) for timer-driven `release` and `publishLate`. */
-  readonly onSettled?: () => void;
   /** Bound of a rewritten acknowledgement or refusal; default 1 500. */
   readonly maxNoticeChars?: number;
   /** Bound of a late outcome notice; default 4 000. */
@@ -225,7 +223,6 @@ export function createChannelControlLedger<Key, Scope, Doc, Record extends Contr
     async release(key, text) {
       await options.mutateState((doc) =>
         options.onSettleNotice(doc, key, text === undefined ? undefined : bound(text, maxNotice)), cleanup);
-      options.onSettled?.();
     },
     async markRefused(record, text, late) {
       const lateRecord = late === true ? record : undefined;
@@ -234,19 +231,16 @@ export function createChannelControlLedger<Key, Scope, Doc, Record extends Contr
         options.onSettleNotice(doc, record.key, bound(text, maxNotice), lateRecord);
         options.onPrune?.(doc);
       }, cleanup);
-      options.onSettled?.();
     },
     async markUnconfirmed(key, text, lateRecord) {
       await options.mutateState((doc) => {
         setStatus(doc, key, "unconfirmed");
         options.onSettleNotice(doc, key, bound(text, maxNotice), lateRecord);
       }, cleanup);
-      options.onSettled?.();
     },
     async publishLate(record, text) {
       await options.mutateState((doc) =>
         options.onSettleNotice(doc, record.key, bound(text, maxLate), record), cleanup);
-      options.onSettled?.();
     },
     refuse: (record, text) => options.onRefuse(record, text),
   };

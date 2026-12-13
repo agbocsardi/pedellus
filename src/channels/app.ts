@@ -973,7 +973,6 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     },
     onPrune: pruneAppControls,
     onRefuse: (record, text) => delivery.admitNotice(record.scope, record.key, text),
-    onSettled: () => delivery.drain(),
     maxNoticeChars: MAX_NOTICE_CHARS,
     maxLateControlChars: MAX_LATE_CONTROL_CHARS,
   });

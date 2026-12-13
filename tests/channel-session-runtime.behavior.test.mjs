@@ -281,16 +281,6 @@ test('skipThisCycle defers a key without incrementing its failure count', () => 
   assert.equal(tracker.canDeliver('m1'), true);
 });
 
-test('onSettled fires after outcome commits so timer-driven release drains', async () => {
-  let settled = 0;
-  const { ledger } = harness({ onSettled: () => { settled += 1; } });
-  await ledger.admit(RECORD, 'Working.');
-  assert.equal(settled, 0);
-  await ledger.release(RECORD.key, 'Still working.');
-  await ledger.publishLate(RECORD, 'Done.');
-  assert.equal(settled, 2);
-});
-
 test('an interrupted control is recorded unconfirmed and reported once', async () => {
   const { ledger, state } = harness();
   await ledger.admit(RECORD, 'Context reset.');

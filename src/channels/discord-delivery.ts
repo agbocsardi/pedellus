@@ -27,6 +27,7 @@ import {
 } from "./turn-runtime.js";
 import {
   DISCORD_LIMITS,
+  DiscordTransportError,
   classifyDiscordError,
   isGoneError,
   splitDiscordText,
@@ -113,7 +114,7 @@ export function createDiscordDelivery(
     // Classify the thrown value itself: a client error may carry only a numeric status, so relying on
     // this module's own wrapper would treat a proven refusal as an ordinary retryable failure.
     const classified = classifyDiscordError(error);
-    if (classified.outcome === "unknown") {
+    if (classified.status === 429 || (error instanceof DiscordTransportError && classified.outcome === "unknown")) {
       tracker.skipThisCycle(key);
       return;
     }

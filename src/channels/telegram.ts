@@ -271,7 +271,6 @@ export async function runTelegram(
         doc.controls = pruneTelegramControls(doc.controls, doc.pending);
       },
       onRefuse: (record, text) => ingress.refuseNotice(record, text),
-      onSettled: () => delivery.drain(),
       maxNoticeChars: MAX_NOTICE_CHARS,
       maxLateControlChars: MAX_LATE_CONTROL_CHARS,
     });
