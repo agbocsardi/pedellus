@@ -1192,6 +1192,8 @@ interface WaitSettlement {
   readonly answerEntryId: EntryId | null;
   readonly deliveryText?: string;
   readonly suppressDelivery?: boolean;
+  /** True when authority revocation failed closed, so `allowQuiet` must not leak committed output. */
+  readonly suppressEvidence?: boolean;
 }
 /** An answer whose first line is exactly this marker reports that the occurrence failed. */
 const CRON_FAILURE_MARKER = "[FAILED]";
@@ -1963,9 +1965,12 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
             checkOutput = eventText;
           }
           if (event === undefined && job.check !== undefined && currentCheckpoint?.commandState !== "completed") {
-            // A named preset is resolved before the check runs: a removed preset fails closed
-            // instead of spending a shell dispatch whose model turn could never start.
-            if (job.preset !== undefined) {
+            // Check permanent revocation and replay fence before resolving a preset, so a revoked
+            // gate or uncertain pre-restart dispatch is never masked by a removed preset.
+            if (job.preset !== undefined
+              && !(job.shellRevokedAtMs !== undefined && job.shellRevokedAtMs !== null)
+              && !(job.mcpTools !== undefined && job.mcpRevokedAtMs !== undefined && job.mcpRevokedAtMs !== null)
+              && currentCheckpoint?.commandState !== "dispatched") {
               const presetRefusal = options.validatePreset === undefined
                 ? "no model presets are configured"
                 : options.validatePreset(job.preset);
@@ -2073,7 +2078,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
             if (refusal !== undefined) {
               await finishRun(
                 runtime, running.conversationId, running.id, input,
-                { status: "error", error: refusal, answerEntryId: null },
+                { status: "error", error: refusal, answerEntryId: null, suppressEvidence: true },
                 targetConversationId, context,
               );
               return;
@@ -2122,7 +2127,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
                 if (refusal !== undefined) {
                   await finishRun(
                     runtime, running.conversationId, running.id, input,
-                    { status: "error", error: refusal, answerEntryId: null },
+                    { status: "error", error: refusal, answerEntryId: null, suppressEvidence: true },
                     targetConversationId, context,
                   );
                   return;
@@ -2545,7 +2550,8 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
       // (a busy chat, a refused preset, a provider error, `[FAILED]`), the committed check output is
       // delivered with the failure notice, so the detection is never reduced to a contentless notice.
       // An event-triggered run has no check output: the pushed payload that admitted it is its evidence.
-      if (job.allowQuiet === true && settlement.status === "error" && settlement.deliveryText === undefined) {
+      if (job.allowQuiet === true && settlement.status === "error"
+        && settlement.deliveryText === undefined && settlement.suppressEvidence !== true) {
         const record = await tx.task(taskId);
         const checkpoint = record === undefined || record.state.status === "terminal"
           || record.state.status === "completing"

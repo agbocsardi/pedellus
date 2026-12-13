@@ -74,8 +74,10 @@ export function cronMcpGrantIntact(
   servers: { readonly [server: string]: unknown } | undefined,
   mcp: McpIntegration["config"] | undefined,
 ): boolean {
-  if (servers === undefined || mcp === undefined || !mcp.enabled) return false;
-  return Object.entries(servers).every(([name, key]) => {
+  if (servers === undefined || Array.isArray(servers) || mcp === undefined || !mcp.enabled) return false;
+  const entries = Object.entries(servers);
+  if (entries.length === 0) return false;
+  return entries.every(([name, key]) => {
     const entry = Object.hasOwn(mcp.servers, name) ? mcp.servers[name] : undefined;
     return entry !== undefined && mcpServerEnabled(entry) && mcpServerGrantKey(entry) === key;
   });
