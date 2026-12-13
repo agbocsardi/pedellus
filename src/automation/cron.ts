@@ -20,13 +20,27 @@ import type {
 } from "@earendil-works/pi-durable";
 import {
   CRON_DEFAULT_TIME_ZONE,
+  CronScheduleError,
   MAX_DATE_MS,
   materializeCronSchedule,
-  nextCronOccurrence,
+  nextWatchTimerAtMs,
   parseCronScheduleRequest,
+  parseWatchOptions,
+  validateWatchDeadline,
+  type CronExpireAction,
   type CronSchedule,
   type CronScheduleRequest,
+  type NormalizedWatchOptions,
 } from "./cron-schedule.js";
+import {
+  formatEventSummary,
+  matchesEventTrigger,
+  messageWithEventInput,
+  parseLocalEventInput,
+  recordEventDedupe,
+  type LocalEventEmitResult,
+  type LocalEventInput,
+} from "./events.js";
 import {
   CronDeliveryFaultsDoc,
   latestCronDeliveryFault,
@@ -155,8 +169,11 @@ export interface CronOwner {
   readonly sessionKey: string;
 }
 export type CronMode = "background" | "origin";
-/** One occurrence's explicit intent. Absent on historical job records means `message`. */
-export type CronIntent = "message" | "digest" | "command";
+/**
+ * One occurrence's explicit intent. Absent on historical job records means `message`. `notify` is
+ * the event watch's own intent: the pushed payload itself is delivered, with no model turn at all.
+ */
+export type CronIntent = "message" | "digest" | "command" | "notify";
 /**
  * A job's opt-in delivery route: the name of a route the host configuration defines, and whether
  * each queued result first probes the origin's reachability (`probe`) or goes straight to the
@@ -273,6 +290,18 @@ export interface CronJob {
   readonly allowQuiet?: boolean;
   /** Opt-in delivery route; absent delivers every queued result to the origin chat. */
   readonly route?: CronRoute;
+  /**
+   * Watch lifecycle, every field optional so a job document written before watches existed keeps
+   * working: an absent `maxFires` or `expiresAtMs` is an unbounded watch, an absent `firesCount` is
+   * zero, and an absent `disarmedReason` means the watch has not retired itself. `maxFires` bounds how
+   * many real fires (occurrences that actually told the owner something) may run; `expiresAtMs`
+   * retires the watch at a deadline; `onExpire` says whether that deadline is quiet or announced.
+   */
+  readonly maxFires?: number;
+  readonly firesCount?: number;
+  readonly expiresAtMs?: number;
+  readonly onExpire?: CronExpireAction;
+  readonly disarmedReason?: "max_fires" | "expired" | null;
   readonly schedule: CronSchedule;
   readonly idempotencyKey: string;
   readonly createdAtMs: number;
@@ -328,7 +357,8 @@ export const CronJobsDoc = defineDoc<CronJobsDocument>({
 export async function originOccurrencePending(tx: Tx, conversationId: ConversationId): Promise<boolean> {
   const doc = await tx.doc(CronJobsDoc, conversationId);
   for (const job of doc.jobs) {
-    if (job.cancelledAtMs !== null || job.mode === "background" || job.intent === "digest" || job.intent === "command") continue;
+    if (job.cancelledAtMs !== null || job.mode === "background"
+      || job.intent === "digest" || job.intent === "command" || job.intent === "notify") continue;
     if (job.executionTaskId === null) continue;
     const record = await tx.task(job.executionTaskId as TaskId);
     if (record !== undefined && record.state.status !== "terminal") return true;
@@ -336,12 +366,31 @@ export async function originOccurrencePending(tx: Tx, conversationId: Conversati
   return false;
 }
 
+/**
+ * One pushed local event as a durable task input carries it: the validated event shape from
+ * `events.ts`, declared as a type alias so it is plain JSON a stored task input can hold. Every read
+ * re-validates it through `parseLocalEventInput` instead of trusting the stored record.
+ */
+export type CronEventPayload = {
+  readonly source: string;
+  readonly kind?: string;
+  readonly key: string;
+  readonly payload: string;
+};
+
 /** Immutable input of both finite task kinds. */
 export interface CronOccurrenceInput {
   readonly [key: string]: JsonValue;
   readonly jobId: string;
   readonly scheduledAtMs: number;
   readonly generation: number;
+  /**
+   * Set on a timer whose wake-up is a watch's deadline instead of a clock slot, so a timer that
+   * wakes at (or after) its deadline retires the watch rather than running an occurrence.
+   */
+  readonly expire?: boolean;
+  /** The pushed event this run was admitted by; absent on every clock-driven occurrence. */
+  readonly event?: CronEventPayload;
 }
 export type CronTimerCheckpoint = { readonly phase: "fire" };
 /**
@@ -380,7 +429,7 @@ export interface CronTimerResult {
   readonly [key: string]: JsonValue;
   readonly jobId: string;
   readonly scheduledAtMs: number;
-  readonly outcome: "admitted" | "skipped" | "cancelled" | "superseded" | "missing";
+  readonly outcome: "admitted" | "skipped" | "expired" | "cancelled" | "superseded" | "missing";
   readonly reason: string | null;
 }
 export interface CronRunResult {
@@ -427,6 +476,12 @@ export interface CronScheduleInput {
    * `validateRoute`. Refused for a `digest` job, which queues no delivery.
    */
   readonly route?: CronRoute;
+  /** Optional watch lifetime: retire after this many real fires (refused on a one-off schedule). */
+  readonly maxFires?: number;
+  /** Optional watch deadline: retire at this instant instead of running past it. */
+  readonly expiresAtMs?: number;
+  /** What a passed deadline does. Default `silent`; refused without `expiresAtMs`. */
+  readonly onExpire?: CronExpireAction;
 }
 export interface CronActor {
   readonly owner: CronOwner;
@@ -727,6 +782,24 @@ export interface CronFoundation {
     harness: Pick<Harness, "snapshot" | "getTask" | "inspect">,
     conversationId: ConversationId, actor: CronActor, context: Context,
   ): Promise<CronJobView[]>;
+  /**
+   * Admit one local push event to the armed `event` watches of the given origins. Each origin is
+   * matched under its own recorded owner, a watch that is cancelled, disarmed, past its deadline or
+   * out of fires takes nothing, and a repeated `(source, key)` pair is recognised durably per
+   * conversation so a producer's own retry starts no second run.
+   */
+  emitEvent(
+    harness: Pick<Harness, "snapshot" | "conversation">,
+    origins: readonly CronEventOrigin[],
+    event: LocalEventInput,
+    context: Context,
+  ): Promise<LocalEventEmitResult>;
+}
+
+/** One scheduling origin an emitted event is matched against, with its authenticated owner. */
+export interface CronEventOrigin {
+  readonly conversationId: ConversationId;
+  readonly owner: CronOwner;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -763,12 +836,18 @@ interface NormalizedRequest {
   readonly silent: boolean;
   readonly allowQuiet: boolean;
   readonly route: CronRoute | undefined;
+  readonly maxFires: number | undefined;
+  readonly expiresAtMs: number | undefined;
+  readonly onExpire: CronExpireAction | undefined;
   readonly schedule: CronScheduleRequest;
   readonly idempotencyKey: string;
 }
 
 const intentOf = (job: CronJob): CronIntent =>
-  job.intent === "digest" ? "digest" : job.intent === "command" ? "command" : "message";
+  job.intent === "digest" ? "digest"
+    : job.intent === "command" ? "command"
+      : job.intent === "notify" ? "notify"
+        : "message";
 const silentOf = (job: CronJob): boolean => job.silent === true;
 const sameRoute = (left: CronRoute | undefined, right: CronRoute | undefined): boolean =>
   left === undefined || right === undefined
@@ -820,23 +899,88 @@ function timeoutSecondsOf(value: unknown): number | undefined {
   return value;
 }
 
+/**
+ * Validate a watch's lifecycle fields with the shared schedule rules, rethrown as the fixed request
+ * error a caller sees: the store's own error class never escapes admission.
+ */
+function watchOptionsOf(
+  request: CronScheduleInput, scheduleKind: CronScheduleRequest["kind"], isDigest: boolean,
+): NormalizedWatchOptions {
+  try {
+    return parseWatchOptions({
+      maxFires: request.maxFires,
+      expiresAtMs: request.expiresAtMs,
+      onExpire: request.onExpire,
+      scheduleKind,
+      isDigest,
+    });
+  } catch (error) {
+    if (error instanceof CronScheduleError) throw new CronRequestError(error.message);
+    throw error;
+  }
+}
+
+/** Default name of an event watch: the event that admits it, as the schedule text names it. */
+function eventWatchName(schedule: CronScheduleRequest): string {
+  if (schedule.kind !== "event") return "Event watch";
+  return schedule.eventKind === undefined
+    ? `event ${schedule.source}`
+    : `event ${schedule.source}:${schedule.eventKind}`;
+}
+
 function normalizeRequest(actor: CronActor, request: CronScheduleInput): NormalizedRequest {
   const owner = ownerOf(actor);
   if (!isRecord(request)) throw new CronRequestError("schedule request must be an object");
   const intent = request.intent === undefined ? "message" : request.intent;
-  if (intent !== "message" && intent !== "digest" && intent !== "command") {
-    throw new CronRequestError("intent must be 'message', 'digest', or 'command'");
+  if (intent !== "message" && intent !== "digest" && intent !== "command" && intent !== "notify") {
+    throw new CronRequestError("intent must be 'message', 'digest', 'command', or 'notify'");
+  }
+  let schedule: CronScheduleRequest;
+  try {
+    schedule = parseCronScheduleRequest(request.schedule);
+  } catch (error) {
+    throw new CronRequestError(errorText(error));
+  }
+  // An event watch is admitted by a pushed payload, never by a clock slot: it takes no shell work at
+  // all, and its only two intents are the payload itself (`notify`) and a routed model turn (`message`).
+  const eventSchedule = schedule.kind === "event";
+  if (eventSchedule) {
+    if (intent === "command") {
+      throw new CronRequestError(
+        "event schedules do not take command intent; use intent 'notify' or 'message'",
+      );
+    }
+    if (intent === "digest") {
+      throw new CronRequestError("digest intent cannot use an event schedule");
+    }
+  } else if (intent === "notify") {
+    throw new CronRequestError("notify intent requires an event schedule");
   }
   const command = commandTextOf(request.command, "command");
   const check = commandTextOf(request.check, "check");
   const timeoutSeconds = timeoutSecondsOf(request.timeoutSeconds);
   const mcpTools = mcpToolsOf(request.mcpTools);
+  // Nothing runs a shell for an event watch, so every field that exists to arm one would be a stored
+  // difference that never acts.
+  if (eventSchedule
+    && (command !== undefined || check !== undefined || timeoutSeconds !== undefined || mcpTools !== undefined)) {
+    throw new CronRequestError(
+      "event schedules receive pushed payloads and do not take command, check, mcpTools, or timeoutSeconds",
+    );
+  }
   // The bridge hangs off a shell gate: a `command`, or the `check` of a `message` job. A digest or
   // plain message job runs no shell, so there would be nothing to hand the capability to.
   if (mcpTools !== undefined && command === undefined && check === undefined) {
     throw new CronRequestError("mcpTools requires a command or check");
   }
   const preset = presetOf(request.preset);
+  if (intent === "notify") {
+    // The pushed payload is delivered as it arrived: there is no model turn to preset, classify or
+    // quiet, so those settings would be stored differences that never act.
+    if (preset !== undefined) throw new CronRequestError("notify intent runs no model turn, so it cannot take a preset");
+    if (request.allowQuiet !== undefined) throw new CronRequestError("notify intent runs no model turn, so it cannot take allowQuiet");
+    if (request.classify !== undefined) throw new CronRequestError("notify intent runs no model turn, so it cannot take classify");
+  }
   if (intent === "command") {
     if (command === undefined) throw new CronRequestError("command intent requires a non-empty command");
     if (check !== undefined) throw new CronRequestError("command intent cannot also take a check command");
@@ -851,7 +995,12 @@ function normalizeRequest(actor: CronActor, request: CronScheduleInput): Normali
   if (timeoutSeconds !== undefined && command === undefined && check === undefined) {
     throw new CronRequestError("timeoutSeconds requires a command or check");
   }
-  if (typeof request.message !== "string" || (intent === "message" && request.message.trim() === "")) {
+  // A `notify` watch has no message of its own: what it delivers is the pushed payload.
+  if (intent === "notify") {
+    if (request.message !== undefined && typeof request.message !== "string") {
+      throw new CronRequestError("message must be a string when provided");
+    }
+  } else if (typeof request.message !== "string" || (intent === "message" && request.message.trim() === "")) {
     throw new CronRequestError("message must be a non-empty string");
   }
   if (typeof request.idempotencyKey !== "string" || request.idempotencyKey === "") {
@@ -867,27 +1016,23 @@ function normalizeRequest(actor: CronActor, request: CronScheduleInput): Normali
     throw new CronRequestError("allowQuiet must be a boolean when provided");
   }
   const allowQuiet = request.allowQuiet === true;
-  // Only a run started by a deterministic check may withhold its own message: a plain scheduled
-  // message (a reminder) is never offered a way to lose itself.
-  if (allowQuiet && (intent !== "message" || check === undefined)) {
+  // Only a run started by a deterministic check (or by a pushed event) may withhold its own message:
+  // a plain scheduled message (a reminder) is never offered a way to lose itself.
+  if (allowQuiet && (intent !== "message" || (check === undefined && !eventSchedule))) {
     throw new CronRequestError("allowQuiet requires a message job with a check command");
   }
   const requestedMode = request.mode === undefined ? "background" : request.mode;
   if (requestedMode !== "background" && requestedMode !== "origin") {
     throw new CronRequestError("mode must be 'background' or 'origin'");
   }
-  // A digest occurrence runs from the authenticated origin itself; a command occurrence never
-  // submits a turn into the origin chat so it normalizes to background.
-  const mode: CronMode = intent === "digest" ? "origin" : intent === "command" ? "background" : requestedMode;
+  // A digest occurrence runs from the authenticated origin itself; a command or notify occurrence
+  // never submits a turn into the origin chat, so both normalize to background.
+  const mode: CronMode = intent === "digest"
+    ? "origin"
+    : intent === "command" || intent === "notify" ? "background" : requestedMode;
   const classify = classifyTreeOf(request.classify, mode === "background");
-  if (classify !== undefined && (intent !== "message" || check === undefined)) {
+  if (classify !== undefined && (intent !== "message" || (check === undefined && !eventSchedule))) {
     throw new CronRequestError("classify requires a message job with a check command");
-  }
-  let schedule: CronScheduleRequest;
-  try {
-    schedule = parseCronScheduleRequest(request.schedule);
-  } catch (error) {
-    throw new CronRequestError(errorText(error));
   }
   // A digest occurrence never queues a channel delivery, so its delivery setting is normalized off
   // instead of being stored as a meaningless difference in the dedupe identity.
@@ -896,16 +1041,19 @@ function normalizeRequest(actor: CronActor, request: CronScheduleInput): Normali
   if (route !== undefined && intent === "digest") {
     throw new CronRequestError("a digest job queues no delivery, so it cannot take a route");
   }
+  const watch = watchOptionsOf(request, schedule.kind, intent === "digest");
   const normalizedMessage = intent === "digest"
     ? (request.message.trim() === "" ? "Memory digestion run" : request.message)
-    : intent === "command"
+    : intent === "command" || intent === "notify"
       ? ""
       : request.message;
   const defaultName = intent === "digest"
     ? "Memory digestion"
     : intent === "command"
       ? "Scheduled command"
-      : request.message.slice(0, 30);
+      : eventSchedule
+        ? eventWatchName(schedule)
+        : request.message.slice(0, 30);
   return {
     owner,
     message: normalizedMessage,
@@ -921,6 +1069,9 @@ function normalizeRequest(actor: CronActor, request: CronScheduleInput): Normali
     silent,
     allowQuiet,
     route,
+    maxFires: watch.maxFires,
+    expiresAtMs: watch.expiresAtMs,
+    onExpire: watch.onExpire,
     schedule,
     idempotencyKey: request.idempotencyKey,
   };
@@ -944,7 +1095,10 @@ function sameScheduleRequest(job: CronJob, right: CronScheduleRequest): boolean 
     return left.expr === right.expr
       && left.timeZone === (right.timeZone ?? CRON_DEFAULT_TIME_ZONE);
   }
-  return false;
+  // An event watch has no instant and no recurrence: the event it waits for is the whole schedule.
+  return left.kind === "event" && right.kind === "event"
+    && left.source === right.source
+    && left.eventKind === right.eventKind;
 }
 function sameNormalizedRequest(job: CronJob, request: NormalizedRequest): boolean {
   return job.message === request.message
@@ -960,6 +1114,9 @@ function sameNormalizedRequest(job: CronJob, request: NormalizedRequest): boolea
     && silentOf(job) === request.silent
     && (job.allowQuiet === true) === request.allowQuiet
     && sameRoute(job.route, request.route)
+    && job.maxFires === request.maxFires
+    && job.expiresAtMs === request.expiresAtMs
+    && job.onExpire === request.onExpire
     && sameScheduleRequest(job, request.schedule);
 }
 /**
@@ -978,10 +1135,31 @@ function parseOccurrenceInput(value: unknown): CronOccurrenceInput | undefined {
   if (!isRecord(value) || typeof value.jobId !== "string" || value.jobId === "") return undefined;
   if (!Number.isSafeInteger(value.scheduledAtMs)) return undefined;
   if (!Number.isSafeInteger(value.generation) || (value.generation as number) < 1) return undefined;
+  if (value.expire !== undefined && typeof value.expire !== "boolean") return undefined;
+  // A stored event is untrusted like any other persisted value: it is re-validated here, so a
+  // hand-edited or truncated record can never reach an event framing or a run.
+  let event: CronEventPayload | undefined;
+  if (value.event !== undefined) {
+    try {
+      const parsed = parseLocalEventInput(value.event);
+      event = {
+        source: parsed.source,
+        ...(parsed.kind === undefined ? {} : { kind: parsed.kind }),
+        key: parsed.key,
+        payload: parsed.payload,
+      };
+    } catch {
+      return undefined;
+    }
+  }
+  // Every input written before watches and events existed carries neither field and still parses to
+  // exactly the occurrence it always named.
   return {
     jobId: value.jobId,
     scheduledAtMs: value.scheduledAtMs as number,
     generation: value.generation as number,
+    ...(value.expire === true ? { expire: true } : {}),
+    ...(event === undefined ? {} : { event }),
   };
 }
 const occurrenceKey = (jobId: string, scheduledAtMs: number): string =>
@@ -998,6 +1176,15 @@ const runResult = (
   jobId: input.jobId, scheduledAtMs: input.scheduledAtMs, outcome, error,
 });
 const zeroInput: CronOccurrenceInput = { jobId: "", scheduledAtMs: 0, generation: 0 };
+
+/**
+ * The one owner-facing text a watch's deadline produces when it was asked to announce itself. It is
+ * host text, never model text or a payload, and the host frames it in the origin chat as its own
+ * notice rather than as scheduled output.
+ */
+export function cronWatchExpiryText(job: Pick<CronJob, "id" | "name">): string {
+  return `Watch "${job.name}" (${job.id}) expired without completing.`;
+}
 
 interface WaitSettlement {
   readonly status: "ok" | "error" | "unknown";
@@ -1137,8 +1324,14 @@ function jobStatusOf(
   if (execution !== null && execution.status !== "completed" && execution.status !== "aborted") {
     return "running";
   }
+  // A watch that retired itself with no run in flight has settled: a spent fire bound reads as
+  // finished, a passed deadline as stopped.
+  if (job.disarmedReason === "max_fires") return "completed";
+  if (job.disarmedReason === "expired") return "stopped";
   if (timer !== null) return TERMINAL_TASK.has(timer.status) ? "stopped" : "scheduled";
   if (execution !== null) return execution.status === "completed" ? "completed" : execution.status;
+  // An event watch arms no clock slot of its own: with no run and no timer it is listening.
+  if (job.schedule.kind === "event") return "scheduled";
   return job.schedule.kind === "at" && job.lastOutcome !== null ? "completed" : "stopped";
 }
 
@@ -1753,7 +1946,23 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
             return;
           }
           let checkOutput: string | undefined = currentCheckpoint?.checkOutput;
-          if (job.check !== undefined && currentCheckpoint?.commandState !== "completed") {
+          // An event-triggered run carries the payload that admitted it. `notify` delivers that payload
+          // itself with no model turn at all; `message` treats it as the run's gate output, so the
+          // optional tree routes it and the model turn receives it under the event framing below.
+          const event = input.event;
+          if (event !== undefined) {
+            const eventText = formatEventSummary(event);
+            if (intentOf(job) === "notify") {
+              await finishRun(
+                runtime, running.conversationId, running.id, input,
+                { status: "ok", error: null, answerEntryId: null, deliveryText: eventText },
+                targetConversationId, context,
+              );
+              return;
+            }
+            checkOutput = eventText;
+          }
+          if (event === undefined && job.check !== undefined && currentCheckpoint?.commandState !== "completed") {
             // A named preset is resolved before the check runs: a removed preset fails closed
             // instead of spending a shell dispatch whose model turn could never start.
             if (job.preset !== undefined) {
@@ -1855,10 +2064,11 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
             }
             if (gate.kind === "decided") classifyDecision = gate.decision;
           }
-          if (classifyDecision !== undefined && classifyDecision.action === "notify") {
+          if (event === undefined && classifyDecision !== undefined && classifyDecision.action === "notify") {
             // A decision reattached after a crash delivers shell output only while the check's shell
             // and captured-MCP authority still holds, as a `run` outcome re-checks it before
-            // submitting. Nothing runs the shell here, so this is the only revalidation.
+            // submitting. Nothing runs the shell here, so this is the only revalidation. An event
+            // watch ran no shell at all, so it has no shell authority to revalidate.
             const refusal = await gateAuthorityRefusal(job, running.conversationId, context);
             if (refusal !== undefined) {
               await finishRun(
@@ -1946,17 +2156,23 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
             }
             const submissionDraft = {
               type: "input" as const,
-              // The job's own message is the whole input (plus bounded check output when gated by a
-              // pre-check): the host appends no delivery instruction, because delivery is the job's
-              // `silent` setting, never the run's own choice. Only an `allowQuiet` job's own message
-              // can tell the run about the `[QUIET]` marker.
-              content: checkOutput === undefined
-                ? job.message
-                : classifyDecision === undefined
-                  ? messageWithCheckOutput(job.message, checkOutput)
+              // The job's own message is the whole input (plus bounded check output, or the pushed event
+              // when this run was admitted by one): the host appends no delivery instruction, because
+              // delivery is the job's `silent` setting, never the run's own choice. Only an `allowQuiet`
+              // job's own message can tell the run about the `[QUIET]` marker.
+              content: event !== undefined
+                ? (classifyDecision === undefined
+                  ? messageWithEventInput(job.message, event)
                   : messageWithClassifyPath(
-                    messageWithCheckOutput(classifyDecision.message ?? job.message, checkOutput), classifyDecision.path,
-                  ),
+                    messageWithEventInput(classifyDecision.message ?? job.message, event), classifyDecision.path,
+                  ))
+                : checkOutput === undefined
+                  ? job.message
+                  : classifyDecision === undefined
+                    ? messageWithCheckOutput(job.message, checkOutput)
+                    : messageWithClassifyPath(
+                      messageWithCheckOutput(classifyDecision.message ?? job.message, checkOutput), classifyDecision.path,
+                    ),
               requestId,
               entry: {
                 kind: CRON_INPUT_ENTRY_KIND,
@@ -2120,6 +2336,14 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
             await runtime.sleepUntil(input.scheduledAtMs, { phase: "fire" }, context);
             return;
           }
+          // A watch's deadline notice is host text into the origin chat, so the origin handle is bound
+          // before the commit that may queue it (a commit callback cannot read a conversation). Only a
+          // watch that carries a deadline can reach that path, and only such timers read it.
+          const watch = (await runtime.snapshot(CronJobsDoc, running.conversationId, context))
+            ?.jobs.find((candidate) => candidate.id === input.jobId);
+          const watchOrigin = watch?.expiresAtMs === undefined
+            ? null
+            : await runtime.conversation(running.conversationId, context) ?? null;
           await runtime.commit(async (tx) => {
             const doc = await tx.doc(CronJobsDoc, running.conversationId);
             const job = doc.jobs.find((candidate) => candidate.id === input.jobId);
@@ -2145,13 +2369,63 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
               );
             }
 
+            // A watch that already retired (spent fire bound, passed deadline) or that has used up its
+            // fires starts nothing and arms nothing: this timer is the leftover that the retire commit
+            // released when it cleared the pointer.
+            if (job.disarmedReason != null
+              || (job.maxFires !== undefined && (job.firesCount ?? 0) >= job.maxFires)) {
+              job.timerTaskId = null;
+              if (job.disarmedReason == null) job.disarmedReason = "max_fires";
+              return terminalAborted<CronTimerCheckpoint, CronTimerResult>(
+                timerResult(input, "superseded", "watch already disarmed"), "superseded",
+              );
+            }
             const prior = job.executionTaskId === null
               ? undefined
               : await tx.task(job.executionTaskId as TaskId<CronRunResult>);
             const busy = prior !== undefined && prior.state.status !== "terminal";
-            const nextAtMs = job.schedule.kind === "at"
+            // A deadline timer wakes at the deadline; a clock slot that fires at or after its own
+            // watch's deadline is equally a wake-up that retires instead of running.
+            const expiring = input.expire === true
+              || (job.expiresAtMs !== undefined && now >= job.expiresAtMs);
+            if (expiring) {
+              if (busy) {
+                // The in-flight occurrence gets to finish; it finalizes the expiry in its own terminal
+                // commit, so a second occurrence never starts at the deadline.
+                job.timerTaskId = null;
+                job.lastSkip = {
+                  scheduledAtMs: input.scheduledAtMs,
+                  skippedAtMs: now,
+                  reason: "previous occurrence is still active at expiry",
+                  executionTaskId: job.executionTaskId,
+                };
+                return terminalCompleted<CronTimerCheckpoint, CronTimerResult>(
+                  timerResult(input, "skipped", "previous occurrence is still active at expiry"),
+                );
+              }
+              job.timerTaskId = null;
+              job.disarmedReason = "expired";
+              job.lastOutcome = {
+                scheduledAtMs: input.scheduledAtMs,
+                finishedAtMs: now,
+                status: "ok",
+                error: "watch expired",
+                conversationId: running.conversationId,
+              };
+              if (job.onExpire === "notify" && job.silent !== true) {
+                await retireTarget(
+                  tx, running.conversationId, running.conversationId, copyJob(job), input,
+                  { status: "ok", error: null, answerEntryId: null, text: cronWatchExpiryText(job) },
+                  context, watchOrigin,
+                );
+              }
+              return terminalCompleted<CronTimerCheckpoint, CronTimerResult>(
+                timerResult(input, "expired", "watch expired"),
+              );
+            }
+            const nextSlot = job.schedule.kind === "at"
               ? null
-              : nextCronOccurrence(job.schedule, Math.max(now, input.scheduledAtMs));
+              : nextWatchTimerAtMs(job.schedule, Math.max(now, input.scheduledAtMs), job.expiresAtMs);
             let executionTaskId: number | null = null;
 
             if (busy) {
@@ -2183,11 +2457,16 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
               job.executionTaskId = executionTaskId;
             }
 
-            job.timerTaskId = nextAtMs === null
+            job.timerTaskId = nextSlot === null
               ? null
               : await tx.createTask(
                   timerTask,
-                  { jobId: job.id, scheduledAtMs: nextAtMs, generation: job.generation },
+                  {
+                    jobId: job.id,
+                    scheduledAtMs: nextSlot.atMs,
+                    generation: job.generation,
+                    ...(nextSlot.kind === "expire" ? { expire: true } : {}),
+                  },
                   { ownership: { kind: "conversation" }, conversationId: running.conversationId, background: true },
                 );
 
@@ -2265,6 +2544,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
       // An `allowQuiet` run investigates an event its check already detected. When that run fails
       // (a busy chat, a refused preset, a provider error, `[FAILED]`), the committed check output is
       // delivered with the failure notice, so the detection is never reduced to a contentless notice.
+      // An event-triggered run has no check output: the pushed payload that admitted it is its evidence.
       if (job.allowQuiet === true && settlement.status === "error" && settlement.deliveryText === undefined) {
         const record = await tx.task(taskId);
         const checkpoint = record === undefined || record.state.status === "terminal"
@@ -2273,6 +2553,35 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
           : record.state.checkpoint as CronRunCheckpoint | null;
         const evidence = checkpoint?.phase === "execute" ? checkpoint.checkOutput : undefined;
         if (evidence !== undefined) settlement = { ...settlement, deliveryText: evidence };
+        else if (input.event !== undefined) settlement = { ...settlement, deliveryText: formatEventSummary(input.event) };
+      }
+      // A real fire is an occurrence that actually told the owner something: a skipped, quiet or empty
+      // gate, a classifier `skip`, an unresolved wait and a digest never count against `maxFires`.
+      const countedFire = settlement.status === "ok" && settlement.suppressDelivery !== true
+        && intentOf(job) !== "digest";
+      if (countedFire && job.maxFires !== undefined) {
+        const nextFires = (job.firesCount ?? 0) + 1;
+        job.firesCount = nextFires;
+        if (nextFires >= job.maxFires) {
+          // A spent fire bound retires the watch exactly as a cancellation would stop it, except that
+          // the record keeps saying why: no timer is armed and no later tick can run.
+          job.timerTaskId = null;
+          job.disarmedReason = "max_fires";
+        }
+      } else if (job.disarmedReason == null && job.expiresAtMs !== undefined
+        && now >= job.expiresAtMs && job.timerTaskId === null) {
+        // The deadline passed while this run was in flight: its expiry timer retired without starting
+        // a second occurrence, so this terminal commit is what retires the watch. The notice the owner
+        // asked for still reaches them when this run queued nothing of its own.
+        job.disarmedReason = "expired";
+        if (job.onExpire === "notify" && job.silent !== true && settlement.suppressDelivery === true) {
+          settlement = {
+            ...settlement,
+            error: "watch expired",
+            suppressDelivery: false,
+            deliveryText: cronWatchExpiryText(job),
+          };
+        }
       }
       job.lastOutcome = {
         scheduledAtMs: input.scheduledAtMs,
@@ -2325,6 +2634,89 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
 
   return {
     extension: defineExtension({ name: CRON_EXTENSION_NAME, tasks: [timerTask, runTask] }),
+
+    async emitEvent(harness, origins, event, context) {
+      // The payload is validated once, before any conversation is opened: a malformed push is the
+      // producer's own error and must not touch a stored document.
+      const parsed = parseLocalEventInput(event);
+      // The validated event written as the stored input shape (a type alias, so a durable task input can
+      // hold it as plain JSON).
+      const stored: CronEventPayload = {
+        source: parsed.source,
+        ...(parsed.kind === undefined ? {} : { kind: parsed.kind }),
+        key: parsed.key,
+        payload: parsed.payload,
+      };
+      const result = { matched: 0, admitted: 0, skipped: 0, deduplicated: 0 };
+      const now = clock();
+      for (const { conversationId, owner } of origins) {
+        // A snapshot read first: an origin with no armed trigger for this event is never opened for a
+        // commit, so an unmatched emission writes nothing at all.
+        const before = await harness.snapshot(CronJobsDoc, conversationId, context);
+        const candidates = before?.jobs.filter((job) => sameOwner(job.owner, owner)
+          && job.cancelledAtMs === null
+          && job.disarmedReason == null
+          && job.schedule.kind === "event"
+          && matchesEventTrigger(job.schedule, parsed)) ?? [];
+        if (candidates.length === 0) continue;
+        const conversation = await harness.conversation(conversationId, context);
+        if (conversation === undefined) continue;
+        await conversation.commit(async (tx) => {
+          const doc = await tx.doc(CronJobsDoc, conversationId);
+          // Re-filtered in the commit that admits the runs: a watch cancelled, disarmed or expired in
+          // between is already gone, and a watch at its fire bound takes no more.
+          const matching = doc.jobs.filter((job) => sameOwner(job.owner, owner)
+            && job.cancelledAtMs === null
+            && job.disarmedReason == null
+            && (job.expiresAtMs === undefined || now < job.expiresAtMs)
+            && (job.maxFires === undefined || (job.firesCount ?? 0) < job.maxFires)
+            && job.schedule.kind === "event"
+            && matchesEventTrigger(job.schedule, parsed));
+          if (matching.length === 0) return undefined;
+          // Dedupe is recorded in this same commit as the admissions it guards, so a producer's own
+          // retry is recognised without a model turn and no run is admitted twice.
+          const fresh = await recordEventDedupe(tx, conversationId, parsed.source, parsed.key, now);
+          if (!fresh) {
+            result.deduplicated += matching.length;
+            return undefined;
+          }
+          for (const job of matching) {
+            result.matched += 1;
+            const prior = job.executionTaskId === null
+              ? undefined
+              : await tx.task(job.executionTaskId as TaskId<CronRunResult>);
+            if (prior !== undefined && prior.state.status !== "terminal") {
+              // One occurrence per watch at a time: the payload is not queued behind it, and the job
+              // record says why this event started nothing.
+              job.lastSkip = {
+                scheduledAtMs: now,
+                skippedAtMs: now,
+                reason: "previous occurrence is still active",
+                executionTaskId: job.executionTaskId,
+              };
+              result.skipped += 1;
+              continue;
+            }
+            // The occurrence instant is the event's arrival, kept strictly after the previous one so
+            // two events admitted in the same millisecond stay two distinct occurrences (a run's
+            // submission request and its queued delivery are both keyed by that instant).
+            const priorAtMs = prior === undefined
+              ? 0
+              : parseOccurrenceInput(prior.input)?.scheduledAtMs ?? 0;
+            const scheduledAtMs = Math.max(now, priorAtMs + 1);
+            const taskId = await tx.createTask(
+              runTask,
+              { jobId: job.id, scheduledAtMs, generation: job.generation, event: stored },
+              { ownership: { kind: "conversation" }, conversationId, background: true },
+            );
+            job.executionTaskId = taskId;
+            result.admitted += 1;
+          }
+          return undefined;
+        }, context);
+      }
+      return result;
+    },
 
     async schedule(actor, conversation, request, context) {
       const now = clock();
@@ -2399,24 +2791,39 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
         } catch (error) {
           throw new CronRequestError(errorText(error));
         }
-        const firstAtMs = schedule.kind === "at"
-          ? schedule.at
-          : schedule.kind === "every"
-            ? schedule.anchorMs
-            : nextCronOccurrence(schedule, now);
-        if (firstAtMs === null) throw new CronRequestError("schedule has no future occurrence");
-        // The shared renderable bound, enforced before the job record or its timer is written: a
-        // commit beyond it would arm an unrenderable instant no receipt or renderer can print.
-        if (firstAtMs > MAX_DATE_MS) {
+        // A deadline is admission-time evidence only: dedupe above normalizes the same request without
+        // reading a clock, so an identical replay of a job whose deadline has since passed still finds
+        // its job instead of being told the deadline is past.
+        try {
+          validateWatchDeadline(value.expiresAtMs, now);
+        } catch (error) {
+          throw new CronRequestError(errorText(error));
+        }
+        // The first wake-up is the watch's own: a clock slot when the schedule has one, or the deadline
+        // that retires a watch which has no slot of its own. An event watch without a deadline arms no
+        // timer at all: it listens until it is cancelled or runs out of fires.
+        const timerSlot = nextWatchTimerAtMs(schedule, now, value.expiresAtMs);
+        if (timerSlot === null) {
+          if (schedule.kind !== "event") throw new CronRequestError("schedule has no future occurrence");
+        } else if (timerSlot.atMs > MAX_DATE_MS) {
+          // The shared renderable bound, enforced before the job record or its timer is written: a
+          // commit beyond it would arm an unrenderable instant no receipt or renderer can print.
           throw new CronRequestError("the first occurrence is beyond the representable date range");
         }
         const jobId = `cron-${randomUUID()}`;
         const generation = 1;
-        const timerTaskId = await tx.createTask(
-          timerTask,
-          { jobId, scheduledAtMs: firstAtMs, generation },
-          { ownership: { kind: "conversation" }, conversationId: conversation.id, background: true },
-        );
+        const timerTaskId = timerSlot === null
+          ? null
+          : await tx.createTask(
+              timerTask,
+              {
+                jobId,
+                scheduledAtMs: timerSlot.atMs,
+                generation,
+                ...(timerSlot.kind === "expire" ? { expire: true } : {}),
+              },
+              { ownership: { kind: "conversation" }, conversationId: conversation.id, background: true },
+            );
         doc.jobs.push({
           id: jobId,
           owner: value.owner,
@@ -2434,6 +2841,11 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
           ...(value.allowQuiet ? { allowQuiet: true } : {}),
           // Stored only when chosen, so a job without a route keeps the historical shape.
           ...(value.route === undefined ? {} : { route: value.route }),
+          // Watch lifecycle, stored only when chosen so an unbounded, deadline-free job keeps the
+          // historical shape (and `firesCount` starts at its absent value, which reads as zero).
+          ...(value.maxFires === undefined ? {} : { maxFires: value.maxFires }),
+          ...(value.expiresAtMs === undefined ? {} : { expiresAtMs: value.expiresAtMs }),
+          ...(value.onExpire === undefined ? {} : { onExpire: value.onExpire }),
           schedule,
           idempotencyKey: value.idempotencyKey,
           createdAtMs: now,
@@ -2445,7 +2857,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
           lastSkip: null,
           lastFault: null,
         });
-        return { jobId, timerTaskId, nextAtMs: firstAtMs, deduplicated: false };
+        return { jobId, timerTaskId, nextAtMs: timerSlot?.atMs ?? null, deduplicated: false };
       }, context);
     },
 
@@ -2477,7 +2889,10 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
           && job.timerTaskId === null
           && executionRecord?.state.status === "terminal";
         if (settledOnce) return { status: "already_terminal", job: copyJob(job) } as const;
-        if (!live && job.timerTaskId === null && job.executionTaskId === null) {
+        // An armed event watch has no timer and no run of its own, but it is still live: it must stay
+        // cancellable until it retires itself or is cancelled here.
+        const armedEventWatch = job.schedule.kind === "event" && job.disarmedReason == null;
+        if (!live && job.timerTaskId === null && job.executionTaskId === null && !armedEventWatch) {
           return { status: "already_terminal", job: copyJob(job) } as const;
         }
         timerTaskId = job.timerTaskId === null
