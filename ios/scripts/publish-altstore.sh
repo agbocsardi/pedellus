@@ -144,7 +144,7 @@ source = {
     "subtitle": "Personal Pedellus iOS builds",
     "description": "Private tailnet AltStore Classic source for the Pedellus native iOS companion.",
     "iconURL": f"{base_url}/icon.png",
-    "tintColor": "#0E7A6A",
+    "tintColor": "#48683D",
     "featuredApps": [bundle_id],
     "apps": [
         {
@@ -154,7 +154,7 @@ source = {
             "subtitle": "Native iOS companion for Pedellus",
             "localizedDescription": "Native SwiftUI client for your personal Pedellus gateway over Tailscale.",
             "iconURL": f"{base_url}/icon.png",
-            "tintColor": "#0E7A6A",
+            "tintColor": "#48683D",
             "appPermissions": {
                 "entitlements": [],
                 "privacy": privacy,
