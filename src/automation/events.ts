@@ -126,9 +126,16 @@ export function parseLocalEventInput(value: unknown): NormalizedLocalEvent {
     throw new LocalEventInputError("event payload must be text.");
   }
   const trimmed = (value.payload ?? "").trim();
-  const payload = trimmed.length > EVENT_LIMITS.maxPayloadChars
-    ? `${trimmed.slice(0, EVENT_LIMITS.maxPayloadChars - 16)}\n\n[truncated]`
-    : trimmed;
+  const suffix = "\n\n[truncated]";
+  let payload = trimmed;
+  if (trimmed.length > EVENT_LIMITS.maxPayloadChars) {
+    let end = EVENT_LIMITS.maxPayloadChars - suffix.length;
+    if (end > 0) {
+      const code = trimmed.charCodeAt(end - 1);
+      if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+    }
+    payload = `${trimmed.slice(0, end)}${suffix}`;
+  }
   return { source, ...(kind === undefined ? {} : { kind }), key, payload };
 }
 

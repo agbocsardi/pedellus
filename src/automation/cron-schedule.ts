@@ -262,12 +262,10 @@ export function parseCronScheduleRequest(request: CronScheduleRequest): CronSche
     return normalized;
   }
   if (request.kind === "event") {
-    if (
-      "at" in request || "afterMs" in request || "everyMs" in request
-      || "expr" in request || "timeZone" in request
-    ) {
+    const unknown = Object.keys(request).find((key) => key !== "kind" && key !== "source" && key !== "eventKind");
+    if (unknown !== undefined) {
       throw new CronScheduleError(
-        "an event schedule must not carry at, afterMs, everyMs, expr, or timeZone",
+        `an event schedule must not carry unsupported field '${unknown}'`,
       );
     }
     return eventSchedule(request.source, request.eventKind);
@@ -555,6 +553,9 @@ export function nextWatchTimerAtMs(
   afterMs: number,
   expiresAtMs: number | undefined,
 ): WatchTimerSlot | null {
+  if (!Number.isSafeInteger(afterMs)) {
+    throw new CronScheduleError("afterMs must be an integer");
+  }
   const expire = (): WatchTimerSlot | null =>
     expiresAtMs !== undefined && expiresAtMs > afterMs && expiresAtMs <= MAX_DATE_MS
       ? { atMs: expiresAtMs, kind: "expire" }

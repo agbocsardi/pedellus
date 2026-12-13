@@ -75,6 +75,7 @@ export function parseEventInvocation(args: readonly string[]): EventInvocation {
     }
     const value = rest[index + 1];
     if (!VALUE_FLAGS.has(flag) || value === undefined || flags.has(flag)) throw usage();
+    if (flag !== "--payload" && (VALUE_FLAGS.has(value) || BOOLEAN_FLAGS.has(value))) throw usage();
     flags.set(flag, value);
     index += 2;
   }

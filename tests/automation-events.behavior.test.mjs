@@ -94,11 +94,17 @@ test("event input refuses malformed and unknown fields", () => {
   }
 });
 
-test("an overlong payload keeps its head and a fixed truncation marker", () => {
+test("an overlong payload keeps its head and a fixed truncation marker without splitting surrogates", () => {
+  const suffix = "\n\n[truncated]";
   const long = "x".repeat(EVENT_LIMITS.maxPayloadChars + 50);
   const event = parseLocalEventInput({ source: "s", key: "k", payload: `  ${long}  ` });
-  assert.equal(event.payload, `${long.slice(0, EVENT_LIMITS.maxPayloadChars - 16)}\n\n[truncated]`);
+  assert.equal(event.payload, `${long.slice(0, EVENT_LIMITS.maxPayloadChars - suffix.length)}${suffix}`);
   assert.ok(event.payload.length <= EVENT_LIMITS.maxPayloadChars);
+
+  const straddle = `${"a".repeat(EVENT_LIMITS.maxPayloadChars - suffix.length - 1)}🚀${"z".repeat(30)}`;
+  const truncated = parseLocalEventInput({ source: "s", key: "k", payload: straddle });
+  assert.ok(truncated.payload.endsWith(suffix));
+  assert.ok(!/[\uD800-\uDBFF]$/.test(truncated.payload.slice(0, -suffix.length)));
 
   const exact = "y".repeat(EVENT_LIMITS.maxPayloadChars);
   assert.equal(parseLocalEventInput({ source: "s", key: "k", payload: exact }).payload, exact);
