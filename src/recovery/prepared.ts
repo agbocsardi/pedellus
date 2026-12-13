@@ -142,7 +142,9 @@ export function preparedResponseEvidence(
   return generation.message === undefined ? "unrecorded" : "partial-response";
 }
 
-const NANOBOT_CONTEXT_SECTION_KEYS = new Set<string>(Object.values(CONTEXT_SECTION_KEYS));
+// "nanobot_tools" is no longer rendered, but historical transcripts may still persist it, so it
+// stays recognized here to keep prepared-context recovery of those turns intact.
+const NANOBOT_CONTEXT_SECTION_KEYS = new Set<string>([...Object.values(CONTEXT_SECTION_KEYS), "nanobot_tools"]);
 
 /** Whether the pinned model messages still carry a nonempty Nanobot context section. */
 export function hasPersistedNanobotContext(messages: readonly unknown[]): boolean {

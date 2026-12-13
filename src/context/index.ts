@@ -6,39 +6,6 @@ import {
 } from "@earendil-works/pi-durable";
 
 /**
- * Deterministically render Nanobot's fixed identity template semantics from
- * host-provided values. This is not a Jinja engine and performs no discovery.
- */
-export interface NanobotIdentityValues {
-  readonly runtime: string;
-  readonly workspacePath: string;
-  readonly channel?: string;
-}
-
-export function renderNanobotIdentity(values: NanobotIdentityValues): string {
-  if (Object.hasOwn(values, "platformPolicy")) {
-    throw new TypeError("Platform policy is not part of the reduced identity renderer");
-  }
-  if (/[\r\n\u0000-\u001f\u007f]/.test(values.workspacePath)) {
-    throw new TypeError("Workspace path must not contain control characters or newlines");
-  }
-
-  const sections = [
-    `## Runtime\n${values.runtime}`,
-    `## Workspace\nYour workspace is at: ${values.workspacePath}`,
-  ];
-  if (values.channel === "telegram" || values.channel === "discord") {
-    sections.push("## Format Hint\nThis conversation is on a messaging app. Use short paragraphs. Avoid large headings (#, ##). Use **bold** sparingly. No tables — use plain lists.");
-  } else if (values.channel === "email") {
-    sections.push("## Format Hint\nThis conversation is via email. Structure with clear sections. Markdown may not render — keep formatting simple.");
-  } else if (values.channel === "cli") {
-    sections.push("## Format Hint\nOutput is rendered in a terminal. Avoid markdown headings and tables. Use plain text with minimal formatting.");
-  }
-
-  return sections.join("\n\n");
-}
-
-/**
  * Bounds that remain after the port's arbitrary context-size caps were removed.
  * None of them shortens instructions, memory or skill text: the fan-out limit
  * protects the snapshot table, and the label/name bounds shape identifiers
@@ -55,7 +22,6 @@ export const CONTEXT_SECTION_KEYS = Object.freeze({
   instructions: "nanobot_instructions",
   memory: "nanobot_memory",
   skills: "nanobot_skills",
-  tools: "nanobot_tools",
 });
 
 export interface ContextDocumentSnapshot {
@@ -114,8 +80,8 @@ const SKILL_FRONTMATTER = /^---\s*\r?\n[\s\S]*?\r?\n---\s*\r?\n?/;
  * Harness/storage: Durable conversation IDs collide across stores, and
  * PromptInput provides no store namespace. Reconstruct same-store snapshots
  * before resume. `openGateway` enforces this using its persisted session map;
- * direct callers own that precondition. Renderers read only this private copy
- * and the request's actual `agent.tools`; no ambient discovery.
+ * direct callers own that precondition. Renderers read only this private copy;
+ * no ambient discovery.
  */
 export function createContextExtension(
   snapshots: readonly ConversationContextSnapshot[],
@@ -217,7 +183,6 @@ function buildContextExtension(contexts: ReadonlyMap<ConversationId, PreparedCon
       section(CONTEXT_SECTION_KEYS.instructions, (input) => content(input, "instructions"), { tag: false }),
       section(CONTEXT_SECTION_KEYS.memory, (input) => content(input, "memory"), { tag: false }),
       section(CONTEXT_SECTION_KEYS.skills, (input) => content(input, "skills"), { tag: false }),
-      section(CONTEXT_SECTION_KEYS.tools, (input) => renderToolVisibility(input.agent.tools), { tag: false }),
     ],
   });
 }
@@ -278,15 +243,6 @@ function renderDocuments(
     chunks.push("\n\n");
   }
   return chunks.join("");
-}
-
-function renderToolVisibility(tools: readonly { readonly name: string }[]): string {
-  const prefix = "Model-facing tools for this request (from Durable agent.tools; this section does not enable tools): ";
-  const suffix = ". Tools callable only by other tools are not listed.";
-  const names = tools
-    .filter((tool) => typeof tool.name === "string")
-    .map((tool) => safeInline(tool.name));
-  return `${prefix}${names.length ? names.join(", ") : "none"}${suffix}`;
 }
 
 export function stripSkillFrontmatter(content: string): string {

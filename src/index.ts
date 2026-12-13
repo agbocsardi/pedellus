@@ -20,13 +20,11 @@ export {
 export {
   CONTEXT_LIMITS,
   createContextExtension,
-  renderNanobotIdentity,
   stripSkillFrontmatter,
   type ContextDocumentSnapshot,
   type ContextExtensionReplacement,
   type ContextSkillSnapshot,
   type ConversationContextSnapshot,
-  type NanobotIdentityValues,
 } from "./context/index.js";
 export { workspaceContextGatewayOptions } from "./context/workspace-host.js";
 export {

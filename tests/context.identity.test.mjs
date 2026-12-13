@@ -1,44 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createRegistry } from "@earendil-works/pi-durable";
-import { createContextExtension, renderNanobotIdentity } from "../dist/context/index.js";
-
-test("identity rendering is deterministic and supports known channel hints", () => {
-  const values = {
-    runtime: "Linux x64, Python 3.12.1",
-    workspacePath: "/workspace/demo",
-    channel: "telegram",
-  };
-  const first = renderNanobotIdentity(values);
-  assert.equal(renderNanobotIdentity({ ...values }), first);
-  assert.match(first, /## Runtime\nLinux x64, Python 3\.12\.1/);
-  assert.match(first, /Your workspace is at: \/workspace\/demo/);
-  assert.match(first, /messaging app/);
-  assert.doesNotMatch(first, /Dream|memory\/MEMORY|history\.jsonl|skills\//i);
-  assert.doesNotMatch(first, /\b(?:message|generate_image|read_file|web_fetch|web_search)\b/i);
-});
-
-test("identity rejects unsupported policy and unsafe paths", () => {
-  assert.throws(() => renderNanobotIdentity({
-    runtime: "runtime",
-    workspacePath: "/safe/root",
-    platformPolicy: "## Policy\\nMust not silently disappear",
-  }), /Platform policy is not part/);
-
-  for (const workspacePath of ["/safe\n## injected", "/safe\rroot", "/safe\u0000root", "/safe\u007froot"]) {
-    assert.throws(() => renderNanobotIdentity({ runtime: "runtime", workspacePath }), /control characters/);
-  }
-});
+import { createContextExtension } from "../dist/context/index.js";
 
 test("large identity survives native context composition including escaped provenance", () => {
   const runtimeTail = "RUNTIME_END";
-  const identity = renderNanobotIdentity({
-    runtime: `${"x".repeat(60_000)}${runtimeTail}`,
-    workspacePath: "/safe/root",
-  });
+  const identity = [
+    `${"x".repeat(60_000)}${runtimeTail}`,
+    "## Workspace\nYour workspace is at: /safe/root",
+  ].join("\n\n");
   const extension = createContextExtension([{
     conversationId: 1,
-    identity: { source: "\u2028".repeat(256), content: identity },
+    identity: { source: `synthetic:start${"\u2028".repeat(16)}end`, content: identity },
   }]);
   const identitySection = extension.sections.find(({ key }) => key === "nanobot_identity");
   assert.ok(identitySection);
@@ -47,6 +20,8 @@ test("large identity survives native context composition including escaped prove
   assert.ok([...composed].filter((character) => character === "x").length === 60_000);
   assert.ok(composed.includes(runtimeTail));
   assert.ok(composed.includes("Your workspace is at: /safe/root"));
+  assert.doesNotMatch(composed, /\u2028/);
+  assert.ok(composed.includes("\\u2028"));
 });
 
 test("snapshots map only to their conversation and are copied at construction", () => {
@@ -75,7 +50,7 @@ test("snapshots map only to their conversation and are copied at construction", 
   assert.equal(render("nanobot_memory", 2), "");
 });
 
-test("skills render as a name/description summary only, never bodies, and tools stay visibility-only", () => {
+test("skills render as a name/description summary only, never bodies", () => {
   const extension = createContextExtension([{
     conversationId: 7,
     skills: [
@@ -99,23 +74,14 @@ test("skills render as a name/description summary only, never bodies, and tools 
   assert.match(skills, /always-guide/);
   assert.match(skills, /plain-guide/);
   assert.doesNotMatch(skills, /Always body|Plain body|Disabled body|description: guide|disabled-guide/);
-  const tools = render("nanobot_tools", { tools: [{ name: "host_read" }] });
-  assert.match(tools, /host_read/);
-  assert.match(tools, /does not enable tools/);
-  assert.doesNotMatch(tools, /read_file|web_search|Dream/i);
 });
 
-test("every model-facing tool name is listed without a visibility budget", () => {
+test("no tool visibility section is registered", () => {
   const extension = createContextExtension([{ conversationId: 3 }]);
-  const toolSection = extension.sections.find(({ key }) => key === "nanobot_tools");
-  assert.ok(toolSection);
-  const names = Array.from({ length: 200 }, (_value, index) => `host_tool_${index}`);
-  const tools = toolSection.render({
-    conversationId: 3,
-    agent: { tools: names.map((name) => ({ name })) },
-  }, undefined) ?? "";
-  for (const name of names) assert.ok(tools.includes(name), `missing ${name}`);
-  assert.doesNotMatch(tools, /omitted/);
+  assert.deepEqual(
+    extension.sections.map(({ key }) => key),
+    ["nanobot_identity", "nanobot_instructions", "nanobot_memory", "nanobot_skills"],
+  );
 });
 
 test("same Durable IDs remain isolated in dedicated registries", () => {
@@ -143,14 +109,4 @@ test("same Durable IDs remain isolated in dedicated registries", () => {
   assert.doesNotMatch(render(firstRegistry), /store B/);
   assert.match(render(secondRegistry), /store B/);
   assert.doesNotMatch(render(secondRegistry), /store A/);
-});
-
-test("unknown channel hints and unknown template values remain unexpanded", () => {
-  const result = renderNanobotIdentity({
-    runtime: "runtime {{ unresolved }}",
-    workspacePath: "/safe/root",
-    channel: "unknown",
-  });
-  assert.match(result, /runtime \{\{ unresolved \}\}/);
-  assert.doesNotMatch(result, /## Format Hint/);
 });

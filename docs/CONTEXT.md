@@ -107,22 +107,23 @@ mapping and any decision to copy context to a fork; clearing a section must not 
 treated as securely deleting prior context or secrets.
 
 Fixed Durable section keys/order are `nanobot_identity`, `nanobot_instructions`,
-`nanobot_memory`, `nanobot_skills`, and `nanobot_tools`. Native sections keep
-unchanged content stable for prompt-cache reuse; no timestamps or session data are
-added. The tools section is rendered from the current `PromptInput.agent.tools`
-(model-facing declarations), says when none are exposed, and explicitly does not
-enable tools. Tools callable only by other tools are not listed. No legacy Python
-tool names are copied into the prompt.
+`nanobot_memory`, and `nanobot_skills`. Native sections keep unchanged content
+stable for prompt-cache reuse; no timestamps or session data are added. There is
+no tool section: the provider receives the exact model-facing tool list in the
+native `tools` schema array on every turn, so repeating it in a prompt section
+only duplicated authority. `nanobot_tools` is nonetheless still recognized by
+prepared-context recovery, because historical transcripts may persist it; it is
+never rendered. No legacy Python tool names are copied into the prompt.
 
 ## Bounds
 
 This extension applies no context size budget. Everything the host selects is
 composed in full: identity, `AGENTS.md`/`SOUL.md`/`USER.md`, every memory
-document, the whole skill summary, and every model-facing tool name. There is no
-per-section, per-conversation or total character cap, no memory source count
-cap, no listed-tool cap, and no description cap, so no text can be silently
-shortened, omitted or rejected by a size policy. This matches the Python
-reference, which loads those documents completely.
+document, and the whole skill summary. There is no per-section,
+per-conversation or total character cap, no memory source count cap, and no
+description cap, so no text can be silently shortened, omitted or rejected by a
+size policy. This matches the Python reference, which loads those documents
+completely.
 
 What remains bounded are identifiers, never the content they identify: a
 provenance label, a skill name, a memory locator segment or path length, and the
@@ -165,16 +166,17 @@ The source-backed mapping is:
 - Python `ContextBuilder` combines the rendered identity template, workspace
   `AGENTS.md`/`SOUL.md`/`USER.md`, memory, always-skill bodies, skill summaries,
   archived summaries, runtime annotations, and a tool contract. This extension
-  accepts explicit bootstrap/memory/skill snapshots. `renderNanobotIdentity()`
-  deterministically renders a deliberately reduced identity subset from
-  host-provided runtime, workspace path, and known channel values. It is not a
-  Jinja engine and performs no platform/environment discovery. It rejects control
-  characters in the workspace path. It applies no size limit: accepted identity
-  content is composed in full. Platform policy is explicitly not accepted by
-  this helper. It deliberately omits Python identity's platform-policy template,
-  memory/history/skill file claims, untrusted-web snippet, and tool-use contract:
-  those capabilities are not established by this package's gateway. This slice
-  also does not implement runtime/user-message metadata or archived summaries.
+  accepts explicit bootstrap/memory/skill snapshots, including an already
+  rendered identity document supplied by the host. It renders no identity
+  template of its own: runtime, workspace and channel values are not consumed
+  here, so there is no Jinja engine and no platform/environment discovery. It
+  applies no size limit: accepted identity content is composed in full. It also
+  has no tool contract section, because the model-facing tool declarations are
+  already the provider's native `tools` schema. It deliberately omits Python
+  identity's platform-policy template, memory/history/skill file claims,
+  untrusted-web snippet, and tool-use contract: those capabilities are not
+  established by this package's gateway. This slice also does not implement
+  runtime/user-message metadata or archived summaries.
 - `SkillsLoader` gives workspace skills precedence over built-ins, filters
   configured-disabled and requirement-unavailable entries, supports top-level or
   Nanobot/OpenClaw `always`, strips frontmatter from loaded bodies, and builds a
