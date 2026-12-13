@@ -156,14 +156,15 @@ rechecks the durable capture against the origin and the current connection on
 every call. Reopening prunes the capture against the
 current config and retires it for a finished run, and completion/cancellation
 retires it with the rest of the run's authority. See [cron authority](CRON.md).
-An LLM-less cron `command` job may instead hold an explicit `mcpTools` grant of
-exact registrations captured from its authenticated origin. Each occurrence gets
+An LLM-less cron `command` job, or the `check` gate that wakes a check-gated
+`message` job, may instead hold an explicit `mcpTools` grant of exact registrations
+captured from its authenticated origin. Each occurrence gets
 a private, run-scoped HTTP-over-Unix-socket bridge whose calls go through the
 gateway's own connection (and so its OAuth grant and refresh); the command never
 sees a credential. Every call rechecks the grant, the origin's shell and channel
 authority and the captured servers' configured identity, nothing is retried, and
 removing or re-pointing a server permanently revokes the grant. See [MCP calls
-from command jobs](CRON.md#mcp-calls-from-command-jobs).
+from shell gates](CRON.md#mcp-calls-from-shell-gates).
 Code Mode can also be enabled independently (`codemode.enabled`). Root, state,
 forked, raw and other task-owned conversations, digest runs and idle automation
 conversations remain denied. MCP connections and their configured cwd remain

@@ -372,6 +372,16 @@ export function createCronHost(options: CronHostOptions) {
         classify: ({ instructions, criteria, state }, ctx) => classifyCronQuestion(options.classifier!, instructions, criteria, state, ctx),
       },
     }),
+    validateMcpGrant: (_originConversationId, _owner, servers) => {
+      // Used where a run acts on already-captured check output without running the shell again (a
+      // reattached `notify` decision, or a model turn admitted after a `check`). A server removed,
+      // disabled or re-pointed while the gateway stayed up fails closed here, exactly as the per-call
+      // bridge check fails a dispatch closed.
+      const integration = options.mcp?.();
+      return integration === undefined || !cronMcpGrantIntact(servers, integration.config)
+        ? "MCP authority for this job is no longer configured"
+        : undefined;
+    },
     runCommand: async ({ job, originConversationId, targetConversationId, command, timeoutSeconds }, ctx) => {
       // Re-check authority on every occurrence: removing `bash`, disabling the origin's channel, or
       // revoking the sender from `allowFrom` fails existing jobs closed.

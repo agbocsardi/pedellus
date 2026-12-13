@@ -291,7 +291,7 @@ export function createCronTool(options: CronToolOptions): CronTool {
       "with empty stdout is silent, exit 0 with stdout delivers the output (unless `silent: true`), and " +
       "non-zero exit reports a sanitized failure notice. Both `command` and `check` require `bash` in " +
       "`toolAllowlist`. Add `mcp_tools` (exact `mcp__<server>__<tool>` names this chat can use now) to a " +
-      "`command` job to let that command call those MCP tools through the gateway's own connection: each run " +
+      "`command` job or a `check` gate to let that shell call those MCP tools through the gateway's own connection: each run " +
       "gets PEDELLUS_MCP_SOCKET and PEDELLUS_MCP_TOKEN and POSTs `{ tool, arguments }` to /v1/call over that " +
       "Unix socket with `Authorization: Bearer $PEDELLUS_MCP_TOKEN`; only the granted tools answer, only " +
       "during that run. Only grant tools the user asked the job to use. " +
@@ -346,7 +346,7 @@ export function createCronTool(options: CronToolOptions): CronTool {
       })),
       mcp_tools: Type.Optional(Type.Array(Type.String(), {
         description:
-          "add, with intent `command`: exact MCP tool names (mcp__<server>__<tool>) the command may call " +
+          "add, with `command` or `check`: exact MCP tool names (mcp__<server>__<tool>) that shell may call " +
           "through its run's private gateway bridge. Each must be available to this chat now.",
         minItems: 1,
         maxItems: 16,
@@ -627,6 +627,11 @@ export function createCronTool(options: CronToolOptions): CronTool {
       }
       if (request.check !== undefined && check === "") {
         return text("check must be a non-empty shell command when provided.", true);
+      }
+      // The bridge hangs off a shell gate, so a grant with nothing to run it is refused here with
+      // actionable text instead of only at admission.
+      if (request.mcp_tools !== undefined && intent !== "command" && check === "") {
+        return text("mcp_tools needs a command or check: only a shell gate can call MCP tools.", true);
       }
       if (request.preset !== undefined && (typeof request.preset !== "string" || request.preset.trim() === "")) {
         return text("preset must be a non-empty model preset name when provided.", true);

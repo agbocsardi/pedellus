@@ -74,7 +74,7 @@ export interface CronOperatorJob {
   readonly command?: string;
   readonly check?: string;
   readonly timeoutSeconds?: number;
-  /** Exact MCP tools a `command` job may call, with `revoked` once its grant was revoked. */
+  /** Exact MCP tools a `command` job or `check` gate may call, with `revoked` once its grant was revoked. */
   readonly mcpTools?: string;
   /** One bounded summary line of a `classify` tree. */
   readonly classify?: string;
@@ -290,6 +290,11 @@ export function parseCronOperatorRequest(value: unknown): CronScheduleInput {
     if (rawMessage !== undefined && (typeof rawMessage !== "string" || rawMessage.length > CRON_OPERATOR_LIMITS.maxMessageChars)) {
       throw new CronOperatorInputError(`message must be a string of at most ${CRON_OPERATOR_LIMITS.maxMessageChars} characters`);
     }
+  }
+  // The bridge hangs off a shell gate: a `command`, or the `check` of a `message` job. Refused here
+  // so an operator sees it before a request is sent, with the foundation's own text.
+  if (mcpTools !== undefined && effectiveIntent !== "command" && check === undefined) {
+    throw new CronOperatorInputError("mcpTools requires a command or check");
   }
   const idempotencyKey = record.idempotencyKey;
   if (typeof idempotencyKey !== "string" || !/^[\x21-\x7e]{1,200}$/.test(idempotencyKey)) {

@@ -69,7 +69,7 @@ who can already replace root-owned binaries.
 | `/etc/passwd`, `/etc/group`, `/etc/hosts`, `/etc/localtime` | same path | read-only `--ro-bind-try` (only if present) |
 | `workspace` parent | same path | private `--tmpfs`, so siblings such as `config.json` are hidden |
 | `mediaDirectory` (only when configured) | same path | read-only `--ro-bind` |
-| `channelDirectory` (only for a cron command run with an MCP grant) | same path | read-only `--ro-bind`, after the masks |
+| `channelDirectory` (only for a cron command or check run with an MCP grant) | same path | read-only `--ro-bind`, after the masks |
 | `/tmp` | `/tmp` | private `--tmpfs` |
 | `/proc`, `/dev` | `/proc`, `/dev` | fresh proc/dev |
 
