@@ -13,9 +13,10 @@
  * current mapped chat: an orphaned conversation is not a scheduling surface.
  */
 import type { Context } from "@earendil-works/chord";
-import { diagnoseCronOccurrence, type CronDiagnosticResult } from "./cron-diagnostics.js";
+import { diagnoseCronOccurrence, type CronDiagnosticResult, type CronDiagnosticSelector } from "./cron-diagnostics.js";
+import { sanitizedCronFaultError } from "./pipeline.js";
 import type { ConversationId, Harness } from "@earendil-works/pi-durable";
-import { CronScheduleError, cronScheduleText, parseCronScheduleRequest, parseWatchOptions, type CronExpireAction, type CronScheduleRequest } from "./cron-schedule.js";
+import { CronScheduleError, MAX_DATE_MS, cronScheduleText, parseCronScheduleRequest, parseWatchOptions, type CronExpireAction, type CronScheduleRequest } from "./cron-schedule.js";
 import type {
   CronActor,
   CronFoundation,
@@ -99,7 +100,12 @@ export interface CronOperatorJob {
     readonly error: string | null;
   } | null;
   readonly lastSkip: { readonly skippedAtMs: number; readonly reason: string } | null;
-  readonly lastFault: { readonly taskId: number; readonly recordedAtMs: number; readonly error: string } | null;
+  readonly lastFault: {
+    readonly taskId: number;
+    readonly scheduledAtMs?: number | null;
+    readonly recordedAtMs: number;
+    readonly error: string;
+  } | null;
   readonly deliveryFault: { readonly recordedAtMs: number; readonly message: string } | null;
   readonly timer: CronTaskSummary | null;
   readonly execution: CronTaskSummary | null;
@@ -153,7 +159,7 @@ export interface CronOperator {
   list(context: Context, offset?: number): Promise<CronOperatorListing>;
   show(jobId: string, context: Context): Promise<CronOperatorJob[]>;
   /** Private local-owner diagnostic; never expose this method as a model/channel tool. */
-  diagnose(jobId: string, runTaskId: number, context: Context): Promise<CronDiagnosticResult>;
+  diagnose(jobId: string, selector: number | CronDiagnosticSelector, context: Context): Promise<CronDiagnosticResult>;
   create(origin: string, request: unknown, context: Context): Promise<CronOperatorCreateOutcome>;
   cancel(jobId: string, context: Context): Promise<CronOperatorCancelOutcome>;
 }
@@ -451,8 +457,14 @@ function projectJob(origin: string, view: CronJobView): CronOperatorJob {
     },
     lastFault: job.lastFault === null ? null : {
       taskId: job.lastFault.taskId,
+      scheduledAtMs: typeof job.lastFault.scheduledAtMs === "number"
+        && Number.isSafeInteger(job.lastFault.scheduledAtMs)
+        && job.lastFault.scheduledAtMs >= 0
+        && job.lastFault.scheduledAtMs <= MAX_DATE_MS
+        ? job.lastFault.scheduledAtMs
+        : null,
       recordedAtMs: job.lastFault.recordedAtMs,
-      error: projectedLine(job.lastFault.error, CRON_OPERATOR_LIMITS.maxErrorLineChars),
+      error: projectedLine(sanitizedCronFaultError(job.lastFault.error), CRON_OPERATOR_LIMITS.maxErrorLineChars),
     },
     deliveryFault: view.deliveryFault === null ? null : {
       recordedAtMs: view.deliveryFault.recordedAtMs,
@@ -525,7 +537,7 @@ export function createCronOperator(options: CronOperatorOptions): CronOperator {
       return (await allJobs(context)).filter((job) => job.id === jobId);
     },
 
-    diagnose: (jobId, runTaskId, context) => diagnoseCronOccurrence(options, jobId, runTaskId, context),
+    diagnose: (jobId, selector, context) => diagnoseCronOccurrence(options, jobId, selector, context),
 
     async create(originSessionKey, request, context) {
       const value = parseCronOperatorRequest(request);

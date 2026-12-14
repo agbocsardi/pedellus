@@ -23,6 +23,7 @@ import type { Gateway, GatewayMcpAdmin, GatewayModelSelectionRequest } from "../
 import { AskQuestionsDoc, pendingQuestionViews, type AskQuestionView } from "../questions/index.js";
 import { isTurnInterruptionNotice } from "../recovery/interruption.js";
 import { CRON_OPERATOR_LIMITS, CronOperatorInputError, type CronOperator } from "../automation/operator.js";
+import { MAX_DATE_MS } from "../automation/cron-schedule.js";
 import { LocalEventInputError, parseLocalEventInput, type NormalizedLocalEvent } from "../automation/events.js";
 import { RestartBusyError } from "../restart.js";
 import type { FollowUpMode } from "../config.js";
@@ -357,12 +358,17 @@ class LocalConnection {
     },
     cronShow: async (raw) => ({ jobs: await this.cronOperator().show(jobIdParam(raw), this.scope.context) }),
     cronDiagnose: async (raw) => {
-      const params = strictParams(raw, ["id", "runTaskId"]);
-      return this.cronOperator().diagnose(
-        requireString(params, "id", CRON_OPERATOR_LIMITS.maxJobIdChars),
-        requireInteger(params, "runTaskId", 1, LOCAL_PROTOCOL_LIMITS.maxEntryId),
-        this.scope.context,
-      );
+      const params = strictParams(raw, ["id", "runTaskId", "scheduledAtMs"]);
+      const id = requireString(params, "id", CRON_OPERATOR_LIMITS.maxJobIdChars);
+      const hasRun = params.runTaskId !== undefined;
+      const hasAt = params.scheduledAtMs !== undefined;
+      if (hasRun === hasAt) {
+        throw new LocalRequestError("invalid", "cronDiagnose requires exactly one of runTaskId or scheduledAtMs");
+      }
+      const selector = hasRun
+        ? { runTaskId: requireInteger(params, "runTaskId", 1, LOCAL_PROTOCOL_LIMITS.maxEntryId) }
+        : { scheduledAtMs: requireInteger(params, "scheduledAtMs", 0, MAX_DATE_MS) };
+      return this.cronOperator().diagnose(id, selector, this.scope.context);
     },
     cronCreate: async (raw) => {
       const params = strictParams(raw, ["origin", "request"]);

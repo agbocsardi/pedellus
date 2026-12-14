@@ -154,7 +154,7 @@ export const COMMANDS: readonly CommandHelp[] = [
     options: [
       CONFIG_OPTION,
       { flags: "--offset <n>", text: "list: read the next bounded page at the printed offset." },
-      { flags: "--run <taskId>", text: "diagnose: required failed run task from show; prints its receipt and run metadata." },
+      { flags: "--run <taskId>|--at <iso>", text: "diagnose: required exact failed run task from show, or exact occurrence ISO 8601 timestamp from a failure notice; prints its sanitized reason, receipt and run metadata." },
       {
         flags: "--origin <sessionKey>",
         text: "create: required mapped chat to schedule on; list prints available keys.",
@@ -184,6 +184,7 @@ export const COMMANDS: readonly CommandHelp[] = [
     examples: [
       "pedellus cron list",
       "pedellus cron show <jobId>",
+      "pedellus cron diagnose <jobId> --at 2026-12-13T23:00:00.000Z",
       "pedellus cron cancel <jobId>",
       "pedellus cron create --origin <sessionKey> --key wake-1 --after 600 --message \"Stretch\"",
     ],

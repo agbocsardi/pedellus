@@ -166,18 +166,25 @@ function deliveriesOf(doc: unknown): DeliveryDrafts | undefined {
 /**
  * Fixed text for an occurrence that produced no usable answer. It names only the machine-generated
  * job id and the occurrence instant, so a failed or empty scheduled result is visible externally
- * without copying a provider error, the job's own message, model text or a secret. The next action
- * is the read-only `list` the owner can ask for; no delivery retry or inspection command is added.
+ * without copying a provider error, the job's own message, model text or a secret. For failures it
+ * points to status listing and, when the job mode supports `pedellus cron diagnose`, to the exact
+ * occurrence diagnostic command; no automatic retry is performed.
  */
 export function cronOutcomeNotice(
-  kind: "failed" | "empty", jobId: string, scheduledAtMs: number,
+  kind: "failed" | "empty",
+  jobId: string,
+  scheduledAtMs: number,
+  options?: { readonly diagnosable?: boolean },
 ): string {
   const at = Number.isSafeInteger(scheduledAtMs) && Math.abs(scheduledAtMs) <= 8.64e15
     ? new Date(scheduledAtMs).toISOString()
     : String(scheduledAtMs);
-  return kind === "failed"
-    ? `Scheduled job ${jobId} did not complete its occurrence at ${at}. Ask me to list scheduled jobs to inspect or retry it.`
-    : `Scheduled job ${jobId} finished its occurrence at ${at} without an answer. Ask me to list scheduled jobs to inspect it.`;
+  if (kind === "empty") {
+    return `Scheduled job ${jobId} finished its occurrence at ${at} without an answer. Ask me to list scheduled jobs to inspect it.`;
+  }
+  return options?.diagnosable === false
+    ? `Scheduled job ${jobId} did not complete its occurrence at ${at}. Ask me to list scheduled jobs for its status.`
+    : `Scheduled job ${jobId} did not complete its occurrence at ${at}. Ask me to list scheduled jobs for its status, or run \`pedellus cron diagnose ${jobId} --at ${at}\` to inspect this occurrence.`;
 }
 
 export type CronDeliveryAdmission = "admitted" | "duplicate" | "full" | "invalid";

@@ -11,6 +11,8 @@
 import { withAbortSignal } from "@earendil-works/chord/context";
 import type { Context, JsonValue } from "@earendil-works/chord";
 import type { ConversationId, NextTaskState, TaskRuntime, Tx } from "@earendil-works/pi-durable";
+import { sanitizeTerminalText } from "../terminal/text.js";
+import { CRON_ONE_OFF_QUEUE_LIMIT } from "./cron-conversations.js";
 import type {
   CronCommandRunner,
   CronCommandSettlement,
@@ -49,6 +51,122 @@ export const CRON_SHELL_REVOKED =
 /** Fixed failure text for a job whose MCP grant was permanently revoked. */
 export const CRON_MCP_REVOKED =
   "MCP authority for this job was permanently revoked; reschedule explicitly to re-enable";
+
+/** Max characters for one allowlisted host failure reason in diagnostics and retained faults. */
+export const CRON_FAILURE_REASON_MAX_CHARS = 400;
+
+export const CRON_ONE_OFF_QUEUE_FULL_REASON =
+  `one-off run queue is full (${CRON_ONE_OFF_QUEUE_LIMIT} admitted runs); this occurrence was not run`;
+export const CRON_ONE_OFF_QUEUE_MALFORMED_REASON =
+  "one-off run queue is malformed; this occurrence was not run";
+
+const SHELL_GATE_ERRORS = [
+  "command timed out",
+  "command was aborted",
+  "command was refused or could not be started",
+  "shell execution is unavailable",
+  "command execution failed",
+  "shell execution failed",
+  "command terminated without exit status",
+  "shell command execution is not enabled in this configuration",
+  "MCP authority for this job is no longer configured",
+  "the MCP bridge for this command could not be opened",
+] as const;
+
+const FIXED_CRON_FAILURE_REASONS: ReadonlySet<string> = new Set([
+  "run reported failure",
+  CRON_SHELL_REVOKED,
+  CRON_MCP_REVOKED,
+  "command job is missing its command",
+  "check job is missing its check command",
+  "shell command execution is not available in this host",
+  "shell command execution is not enabled in this host",
+  "shell command execution requires bash in toolAllowlist",
+  "shell command execution is not authorized for this origin chat",
+  ...SHELL_GATE_ERRORS,
+  ...SHELL_GATE_ERRORS.map((reason) => `check failed: ${reason}`),
+  "classify has no check output to route",
+  "classifier authority for this job was permanently revoked; reschedule explicitly to re-enable",
+  "the configured classifier model is missing or changed since this job was created",
+  "classify tree is invalid",
+  "classify tree did not reach an outcome",
+  "classifier failed",
+  "no model presets are configured",
+  "execution could not be prepared",
+  "target conversation is missing",
+  CRON_ONE_OFF_QUEUE_FULL_REASON,
+  CRON_ONE_OFF_QUEUE_MALFORMED_REASON,
+  "scheduled run could not start within five minutes; chat work or queued steering is blocking it",
+  "submission settled without an answer",
+  "memory digestion is not available in this host",
+  "the runtime is not open",
+  "the digest origin conversation is missing",
+]);
+
+const KNOWN_FALLBACK_FAULT_ERRORS: ReadonlySet<string> = new Set([
+  "run failed",
+  "execution failed",
+  "execution faulted",
+  "execution orphaned",
+]);
+
+const EXIT_STATUS_ERROR = /^(?:check failed: )?command exited with status -?[0-9]{1,10}$/;
+const CLASSIFY_NODE_FAILED =
+  /^classifier failed at node '[A-Za-z0-9_-]{1,40}': (?:classifier model is unavailable|classifier request failed|classifier timed out|classifier was aborted|classifier did not answer|classifier gave no listed answer)$/;
+const CLASSIFY_NODE_UNLISTED = /^classifier gave no listed answer at node '[A-Za-z0-9_-]{1,40}'$/;
+const PRESET_MISSING_ERROR = /^(?:preparation failed: )?model preset "[\x20-\x21\x23-\x7e]{1,200}" is no longer configured$/;
+const PRESET_MISMATCH_ERROR = /^the chat's current model is not model preset "[\x20-\x21\x23-\x7e]{1,200}"$/;
+const PRESET_UNKNOWN_ERROR = /^unknown model preset "([\x20-\x21\x23-\x7e]{1,200})"(?:; configured presets: [\x20-\x7e]{1,400})?$/;
+const RUN_ENDED_BEFORE_ANSWER = /^run ended before answering \(submission is (?:queued|placed|done|unanswered)\)$/;
+const UNANSWERED_SUBMISSION =
+  /^(aborted|cancelled|failed|faulted|orphaned|interrupted|withdrawn|rejected|expired|model_error|no_model|turn_limit|restart_limit|nothing_to_answer|run_failed|reset|stale)(?::[\s\S]*)?$/;
+
+/**
+ * Project a completed run's recorded error through a strict allowlist of host-produced failure
+ * reasons. Unrecognized strings (such as raw exceptions, shell output or provider payloads) return
+ * `null` so diagnostics and retained fault summaries never echo unsanitized text.
+ */
+export function sanitizedCronFailureReason(error: unknown): string | null {
+  if (typeof error !== "string" || error === "") return null;
+  let candidate: string | null = null;
+  if (FIXED_CRON_FAILURE_REASONS.has(error)) {
+    candidate = error;
+  } else if (
+    EXIT_STATUS_ERROR.test(error)
+    || CLASSIFY_NODE_FAILED.test(error)
+    || CLASSIFY_NODE_UNLISTED.test(error)
+    || PRESET_MISSING_ERROR.test(error)
+    || PRESET_MISMATCH_ERROR.test(error)
+    || RUN_ENDED_BEFORE_ANSWER.test(error)
+  ) {
+    candidate = error;
+  } else {
+    const unknownPreset = error.match(PRESET_UNKNOWN_ERROR);
+    if (unknownPreset !== null) {
+      candidate = `unknown model preset "${unknownPreset[1]}"`;
+    } else if (error.startsWith("preparation failed: ")) {
+      candidate = "execution preparation failed";
+    } else {
+      const unanswered = error.match(UNANSWERED_SUBMISSION);
+      if (unanswered !== null) candidate = `submission unanswered (${unanswered[1]})`;
+    }
+  }
+  if (candidate === null || candidate.length > CRON_FAILURE_REASON_MAX_CHARS) return null;
+  if (/[\r\n\t]/.test(candidate)) return null;
+  return sanitizeTerminalText(candidate) === candidate ? candidate : null;
+}
+
+/**
+ * Project any failure text stored in or read from `job.lastFault.error` through the same strict
+ * allowlist, falling back to fixed host text so model-facing `cron list` and `cron show` never
+ * disclose raw exceptions, paths or provider payloads from new or legacy records.
+ */
+export function sanitizedCronFaultError(error: unknown, fallback = "run failed"): string {
+  const allowed = sanitizedCronFailureReason(error);
+  if (allowed !== null) return allowed;
+  if (typeof error === "string" && KNOWN_FALLBACK_FAULT_ERRORS.has(error)) return error;
+  return fallback;
+}
 
 /**
  * What one decision-tree outcome does: `skip` ends the occurrence silently, `notify` delivers the

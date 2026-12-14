@@ -486,7 +486,9 @@ export function createCronHost(options: CronHostOptions) {
         if (result.value.exitCode !== 0) {
           return {
             status: "error",
-            error: `command exited with status ${result.value.exitCode}`,
+            error: typeof result.value.exitCode === "number" && Number.isSafeInteger(result.value.exitCode)
+              ? `command exited with status ${result.value.exitCode}`
+              : "command terminated without exit status",
           };
         }
         if (!hasNonWhitespace) {
@@ -639,7 +641,8 @@ export function createCronHost(options: CronHostOptions) {
       let text: string;
       let appAnswerEntry: EntryId | undefined;
       if (delivery.status === "error") {
-        text = cronOutcomeNotice("failed", job.id, occurrence.scheduledAtMs);
+        const diagnosable = job.mode === "background" && (job.intent === undefined || job.intent === "message");
+        text = cronOutcomeNotice("failed", job.id, occurrence.scheduledAtMs, { diagnosable });
         // An `allowQuiet` run that failed after its check carries that check's output as evidence.
         if (delivery.text !== undefined && delivery.text.trim() !== "") {
           const room = CRON_DELIVERY_MAX_TEXT_CHARS - text.length - 64;

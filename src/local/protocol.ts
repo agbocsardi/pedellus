@@ -10,7 +10,7 @@
 import type { Cursor } from "@earendil-works/pi-durable";
 import type { CronOperatorCancelOutcome, CronOperatorCreateOutcome, CronOperatorJob, CronOperatorListing } from "../automation/operator.js";
 import { CRON_OPERATOR_LIMITS } from "../automation/operator.js";
-import { CRON_DIAGNOSTIC_LIMITS, CRON_DIAGNOSTIC_REFUSALS, type CronDiagnosticResult } from "../automation/cron-diagnostics.js";
+import { CRON_DIAGNOSTIC_LIMITS, CRON_DIAGNOSTIC_REFUSALS, type CronDiagnosticResult, type CronDiagnosticSelector } from "../automation/cron-diagnostics.js";
 import type { LocalEventEmitResult, LocalEventInput } from "../automation/events.js";
 import { sanitizeTerminalText } from "../terminal/text.js";
 import { CRON_MAX_FIRES_LIMIT, MAX_DATE_MS } from "../automation/cron-schedule.js";
@@ -144,7 +144,10 @@ export interface LocalProtocolMethods {
   // Store-wide operator controls: reachable without an attach.
   cronList: { params: { readonly offset?: number }; result: CronOperatorListing };
   cronShow: { params: { readonly id: string }; result: { readonly jobs: CronOperatorJob[] } };
-  cronDiagnose: { params: { readonly id: string; readonly runTaskId: number }; result: CronDiagnosticResult };
+  cronDiagnose: {
+    params: { readonly id: string } & CronDiagnosticSelector;
+    result: CronDiagnosticResult;
+  };
   cronCreate: { params: { readonly origin: string; readonly request: CronScheduleInput }; result: CronOperatorCreateOutcome };
   cronCancel: { params: { readonly id: string }; result: CronOperatorCancelOutcome };
   eventEmit: { params: { readonly event: LocalEventInput }; result: LocalEventEmitResult };
@@ -364,6 +367,13 @@ const sanitizedText = (maxChars: number): Decoder<string> => (value, what) => {
   return value;
 };
 
+/** Diagnostic failure reason: one non-empty single-line sanitized host string. */
+const sanitizedSingleLine = (maxChars: number): Decoder<string> => (value, what) => {
+  if (typeof value !== "string" || value.length === 0 || value.length > maxChars
+    || /[\r\n\t]/.test(value) || sanitizeTerminalText(value) !== value) unexpected(what);
+  return value;
+};
+
 /** One tool name from a prior run: a bounded identifier the runtime itself emitted, never prose. */
 const toolName: Decoder<string> = (value, what) => {
   if (typeof value !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,119}$/.test(value)) unexpected(what);
@@ -377,6 +387,7 @@ const cronDiagnosticReady = shape({
   startedAtMs: cronTimestamp,
   finishedAtMs: cronTimestamp,
   failure: oneOf(CRON_DIAGNOSTIC_FAILURES),
+  reason: nullable(sanitizedSingleLine(CRON_DIAGNOSTIC_LIMITS.reasonChars)),
   receipt: nullable(shape({ text: sanitizedText(CRON_DIAGNOSTIC_LIMITS.receiptChars), truncated: bool })),
   execution: nullable(shape({
     scannedEntries: integer(1, CRON_DIAGNOSTIC_LIMITS.entries),
@@ -438,7 +449,7 @@ const cronJobView: Decoder<CronOperatorJob> = shape({
     status: oneOf(["ok", "error", "unknown"] as const), finishedAtMs: placedAt, error: nullErrorLine,
   })),
   lastSkip: nullable(shape({ skippedAtMs: placedAt, reason: errorLine })),
-  lastFault: nullable(shape({ taskId: anyInt, recordedAtMs: placedAt, error: errorLine })),
+  lastFault: nullable(shape({ taskId: anyInt, scheduledAtMs: optional(cronTimestamp), recordedAtMs: placedAt, error: errorLine })),
   deliveryFault: nullable(shape({ recordedAtMs: placedAt, message: errorLine })),
   timer: nullable(taskSummary),
   execution: nullable(taskSummary),

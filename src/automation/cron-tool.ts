@@ -49,7 +49,8 @@ import {
   CronRequestError,
   cronJobMatchesRequest,
 } from "./cron.js";
-import { CRON_DEFAULT_TIME_ZONE, CronScheduleError, cronScheduleText, parseCronInstant } from "./cron-schedule.js";
+import { sanitizedCronFaultError } from "./pipeline.js";
+import { CRON_DEFAULT_TIME_ZONE, CronScheduleError, MAX_DATE_MS, cronScheduleText, parseCronInstant } from "./cron-schedule.js";
 
 export const CRON_TOOL_NAME = "cron";
 
@@ -274,7 +275,13 @@ function describe(view: CronJobView): string {
     parts.push(`  last skipped: ${iso(view.job.lastSkip.skippedAtMs)} (${view.job.lastSkip.reason})`);
   }
   if (view.job.lastFault !== null) {
-    parts.push(`  last failure: ${iso(view.job.lastFault.recordedAtMs)} (${view.job.lastFault.error})`);
+    const faultAt = typeof view.job.lastFault.scheduledAtMs === "number"
+      && Number.isSafeInteger(view.job.lastFault.scheduledAtMs)
+      && view.job.lastFault.scheduledAtMs >= 0
+      && view.job.lastFault.scheduledAtMs <= MAX_DATE_MS
+      ? ` (occurrence ${iso(view.job.lastFault.scheduledAtMs)})`
+      : "";
+    parts.push(`  last failure: ${iso(view.job.lastFault.recordedAtMs)}${faultAt} (${sanitizedCronFaultError(view.job.lastFault.error)})`);
   }
   if (view.deliveryFault !== null) {
     parts.push(`  last delivery fault: ${iso(view.deliveryFault.recordedAtMs)} (${view.deliveryFault.message})`);

@@ -18,7 +18,7 @@ import type {
   CronOperatorListing,
 } from "../automation/operator.js";
 import type { CronScheduleInput } from "../automation/cron.js";
-import type { CronDiagnosticResult } from "../automation/cron-diagnostics.js";
+import type { CronDiagnosticResult, CronDiagnosticSelector } from "../automation/cron-diagnostics.js";
 import type { LocalEventEmitResult, LocalEventInput } from "../automation/events.js";
 import type { AppDeviceListing, AppPairingCreated, AppPairingRefusal } from "../channels/app.js";
 import type {
@@ -89,7 +89,7 @@ export interface LocalOperatorClient {
   /** Owner controls for scheduled work: store-wide reads and exact-ID create/cancel. */
   cronList(context: Context, offset?: number): Promise<CronOperatorListing>;
   cronShow(id: string, context: Context): Promise<CronOperatorJob[]>;
-  cronDiagnose(id: string, runTaskId: number, context: Context): Promise<CronDiagnosticResult>;
+  cronDiagnose(id: string, selector: number | CronDiagnosticSelector, context: Context): Promise<CronDiagnosticResult>;
   cronCreate(origin: string, request: CronScheduleInput, context: Context): Promise<CronOperatorCreateOutcome>;
   cronCancel(id: string, context: Context): Promise<CronOperatorCancelOutcome>;
   /**
@@ -404,10 +404,19 @@ class LocalGatewayConnection implements LocalSessionClient {
     return (await this.call("cronShow", { id }, context)).jobs;
   }
 
-  async cronDiagnose(id: string, runTaskId: number, context: Context): Promise<CronDiagnosticResult> {
-    const result = await this.call("cronDiagnose", { id, runTaskId }, context);
-    if (result.status === "ready" && (result.jobId !== id || result.runTaskId !== runTaskId)) {
-      throw new LocalGatewayError("unavailable", "local gateway sent a mismatched cron diagnostic");
+  async cronDiagnose(id: string, selector: number | CronDiagnosticSelector, context: Context): Promise<CronDiagnosticResult> {
+    const normalized: CronDiagnosticSelector = typeof selector === "number" ? { runTaskId: selector } : selector;
+    const result = await this.call("cronDiagnose", { id, ...normalized }, context);
+    if (result.status === "ready") {
+      if (result.jobId !== id) {
+        throw new LocalGatewayError("unavailable", "local gateway sent a mismatched cron diagnostic");
+      }
+      if ("runTaskId" in normalized && result.runTaskId !== normalized.runTaskId) {
+        throw new LocalGatewayError("unavailable", "local gateway sent a mismatched cron diagnostic");
+      }
+      if ("scheduledAtMs" in normalized && result.scheduledAtMs !== normalized.scheduledAtMs) {
+        throw new LocalGatewayError("unavailable", "local gateway sent a mismatched cron diagnostic");
+      }
     }
     return result;
   }

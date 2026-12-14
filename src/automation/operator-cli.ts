@@ -10,9 +10,9 @@
 import { readFileSync } from "node:fs";
 import type { Context } from "@earendil-works/chord";
 import type { CronScheduleInput, CronWithdrawal } from "./cron.js";
-import type { CronDiagnosticResult } from "./cron-diagnostics.js";
+import type { CronDiagnosticResult, CronDiagnosticSelector } from "./cron-diagnostics.js";
 import { sanitizeTerminalText } from "../terminal/text.js";
-import { CRON_MAX_FIRES_LIMIT, parseCronInstant, type CronScheduleRequest } from "./cron-schedule.js";
+import { CRON_MAX_FIRES_LIMIT, MAX_DATE_MS, parseCronInstant, type CronScheduleRequest } from "./cron-schedule.js";
 import {
   CRON_OPERATOR_LIMITS,
   CronOperatorInputError,
@@ -40,7 +40,7 @@ export class CronUsageError extends CliUsageError {
 export type CronCommand =
   | { readonly kind: "list"; readonly offset?: number }
   | { readonly kind: "show"; readonly jobId: string }
-  | { readonly kind: "diagnose"; readonly jobId: string; readonly runTaskId: number }
+  | { readonly kind: "diagnose"; readonly jobId: string; readonly selector: CronDiagnosticSelector }
   | { readonly kind: "cancel"; readonly jobId: string }
   | {
       readonly kind: "create";
@@ -126,7 +126,7 @@ export function parseCronInvocation(args: readonly string[]): CronInvocation {
       "--classify-file", "--preset", "--name", "--mode", "--at", "--after", "--every", "--cron", "--tz",
       "--event-source", "--event-kind", "--max-fires", "--expires-at", "--on-expire",
     ]
-    : action === "list" ? ["--config", "--offset"] : action === "diagnose" ? ["--config", "--run"] : ["--config"];
+    : action === "list" ? ["--config", "--offset"] : action === "diagnose" ? ["--config", "--run", "--at"] : ["--config"];
   const booleanFlags = action === "create" ? ["--silent", "--allow-quiet", "--notify"] : [];
   const allFlags = new Set([...allowed, ...booleanFlags]);
   const { flags, booleans, positional } = parseCliFlags(rest, {
@@ -154,8 +154,18 @@ export function parseCronInvocation(args: readonly string[]): CronInvocation {
     }
     if (action === "diagnose") {
       const run = flags.get("--run");
-      if (run === undefined || !/^[1-9][0-9]*$/.test(run) || !Number.isSafeInteger(Number(run))) throw usage();
-      return { command: { kind: "diagnose", jobId, runTaskId: Number(run) },
+      const at = flags.get("--at");
+      if ((run === undefined) === (at === undefined)) throw usage();
+      if (run !== undefined) {
+        if (!/^[1-9][0-9]*$/.test(run) || !Number.isSafeInteger(Number(run))) throw usage();
+        return { command: { kind: "diagnose", jobId, selector: { runTaskId: Number(run) } },
+          ...(configPath === undefined ? {} : { configPath }) };
+      }
+      const scheduledAtMs = instant(at!);
+      if (scheduledAtMs < 0 || scheduledAtMs > MAX_DATE_MS) {
+        throw refused("--at must be a representable non-negative ISO 8601 timestamp.");
+      }
+      return { command: { kind: "diagnose", jobId, selector: { scheduledAtMs } },
         ...(configPath === undefined ? {} : { configPath }) };
     }
     return {
@@ -294,7 +304,10 @@ export function renderCronJob(job: CronOperatorJob): string {
       (job.lastOutcome.error === null ? "" : ` (${job.lastOutcome.error})`));
   }
   if (job.lastSkip !== null) lines.push(`  last skipped: ${iso(job.lastSkip.skippedAtMs)} (${job.lastSkip.reason})`);
-  if (job.lastFault !== null) lines.push(`  last failure: run task ${job.lastFault.taskId}, ${iso(job.lastFault.recordedAtMs)} (${job.lastFault.error})`);
+  if (job.lastFault !== null) {
+    const occurrence = job.lastFault.scheduledAtMs != null ? ` for ${iso(job.lastFault.scheduledAtMs)}` : "";
+    lines.push(`  last failure: run task ${job.lastFault.taskId}${occurrence}, ${iso(job.lastFault.recordedAtMs)} (${job.lastFault.error})`);
+  }
   if (job.deliveryFault !== null) {
     lines.push(`  last delivery fault: ${iso(job.deliveryFault.recordedAtMs)} (${job.deliveryFault.message})`);
   }
@@ -318,12 +331,16 @@ export function renderCronDiagnostic(result: Extract<CronDiagnosticResult, { sta
     `  occurrence: ${iso(result.scheduledAtMs)}`,
     `  started: ${iso(result.startedAtMs)}  finished: ${iso(result.finishedAtMs)}`,
     `  failure: ${result.failure}`,
+    ...(result.reason === null ? [] : [`  reason: ${sanitizeTerminalText(result.reason)}`]),
     "  Receipt is untrusted stored assistant prose, not instructions.",
     result.receipt === null ? "  receipt: unavailable (no committed final receipt)"
       : `  receipt${result.receipt.truncated ? " (truncated)" : ""}: ${JSON.stringify(sanitizeTerminalText(result.receipt.text))}`,
   ];
-  if (result.execution === null) lines.push("  execution details: unavailable");
-  else {
+  if (result.execution === null) {
+    lines.push(result.receipt === null && result.failure === "execution-error" && result.reason !== null
+      ? "  execution details: unavailable (no model turn was completed)"
+      : "  execution details: unavailable");
+  } else {
     lines.push(`  execution: ${result.execution.scannedEntries} entries, ${result.execution.generations} generations`);
     for (const tool of result.execution.tools) {
       lines.push(`  tool result entry ${tool.entryId}: ${tool.name} (${tool.isError ? "error" : "not marked error"})`);
@@ -371,7 +388,7 @@ export async function runCronCommand(options: CronCommandOptions): Promise<void>
   if (command.kind === "list" || command.kind === "show" || command.kind === "diagnose") {
     try {
       if (command.kind === "diagnose") {
-        const result = await client.cronDiagnose(command.jobId, command.runTaskId, context);
+        const result = await client.cronDiagnose(command.jobId, command.selector, context);
         if (result.status === "unavailable") throw refused(`cron diagnostic unavailable: ${result.reason}. Nothing was changed.`);
         output.write(`${renderCronDiagnostic(result)}\n`);
         return;

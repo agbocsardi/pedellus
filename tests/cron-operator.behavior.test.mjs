@@ -48,7 +48,7 @@ const CLI_CHAT = "cli:operator";
 const TELEGRAM_CHAT = "telegram:77:chat:5";
 const HOUR = 3_600_000;
 
-async function syntheticGateway(t, label) {
+async function syntheticGateway(t, label, overrides = {}) {
   const directory = await mkdtemp(join(tmpdir(), `nanobot-cron-operator-${label}-`));
   const workspace = join(directory, "workspace");
   const dataDir = join(directory, "state");
@@ -63,7 +63,7 @@ async function syntheticGateway(t, label) {
     dataDir,
     model: MODEL,
     allowedModels: [MODEL],
-    toolAllowlist: [],
+    toolAllowlist: overrides.toolAllowlist ?? [],
     episodeSummary: { enabled: false },
     cron: { enabled: true },
   }, null, 2)}\n`);
@@ -74,7 +74,7 @@ async function syntheticGateway(t, label) {
     socketPath,
     gateway,
     context,
-    tools: [],
+    tools: overrides.toolAllowlist ?? [],
     contextRefresh: false,
     presets: false,
   });
@@ -90,6 +90,7 @@ async function syntheticGateway(t, label) {
     server,
     socketPath,
     configFile,
+    workspace,
     faux,
     harness: gateway.harness,
     async connect(conversation, operatorOnly = false) {
@@ -795,4 +796,128 @@ test("owner cron diagnose reads a real failed occurrence without attaching, muta
   try {
     assert.equal((await rawOperatorRequest(store.socketPath, { id: created.jobId, runTaskId: job.executionTaskId })).error.code, "unavailable");
   } finally { store.gateway.cronOperator = operator; }
+});
+
+test("pre-check error is retained across later skipped/successful runs and diagnosable by --at and --run", { timeout: 30_000 }, async (t) => {
+  const store = await syntheticGateway(t, "precheck-diag", { toolAllowlist: ["bash"] });
+  const origin = await store.gateway.conversationFor(CLI_CHAT, context);
+  const client = await store.connect(undefined, true);
+  // Deterministic file-gated check script: run 1 fails (exit 7, secret on stderr), subsequent runs
+  // skip quietly (exit 0 empty) until the test explicitly writes triggerStep3, then one run fails
+  // (exit 9) so show/diagnose assertions can never race step 3 under load.
+  const step1Done = join(store.workspace, "step1.done");
+  const triggerStep3 = join(store.workspace, "step3.trigger");
+  const step3Done = join(store.workspace, "step3.done");
+  const scriptFile = join(store.workspace, "check.mjs");
+  await writeFile(scriptFile, [
+    'import { existsSync, writeFileSync } from "node:fs";',
+    `if (!existsSync(${JSON.stringify(step1Done)})) { writeFileSync(${JSON.stringify(step1Done)}, "1"); console.error("SECRET_STDERR_PAYLOAD"); process.exit(7); }`,
+    `if (existsSync(${JSON.stringify(triggerStep3)}) && !existsSync(${JSON.stringify(step3Done)})) { writeFileSync(${JSON.stringify(step3Done)}, "1"); console.error("SECRET_SECOND_FAILURE"); process.exit(9); }`,
+    'process.exit(0);',
+  ].join("\n"));
+
+  const seenOutcomes = [];
+  let waitResolver;
+  let waitPredicate;
+  const waitForOutcome = (predicate, description) => new Promise((resolve, reject) => {
+    const existing = seenOutcomes.find(predicate);
+    if (existing !== undefined) { resolve(existing); return; }
+    waitPredicate = predicate;
+    const timer = setTimeout(() => reject(new Error(`timed out waiting for ${description} (saw ${seenOutcomes.length})`)), 15_000);
+    waitResolver = (item) => { clearTimeout(timer); resolve(item); };
+  });
+  const watcher = store.harness.observeCommits({
+    advance(publication) {
+      for (const change of publication.changes) {
+        if (change.type === "document" && change.record.kind === "nanobot.cron.jobs" && change.conversationId === origin.id) {
+          const job = change.value?.jobs?.[0];
+          if (job?.lastOutcome && seenOutcomes.at(-1)?.scheduledAtMs !== job.lastOutcome.scheduledAtMs) {
+            const item = {
+              taskId: job.executionTaskId,
+              scheduledAtMs: job.lastOutcome.scheduledAtMs,
+              status: job.lastOutcome.status,
+              error: job.lastOutcome.error,
+              lastFault: job.lastFault,
+            };
+            seenOutcomes.push(item);
+            if (waitResolver && waitPredicate?.(item)) {
+              const done = waitResolver;
+              waitResolver = undefined;
+              waitPredicate = undefined;
+              done(item);
+            }
+          }
+        }
+      }
+    },
+    end() {},
+  });
+  t.after(() => watcher.detach());
+
+  const created = await client.cronCreate(CLI_CHAT, schedule({
+    name: "Precheck probe",
+    message: "Refresh context",
+    check: `node ${JSON.stringify(scriptFile)}`,
+    schedule: { kind: "every", everyMs: 1_000 },
+    silent: true,
+  }), context);
+  assert.equal(created.status, "scheduled");
+
+  // Wait for run 1 (error exit 7) and at least one subsequent ok/empty skip.
+  const firstFail = await waitForOutcome((o) => o.status === "error", "first pre-check error");
+  assert.equal(firstFail.error, "check failed: command exited with status 7");
+  const secondOk = await waitForOutcome((o) => o.scheduledAtMs > firstFail.scheduledAtMs && o.status === "ok", "subsequent quiet skip");
+  assert.equal(secondOk.status, "ok");
+
+  // After a later successful skip overwrote lastOutcome and executionTaskId, cron show still keeps
+  // the failed run task ID, occurrence timestamp and sanitized pre-check error in lastFault.
+  const shown = await runCronCli(store.configFile, ["show", created.jobId]);
+  assert.equal(shown.code, 0, shown.stderr);
+  const firstFailIso = new Date(firstFail.scheduledAtMs).toISOString();
+  assert.match(shown.stdout, new RegExp(`last failure: run task ${firstFail.taskId} for ${firstFailIso.replace(/\./g, "\\.")}.*check failed: command exited with status 7`));
+  assert.doesNotMatch(shown.stdout, /SECRET_STDERR_PAYLOAD/);
+
+  // Both --at <iso> and --run <id> diagnose the failed pre-check with sanitized reason and no leak.
+  for (const args of [
+    ["diagnose", created.jobId, "--at", firstFailIso],
+    ["diagnose", created.jobId, "--run", String(firstFail.taskId)],
+  ]) {
+    const cli = await runCronCli(store.configFile, args);
+    assert.equal(cli.code, 0, cli.stderr);
+    assert.match(cli.stdout, /failure: execution-error/);
+    assert.match(cli.stdout, /reason: check failed: command exited with status 7/);
+    assert.match(cli.stdout, /execution details: unavailable \(no model turn was completed\)/);
+    assert.doesNotMatch(cli.stdout, /SECRET_STDERR_PAYLOAD/);
+  }
+
+  // Trigger a second failure (exit 9) to overwrite lastFault, then verify the *first* failure
+  // is still diagnosable by --at <firstFailIso> through the bounded terminal task scan.
+  await writeFile(triggerStep3, "1");
+  const thirdFail = await waitForOutcome(
+    (o) => o.scheduledAtMs > secondOk.scheduledAtMs && o.status === "error",
+    "second pre-check error",
+  );
+  assert.equal(thirdFail.error, "check failed: command exited with status 9");
+  await client.cronCancel(created.jobId, context);
+
+  const historical = await client.cronDiagnose(created.jobId, { scheduledAtMs: firstFail.scheduledAtMs }, context);
+  assert.equal(historical.status, "ready");
+  assert.equal(historical.runTaskId, firstFail.taskId);
+  assert.equal(historical.failure, "execution-error");
+  assert.equal(historical.reason, "check failed: command exited with status 7");
+  assert.equal(historical.receipt, null);
+  assert.equal(historical.execution, null);
+  assert.doesNotMatch(JSON.stringify(historical), /SECRET/);
+
+  // Wire selector validation: reject neither selector, both selectors, out-of-range timestamps.
+  for (const params of [
+    { id: created.jobId },
+    { id: created.jobId, runTaskId: firstFail.taskId, scheduledAtMs: firstFail.scheduledAtMs },
+    { id: created.jobId, scheduledAtMs: -1 },
+    { id: created.jobId, scheduledAtMs: MAX_DATE_MS + 1 },
+    { id: created.jobId, scheduledAtMs: firstFail.scheduledAtMs, extra: true },
+  ]) {
+    const reply = await rawOperatorRequest(store.socketPath, params);
+    assert.equal(reply.error.code, "invalid");
+  }
 });

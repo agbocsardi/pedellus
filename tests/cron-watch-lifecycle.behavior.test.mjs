@@ -835,4 +835,53 @@ test("a gateway event pushes into the origin outbox once, dedupes its key and di
   );
   assert.equal((await outbox()).length, 2);
   assert.equal(turns.length, 0, "a notify watch never starts a model turn");
+
+  // An event watch whose run fails retains lastFault even after a later event run succeeds.
+  const failing = await gateway.cronOperator.create(GATEWAY_CHAT, {
+    message: "Investigate event",
+    schedule: { kind: "event", source: "ci", eventKind: "diag" },
+    idempotencyKey: "gateway:diag-fault",
+  }, context);
+  assert.equal(failing.status, "scheduled");
+  faux.setResponses([
+    () => fauxAssistantMessage("[FAILED]\nSynthetic event watch failure."),
+    () => fauxAssistantMessage("Recovered on second event."),
+  ]);
+  await gateway.emitEvent({ source: "ci", kind: "diag", key: "f-1", payload: "first" }, context);
+  const failTaskId = (await jobOf(failing.jobId)).executionTaskId;
+  await gateway.harness.waitForTask(failTaskId, context);
+  // Clear lastFault as an older build (or a faulted task that bypassed finishRun) would have left it,
+  // so emitEvent itself must capture the prior terminal failure before overwriting executionTaskId.
+  await origin.commit(async (tx) => {
+    const doc = await tx.doc(CronJobsDoc, origin.id);
+    const stored = doc.jobs.find((j) => j.id === failing.jobId);
+    if (stored) stored.lastFault = null;
+  }, context);
+  await gateway.emitEvent({ source: "ci", kind: "diag", key: "f-2", payload: "second" }, context);
+  const okTaskId = (await jobOf(failing.jobId)).executionTaskId;
+  await gateway.harness.waitForTask(okTaskId, context);
+  const afterRecovery = await jobOf(failing.jobId);
+  assert.equal(afterRecovery.lastOutcome?.status, "ok");
+  assert.equal(afterRecovery.lastFault?.taskId, failTaskId);
+  assert.equal(afterRecovery.lastFault?.error, "run reported failure");
+  const diag = await gateway.cronOperator.diagnose(
+    failing.jobId,
+    { scheduledAtMs: afterRecovery.lastFault.scheduledAtMs },
+    context,
+  );
+  assert.equal(diag.status, "ready");
+  assert.equal(diag.runTaskId, failTaskId);
+  assert.equal(diag.failure, "reported-failure");
+
+  // Legacy/raw fault error strings are sanitized before reaching cron show / operator views.
+  await origin.commit(async (tx) => {
+    const doc = await tx.doc(CronJobsDoc, origin.id);
+    const stored = doc.jobs.find((j) => j.id === failing.jobId);
+    if (stored && stored.lastFault) {
+      stored.lastFault = { ...stored.lastFault, error: 'model_error: {"token":"SECRET-RAW-PAYLOAD"}' };
+    }
+  }, context);
+  const [projected] = await gateway.cronOperator.show(failing.jobId, context);
+  assert.equal(projected.lastFault?.error, "submission unanswered (model_error)");
+  assert.doesNotMatch(JSON.stringify(projected), /SECRET-RAW-PAYLOAD/);
 });

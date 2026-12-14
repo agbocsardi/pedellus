@@ -475,7 +475,9 @@ unforked — the same predicate a run applies to the pointer it is about to reus
 
 `timerTaskId` is the only timer allowed to arm the next slot. `executionTaskId` is the newest run
 task and drives overlap checks. `lastOutcome` is the newest run result; `lastSkip` is the newest
-busy skip; `lastFault` retains the newest execution fault after a timer replaces its pointer.
+busy skip; `lastFault` retains the newest failed occurrence (a completed error run, or a failed,
+faulted or orphaned run task) even after later successful or skipped runs replace `executionTaskId`
+and `lastOutcome`.
 There is no stored `nextAtMs`, no occurrence array, and no job lifecycle state machine. Full
 history stays in timer/run task records and conversation entries, under Durable's normal retention.
 
@@ -848,8 +850,9 @@ records plus live inspection. An admitted one-off run waiting for its turn repor
 aborted, and missing states with their errors/reasons. It also exposes the target conversation's
 current generation run. If that target generation parks while the cron run is still waiting, the
 job view reports it instead of a false-healthy running state. An unhealthy timer dominates the
-canonical status over a still-running run. A faulted run is visible while it is the active execution
-and is retained in `lastFault` when the timer later replaces its pointer. A timer or run whose task
+canonical status over a still-running run. A failed or faulted run is visible while it is the active
+execution and its sanitized failure summary is retained in `lastFault` across later successful,
+skipped, event-triggered or expired runs. A timer or run whose task
 no installed definition can take is shown as parked: nothing revives it, so cancel the job or
 restore a definition that can run it. This slice invents no cron retry policy. The view also carries the newest sanitized delivery fault for the
 job (`deliveryFault`), so a malformed or full outbox is visible through the model-facing `list`
@@ -864,7 +867,7 @@ runtime decision stays in the one owner process:
 ```sh
 pedellus cron list
 pedellus cron show <jobId>
-pedellus cron diagnose <jobId> --run <runTaskId>
+pedellus cron diagnose <jobId> (--run <runTaskId> | --at <iso>)
 pedellus cron cancel <jobId>
 pedellus cron create --origin <sessionKey> --key <requestKey> --after 600 --message "Stretch"
 pedellus cron create --key daily-1 --cron "0 9 * * 1-5" --tz Europe/Budapest \
@@ -883,27 +886,35 @@ pedellus cron create --key daily-1 --cron "0 9 * * 1-5" --tz Europe/Budapest \
   `list --offset <n>` to read further pages; concurrent changes can shift these point-in-time
   pages. It names currently mapped chats so an explicit `--origin` can be given. `show` is
   one exact job ID; its message preview is limited to 300 characters. Neither reads a transcript or calls a model.
-- **`diagnose` reads one explicitly selected failed occurrence.** It takes the job ID and the exact
-  run task ID that `show` prints (`run task <id>`); there is no "latest failure", conversation or
-  entry selector. The gateway checks that the task is a terminal cron run of that job, that the job
-  belongs to a currently mapped chat, and that the failure is recorded (a `[FAILED]` receipt, an
-  execution error, or a failed/faulted/orphaned run task). For a background message job it then
-  verifies the run's automation conversation marker, the `cron:<jobId>:<scheduledAtMs>` submission
-  and its input entry, and that no other cron input, user input or reset sits between that input and
-  the final answer. Only then does it print the occurrence times, the failure kind, the final
-  receipt's visible text (bounded to 8,000 characters, terminal-sanitized, labelled untrusted) and
-  per-tool-result metadata (entry ID, tool name, `isError`; at most 64, then a count). Tool
-  arguments and bodies, other transcript text, reasoning and provider payloads are never returned,
-  and raw task errors are not copied. Origin-mode, `command` and `digest` jobs are refused
-  (`unsupported-mode`): their runs share a transcript with ordinary chat turns or have no model
-  receipt. Every refusal is one fixed reason (`not-found`, `not-failed`, `unsupported-mode`,
-  `provenance-unavailable`, `scan-limit`, `read-failed`); storage exceptions are never serialized.
-  A run that failed before its turn was submitted (a failed check, a refusal, a full queue) reports
-  only the task-derived times and failure kind, with no receipt. It reads without admitting,
-  attaching, re-running or writing anything. `show` prints the latest run task and, as `last
-  failure: run task <id>`, the newest failed/faulted/orphaned run a later run replaced; an older
-  `[FAILED]`-receipt run (a completed task) is selectable only if its ID was noted before the next
-  run replaced it.
+- **`diagnose` reads one explicitly selected failed occurrence.** It takes the job ID and either the
+  exact run task ID that `show` prints (`--run <id>`) or the exact ISO 8601 occurrence timestamp
+  from a failure notice (`--at <iso>`); there is no "latest failure", conversation or entry
+  selector. For `--at`, the gateway checks the job's current and retained fault pointers first, then
+  performs a bounded descending scan (up to 5,000 terminal cron run tasks) scoped strictly to that
+  job's own mapped origin conversation. The gateway checks that the task is a terminal cron run of
+  that job, that the job belongs to a currently mapped chat, and that the failure is recorded (a
+  `[FAILED]` receipt, an execution error, or a failed/faulted/orphaned run task). For a background
+  message job it then verifies the run's automation conversation marker (except one-off queue
+  refusals that settled before any catch-all conversation was created), the
+  `cron:<jobId>:<scheduledAtMs>` submission and its input entry, and that no other cron input, user
+  input or reset sits between that input and the final answer. Only then does it print the
+  occurrence times, the failure kind, any allowlisted host-produced failure reason (for pre-check,
+  classifier, preset, queue, authority or unanswered-submission errors — never raw stderr/stdout,
+  shell payloads or unrecognized exception strings), the final receipt's visible text (bounded to
+  8,000 characters, terminal-sanitized, labelled untrusted) and per-tool-result metadata (entry ID,
+  tool name, `isError`; at most 64, then a count). Tool arguments and bodies, other transcript text,
+  reasoning and provider payloads are never returned, and raw task errors are not copied.
+  Origin-mode, `command`, `digest` and `notify` jobs are refused (`unsupported-mode`): their runs
+  share a transcript with ordinary chat turns or have no model receipt. Every refusal is one fixed
+  reason (`not-found`, `not-failed`, `unsupported-mode`, `provenance-unavailable`, `scan-limit`,
+  `read-failed`); storage exceptions are never serialized. A run that failed before its turn was
+  submitted (a failed check, a refusal, a full queue) reports the task-derived times, failure kind,
+  and allowlisted reason, with no receipt. It reads without admitting, attaching, re-running or
+  writing anything. `show` prints the latest run task and, as `last failure: run task <id> for
+  <iso>, <recordedAt> (<error>)`, the newest failed occurrence (including completed error runs such
+  as pre-check failures and `[FAILED]` receipts, as well as failed/faulted/orphaned tasks) even
+  after later runs succeed or skip; older failures remain selectable by `--at <iso>` within the
+  bounded task scan or by `--run <id>`.
 - **`create` needs an explicit durable request key** (`--key`). The foundation owns the idempotency:
   an identical retry (same key, same payload, same origin) returns the same job and arms no second
   timer; a different payload under the same key is refused; a key whose original job was cancelled
@@ -1102,8 +1113,10 @@ Outcome policy: every normal settlement is queued, successful or not, unless sup
 successful answer is queued from the committed answer entry of that scheduled submission; when
 that entry is missing or its text is empty, the record carries a fixed empty-result notice instead. An error settlement
 queues a fixed failure notice. Both notices name only the machine-generated `cron-<uuid>` job id and
-the occurrence's ISO instant, and ask the owner to list scheduled jobs to inspect it; no provider
-error, job message, model text or secret is copied into an external channel. A job created with
+the occurrence's ISO instant, and point to status listing (and, for diagnosable background message
+jobs, `pedellus cron diagnose <jobId> --at <iso>`) to inspect it; no provider
+error, job message, model text or secret is copied into an external channel, and no automatic retry
+is performed. A job created with
 `silent: true` suppresses every successful automatic delivery, including the empty-result notice;
 a failed occurrence still queues its fixed failure notice. Nothing else suppresses a successful
 delivery: a scheduled run has no way to opt out of its own message, so an explicit reminder cannot

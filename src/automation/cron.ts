@@ -74,6 +74,7 @@ import {
   presetOf,
   runClassifyGate,
   runShellGate,
+  sanitizedCronFaultError,
   type CronClassifyDecision,
   type CronClassifyTree,
   type CronClassifier,
@@ -1523,6 +1524,36 @@ async function recordedAutomationConversation(
   }
 }
 
+/** Project a terminal failed/faulted/orphaned/error run task into a retained `CronFault`. */
+function faultFromTerminalTask(
+  task: TaskRecord<JsonValue, JsonValue, JsonValue> | undefined,
+  recordedAtMs: number,
+): CronFault | undefined {
+  if (task?.state.status !== "terminal") return undefined;
+  const outcome = task.state.outcome;
+  const scheduledAtMs = parseOccurrenceInput(task.input)?.scheduledAtMs ?? 0;
+  if (outcome.status === "failed" || outcome.status === "faulted" || outcome.status === "orphaned") {
+    const raw = outcome.status === "failed" || outcome.status === "faulted"
+      ? outcome.error.message
+      : outcome.reason;
+    return {
+      taskId: Number(task.id),
+      scheduledAtMs,
+      recordedAtMs,
+      error: sanitizedCronFaultError(raw, `execution ${outcome.status}`),
+    };
+  }
+  if (outcome.status === "completed" && isRecord(outcome.result) && outcome.result.outcome === "error") {
+    return {
+      taskId: Number(task.id),
+      scheduledAtMs,
+      recordedAtMs,
+      error: sanitizedCronFaultError(outcome.result.error, "run failed"),
+    };
+  }
+  return undefined;
+}
+
 /** Build the deterministic timer plus execution controller. Gateway and delivery stay outside. */
 export function createCronFoundation(options: CronFoundationOptions): CronFoundation {
   const prepare = options.prepare;
@@ -1727,12 +1758,19 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
             if (refused !== null) {
               // A full or unreadable queue: this occurrence is refused with fixed text the job record
               // keeps for `list`, the conversation is not touched, and no channel notice is invented.
+              const finishedAtMs = runtime.now();
               stored.lastOutcome = {
                 scheduledAtMs: input.scheduledAtMs,
-                finishedAtMs: runtime.now(),
+                finishedAtMs,
                 status: "error",
                 error: refused,
                 conversationId: target ?? running.conversationId,
+              };
+              stored.lastFault = {
+                taskId: Number(running.id),
+                scheduledAtMs: input.scheduledAtMs,
+                recordedAtMs: finishedAtMs,
+                error: refused,
               };
               return terminalCompleted<CronRunCheckpoint, CronRunResult>(
                 runResult(input, "error", refused),
@@ -2411,6 +2449,10 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
                   timerResult(input, "skipped", "previous occurrence is still active at expiry"),
                 );
               }
+              const priorFault = faultFromTerminalTask(prior, now);
+              if (priorFault !== undefined && job.lastFault?.taskId !== priorFault.taskId) {
+                job.lastFault = priorFault;
+              }
               job.timerTaskId = null;
               job.disarmedReason = "expired";
               job.lastOutcome = {
@@ -2444,18 +2486,9 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
                 executionTaskId: job.executionTaskId,
               };
             } else {
-              if (prior?.state.status === "terminal") {
-                const outcome = prior.state.outcome;
-                if (outcome.status === "failed" || outcome.status === "faulted" || outcome.status === "orphaned") {
-                  job.lastFault = {
-                    taskId: Number(prior.id),
-                    scheduledAtMs: parseOccurrenceInput(prior.input)?.scheduledAtMs ?? 0,
-                    recordedAtMs: now,
-                    error: outcome.status === "failed" || outcome.status === "faulted"
-                      ? outcome.error.message
-                      : outcome.reason,
-                  };
-                }
+              const priorFault = faultFromTerminalTask(prior, now);
+              if (priorFault !== undefined && job.lastFault?.taskId !== priorFault.taskId) {
+                job.lastFault = priorFault;
               }
               executionTaskId = await tx.createTask(
                 runTask,
@@ -2611,6 +2644,14 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
         error: settlement.error,
         conversationId: targetConversationId,
       };
+      if (settlement.status === "error") {
+        job.lastFault = {
+          taskId: Number(taskId),
+          scheduledAtMs: input.scheduledAtMs,
+          recordedAtMs: now,
+          error: sanitizedCronFaultError(settlement.error, "run failed"),
+        };
+      }
       // The run's authority ends with the run, in this same terminal commit. A separate target is
       // retired; the origin-mode target is the origin conversation itself and keeps its policy.
       // A digest occurrence queues no user/channel delivery: only a failed or cancelled digest run's
@@ -2719,6 +2760,10 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
               };
               result.skipped += 1;
               continue;
+            }
+            const priorFault = faultFromTerminalTask(prior, now);
+            if (priorFault !== undefined && job.lastFault?.taskId !== priorFault.taskId) {
+              job.lastFault = priorFault;
             }
             // The occurrence instant is the event's arrival, kept strictly after the previous one so
             // two events admitted in the same millisecond stay two distinct occurrences (a run's

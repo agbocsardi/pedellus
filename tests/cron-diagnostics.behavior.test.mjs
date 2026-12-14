@@ -1,9 +1,14 @@
 // Synthetic retained occurrences only: no production store, provider, credentials or tools.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { diagnoseCronOccurrence, CRON_DIAGNOSTIC_LIMITS } from "../dist/automation/cron-diagnostics.js";
+import {
+  diagnoseCronOccurrence,
+  sanitizedCronFailureReason,
+  CRON_DIAGNOSTIC_LIMITS,
+} from "../dist/automation/cron-diagnostics.js";
 import { CronJobsDoc } from "../dist/automation/cron.js";
 import { CronConversationDoc } from "../dist/automation/cron-conversations.js";
+import { cronOutcomeNotice } from "../dist/automation/cron-delivery.js";
 import { LOCAL_RESULT_CHECKS, LOCAL_OPERATOR_METHODS } from "../dist/local/protocol.js";
 import { parseCronInvocation, renderCronDiagnostic } from "../dist/automation/operator-cli.js";
 
@@ -14,11 +19,13 @@ function fixture() {
   const state = {
     origins: [{ sessionKey: "cli:owner", conversationId: 11 }],
     job: { id: jobId, owner: { ownerId: "cli:owner", sessionKey: "cli:owner" },
-      mode: "background", schedule: { kind: "every", everyMs: 1000 }, conversationId: 12 },
+      mode: "background", schedule: { kind: "every", everyMs: 1000 }, conversationId: 12,
+      executionTaskId: runId, lastFault: null },
     task: { id: runId, kind: "nanobot.cron.run", conversationId: 11,
       input: { jobId, scheduledAtMs: 1000, generation: 1 }, startedAt: 1100, endedAt: 2000,
       state: { status: "terminal", outcome: { status: "completed", result: {
         jobId, scheduledAtMs: 1000, outcome: "error", error: "run reported failure" } } } },
+    tasks: [],
     conversation: { id: 12 },
     marker: { conversationClass: "recurring", originConversationId: 11, jobId },
     submission: { id: 31, conversationId: 12, requestId, type: "input", status: "done", entry: 30, answer: 40 },
@@ -39,7 +46,7 @@ function fixture() {
       { id: 45, conversationId: 12, kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "NEXT-OCCURRENCE" }] }] },
     ],
   };
-  const counts = { entryReads: 0, commits: 0, scans: 0 };
+  const counts = { entryReads: 0, commits: 0, scans: 0, taskScans: 0 };
   const tx = {
     conversation: async () => state.conversation,
     submissionByRequest: async () => state.submission,
@@ -49,15 +56,28 @@ function fixture() {
       const entries = state.entries.filter(e => e.id >= q.minEntryId && e.id <= q.maxEntryId);
       return { items: entries.slice(0, limit), ...(entries.length > limit ? { next: { more: true } } : {}) };
     },
+    scanTasks: async (q, limit, cursor) => {
+      counts.taskScans++;
+      const all = state.tasks.filter(t =>
+        (q.conversationId === undefined || t.conversationId === q.conversationId)
+        && (q.kind === undefined || t.kind === q.kind)
+        && (q.status === undefined || t.state?.status === q.status));
+      const offset = cursor?.offset ?? 0;
+      const slice = all.slice(offset, offset + limit);
+      return {
+        items: slice,
+        ...(offset + slice.length < all.length ? { next: { offset: offset + slice.length } } : {}),
+      };
+    },
   };
   const harness = {
-    getTask: async (id) => id === runId ? state.task : undefined,
+    getTask: async (id) => id === state.task?.id ? state.task : state.tasks.find(t => t.id === id),
     snapshot: async (token) => token === CronJobsDoc ? { jobs: [state.job], oneOffConversationId: 12 }
       : token === CronConversationDoc ? state.marker : undefined,
     commit: async (f) => { counts.commits++; return f(tx); },
   };
   const options = { harness: () => harness, origins: async () => state.origins };
-  return { state, counts, harness, options, diagnose: (id = jobId, task = runId) => diagnoseCronOccurrence(options, id, task, {}) };
+  return { state, counts, harness, options, diagnose: (id = jobId, selector = runId) => diagnoseCronOccurrence(options, id, selector, {}) };
 }
 const refused = reason => ({ status: "unavailable", reason });
 
@@ -110,7 +130,7 @@ test("cron diagnosis denies unowned, mismatched, live, successful and unknown se
   for (const [id, task] of [["cron-other", runId], [jobId, 99], [jobId, -1], [jobId, NaN]]) {
     assert.deepEqual(await f.diagnose(id, task), refused("not-found"));
   }
-  for (const mode of ["origin", "command", "digest"]) {
+  for (const mode of ["origin", "command", "digest", "notify"]) {
     const f = fixture();
     if (mode === "origin") f.state.job.mode = mode; else f.state.job.intent = mode;
     assert.deepEqual(await f.diagnose(), refused("unsupported-mode"));
@@ -205,18 +225,172 @@ test("cron diagnosis reports absent receipts honestly and suppresses raw errors 
 
 test("cron diagnose CLI and wire refuse implicit or malformed selectors and malformed replies", async () => {
   assert.deepEqual(parseCronInvocation(["diagnose", jobId, "--run", "20"]).command,
-    { kind: "diagnose", jobId, runTaskId: 20 });
+    { kind: "diagnose", jobId, selector: { runTaskId: 20 } });
+  assert.deepEqual(parseCronInvocation(["diagnose", jobId, "--at", "2026-12-13T23:00:00.000Z"]).command,
+    { kind: "diagnose", jobId, selector: { scheduledAtMs: Date.parse("2026-12-13T23:00:00.000Z") } });
   for (const args of [[], ["--run", "20"], [jobId], [jobId, "--run", "0"], [jobId, "--run", "1.5"],
     [jobId, "--run", "9007199254740992"], [jobId, "--run", "20", "--entry", "40"],
-    [jobId, "--run", "20", "--run", "21"]]) {
+    [jobId, "--run", "20", "--run", "21"], [jobId, "--run", "20", "--at", "2026-12-13T23:00:00Z"],
+    [jobId, "--at", "2026-12-13T23:00:00"], [jobId, "--at", "not-a-date"], [jobId, "--at", "1969-12-31T23:59:59Z"]]) {
     assert.throws(() => parseCronInvocation(["diagnose", ...args]));
   }
   const good = await fixture().diagnose();
   for (const change of [r => { r.receipt = {}; }, r => { r.execution.tools[0].isError = "false"; },
     r => { r.runTaskId = -1; }, r => { r.scheduledAtMs = 8.65e15; }, r => { r.receipt.text += "\u001b[31m"; },
-    r => { r.receipt.text = "x".repeat(8001); }, r => { r.execution.scannedEntries = 501; }]) {
+    r => { r.receipt.text = "x".repeat(8001); }, r => { r.execution.scannedEntries = 501; },
+    r => { r.reason = "bad\u001b[31m"; }, r => { r.reason = ""; }, r => { r.reason = "line1\nline2"; },
+    r => { r.reason = "x".repeat(401); }, r => { r.reason = 42; }]) {
     const r = structuredClone(good); change(r);
     assert.throws(() => LOCAL_RESULT_CHECKS.cronDiagnose(r));
   }
   assert.throws(() => LOCAL_RESULT_CHECKS.cronDiagnose({ status: "unavailable", reason: "SECRET-ERROR" }));
+});
+
+test("cron diagnosis surfaces allowlisted pre-check and admission reasons while suppressing raw errors", async () => {
+  const allowed = [
+    ["check failed: command exited with status 1", "check failed: command exited with status 1"],
+    ["check failed: command timed out", "check failed: command timed out"],
+    ["check failed: command terminated without exit status", "check failed: command terminated without exit status"],
+    ["check failed: MCP authority for this job is no longer configured", "check failed: MCP authority for this job is no longer configured"],
+    ["shell authority for this job was permanently revoked; reschedule explicitly to re-enable", "shell authority for this job was permanently revoked; reschedule explicitly to re-enable"],
+    ["classifier failed at node 'triage': classifier timed out", "classifier failed at node 'triage': classifier timed out"],
+    ['model preset "ds-flash-summary" is no longer configured', 'model preset "ds-flash-summary" is no longer configured'],
+    ['unknown model preset "old"; configured presets: a, b', 'unknown model preset "old"'],
+    ["preparation failed: ENOENT /home/secret/file", "execution preparation failed"],
+    ['aborted: {"providerPayload":"SECRET-TOKEN"}', "submission unanswered (aborted)"],
+    ['model_error: {"apiKey":"SECRET-KEY","message":"rate limit"}', "submission unanswered (model_error)"],
+    ["turn_limit: 20", "submission unanswered (turn_limit)"],
+    ["no_model", "submission unanswered (no_model)"],
+    ["restart_limit", "submission unanswered (restart_limit)"],
+    ["run ended before answering (submission is queued)", "run ended before answering (submission is queued)"],
+  ];
+  for (const [raw, expected] of allowed) {
+    assert.equal(sanitizedCronFailureReason(raw), expected);
+    const f = fixture();
+    f.state.task.state.outcome.result.error = raw;
+    f.state.submission = undefined;
+    const res = await f.diagnose();
+    assert.equal(res.status, "ready");
+    assert.equal(res.failure, "execution-error");
+    assert.equal(res.reason, expected);
+    assert.equal(res.receipt, null);
+    assert.equal(res.execution, null);
+    assert.doesNotMatch(JSON.stringify(res), /SECRET|\/home\/secret/);
+    assert.deepEqual(LOCAL_RESULT_CHECKS.cronDiagnose(res), res);
+  }
+  const rendered = renderCronDiagnostic({
+    status: "ready", jobId, runTaskId: runId, scheduledAtMs: 1000, startedAtMs: 1100, finishedAtMs: 2000,
+    failure: "execution-error", reason: "check failed: command exited with status 1", receipt: null, execution: null,
+  });
+  assert.match(rendered, /reason: check failed: command exited with status 1/);
+  assert.match(rendered, /execution details: unavailable \(no model turn was completed\)/);
+  for (const raw of ["", "SECRET-STDERR", "check failed: raw stderr SECRET", "Error: /etc/passwd", "aborted\u001b[31m"]) {
+    assert.equal(sanitizedCronFailureReason(raw), null);
+  }
+  // One-off queue refusal settles before any catch-all conversation is created.
+  const queued = fixture();
+  queued.state.job.schedule = { kind: "at", at: 1000 };
+  queued.state.task.state.outcome.result.error = "one-off run queue is full (16 admitted runs); this occurrence was not run";
+  queued.harness.snapshot = async (token) => token === CronJobsDoc ? { jobs: [queued.state.job] } : undefined;
+  const queueRes = await queued.diagnose();
+  assert.equal(queueRes.status, "ready");
+  assert.equal(queueRes.reason, "one-off run queue is full (16 admitted runs); this occurrence was not run");
+  assert.equal(queueRes.receipt, null);
+  // Unplaced unanswered submission (entry undefined) stays diagnosable for non-reported failures.
+  const withdrawn = fixture();
+  withdrawn.state.task.state.outcome.result.error = "run ended before answering (submission is queued)";
+  withdrawn.state.submission = { id: 31, conversationId: 12, requestId, type: "input", status: "unanswered", reason: "aborted" };
+  const withdrawnRes = await withdrawn.diagnose();
+  assert.equal(withdrawnRes.status, "ready");
+  assert.equal(withdrawnRes.reason, "run ended before answering (submission is queued)");
+  assert.equal(withdrawnRes.receipt, null);
+});
+
+test("cron diagnosis resolves occurrences by timestamp via fast-path and bounded task scan", async () => {
+  // Fast-path via lastFault (no task scan required even after newer executionTaskId replaced it).
+  const fast = fixture();
+  fast.state.job.executionTaskId = 999;
+  fast.state.job.lastFault = { taskId: runId, scheduledAtMs: 1000, recordedAtMs: 2000, error: "check failed: command exited with status 1" };
+  fast.state.task.state.outcome.result.error = "check failed: command exited with status 1";
+  fast.state.submission = undefined;
+  const fastRes = await fast.diagnose(jobId, { scheduledAtMs: 1000 });
+  assert.equal(fastRes.status, "ready");
+  assert.equal(fastRes.runTaskId, runId);
+  assert.equal(fastRes.reason, "check failed: command exited with status 1");
+  assert.equal(fast.counts.taskScans, 0);
+
+  // Scan-path: historical failure whose task ID is no longer in executionTaskId or lastFault.
+  const scan = fixture();
+  scan.state.job.executionTaskId = 999;
+  scan.state.job.lastFault = null;
+  scan.state.task.state.outcome.result.error = "check failed: command timed out";
+  scan.state.submission = undefined;
+  scan.state.tasks = [
+    { id: 999, kind: "nanobot.cron.run", conversationId: 11, input: { jobId, scheduledAtMs: 2000, generation: 1 },
+      state: { status: "terminal", outcome: { status: "completed", result: { jobId, scheduledAtMs: 2000, outcome: "ok", error: null } } } },
+    scan.state.task,
+  ];
+  const scanRes = await scan.diagnose(jobId, { scheduledAtMs: 1000 });
+  assert.equal(scanRes.status, "ready");
+  assert.equal(scanRes.runTaskId, runId);
+  assert.equal(scanRes.reason, "check failed: command timed out");
+  assert.equal(scan.counts.taskScans, 1);
+  // Selecting the successful occurrence at 2000 refuses with not-failed.
+  assert.deepEqual(await scan.diagnose(jobId, { scheduledAtMs: 2000 }), refused("not-failed"));
+  // Selecting a nonexistent occurrence returns not-found.
+  assert.deepEqual(await scan.diagnose(jobId, { scheduledAtMs: 3000 }), refused("not-found"));
+
+  // Exceeding the bounded task scan fails closed with scan-limit.
+  const bounded = fixture();
+  bounded.state.job.executionTaskId = null;
+  bounded.state.job.lastFault = null;
+  bounded.state.tasks = Array.from({ length: CRON_DIAGNOSTIC_LIMITS.tasks + 1 }, (_, i) => ({
+    id: 100 + i, kind: "nanobot.cron.run", conversationId: 11,
+    input: { jobId: "cron-other", scheduledAtMs: 5000 + i, generation: 1 },
+    state: { status: "terminal", outcome: { status: "completed", result: { jobId: "cron-other", scheduledAtMs: 5000 + i, outcome: "ok", error: null } } },
+  }));
+  assert.deepEqual(await bounded.diagnose(jobId, { scheduledAtMs: 1000 }), refused("scan-limit"));
+
+  // Failure notice names the exact occurrence diagnostic command for diagnosable jobs, omits it for
+  // unsupported modes (command/origin/digest/notify), and never promises a retry.
+  const notice = cronOutcomeNotice("failed", jobId, Date.parse("2026-12-13T23:00:00.000Z"));
+  assert.match(notice, /pedellus cron diagnose cron-fixture --at 2026-12-13T23:00:00\.000Z/);
+  assert.match(notice, /list scheduled jobs/);
+  assert.doesNotMatch(notice, /retry/i);
+  const nonDiagNotice = cronOutcomeNotice("failed", jobId, Date.parse("2026-12-13T23:00:00.000Z"), { diagnosable: false });
+  assert.match(nonDiagNotice, /list scheduled jobs/);
+  assert.doesNotMatch(nonDiagNotice, /cron diagnose|retry/i);
+
+  // --at enforces origin uniqueness, duplicate-job denial, live-task refusal and origin revocation.
+  const dupAcross = fixture();
+  dupAcross.state.origins = [{ sessionKey: "cli:owner", conversationId: 11 }, { sessionKey: "cli:other", conversationId: 99 }];
+  dupAcross.harness.snapshot = async (token, convId) => token === CronJobsDoc
+    ? { jobs: [{ ...dupAcross.state.job, owner: { ownerId: convId === 11 ? "cli:owner" : "cli:other", sessionKey: convId === 11 ? "cli:owner" : "cli:other" } }] }
+    : undefined;
+  assert.deepEqual(await dupAcross.diagnose(jobId, { scheduledAtMs: 1000 }), refused("not-found"));
+
+  const dupWithin = fixture();
+  dupWithin.harness.snapshot = async (token) => token === CronJobsDoc ? { jobs: [dupWithin.state.job, dupWithin.state.job] } : undefined;
+  assert.deepEqual(await dupWithin.diagnose(jobId, { scheduledAtMs: 1000 }), refused("not-found"));
+
+  const liveAt = fixture();
+  liveAt.state.task.state = { status: "running" };
+  assert.deepEqual(await liveAt.diagnose(jobId, { scheduledAtMs: 1000 }), refused("not-failed"));
+  assert.equal(liveAt.counts.taskScans, 0);
+
+  const revokedAt = fixture();
+  revokedAt.state.job.schedule = { kind: "at", at: 1000 };
+  revokedAt.state.task.state.outcome.result.error = "one-off run queue is full (16 admitted runs); this occurrence was not run";
+  revokedAt.harness.snapshot = async (token) => token === CronJobsDoc ? { jobs: [revokedAt.state.job] } : undefined;
+  let originCalls = 0;
+  revokedAt.options.origins = async () => (++originCalls === 1 ? revokedAt.state.origins : []);
+  assert.deepEqual(await revokedAt.diagnose(jobId, { scheduledAtMs: 1000 }), refused("not-found"));
+
+  // Empty scan page with defined cursor terminates cleanly instead of looping.
+  const emptyCursor = fixture();
+  emptyCursor.state.job.executionTaskId = null;
+  emptyCursor.state.job.lastFault = null;
+  const origCommit = emptyCursor.harness.commit;
+  emptyCursor.harness.commit = async (f) => origCommit(async (tx) => f({ ...tx, scanTasks: async () => ({ items: [], next: { offset: 0 } }) }));
+  assert.deepEqual(await emptyCursor.diagnose(jobId, { scheduledAtMs: 1000 }), refused("not-found"));
 });
