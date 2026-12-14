@@ -14,6 +14,7 @@
  */
 import type { Context } from "@earendil-works/chord";
 import { diagnoseCronOccurrence, type CronDiagnosticResult, type CronDiagnosticSelector } from "./cron-diagnostics.js";
+import { inspectCronJob, type CronInspectOptions, type CronJobInspectResult } from "./cron-inspect.js";
 import { sanitizedCronFaultError } from "./pipeline.js";
 import type { ConversationId, Harness } from "@earendil-works/pi-durable";
 import { CronScheduleError, MAX_DATE_MS, cronScheduleText, parseCronScheduleRequest, parseWatchOptions, type CronExpireAction, type CronScheduleRequest } from "./cron-schedule.js";
@@ -158,6 +159,8 @@ export interface CronOperatorListing {
 export interface CronOperator {
   list(context: Context, offset?: number): Promise<CronOperatorListing>;
   show(jobId: string, context: Context): Promise<CronOperatorJob[]>;
+  /** Full read-only, bounded, paginated inspection of one exact live job definition. */
+  inspect(jobId: string, options: CronInspectOptions | undefined, context: Context): Promise<CronJobInspectResult>;
   /** Private local-owner diagnostic; never expose this method as a model/channel tool. */
   diagnose(jobId: string, selector: number | CronDiagnosticSelector, context: Context): Promise<CronDiagnosticResult>;
   create(origin: string, request: unknown, context: Context): Promise<CronOperatorCreateOutcome>;
@@ -535,6 +538,15 @@ export function createCronOperator(options: CronOperatorOptions): CronOperator {
 
     async show(jobId, context) {
       return (await allJobs(context)).filter((job) => job.id === jobId);
+    },
+
+    async inspect(jobId, inspectOptions, context) {
+      try {
+        return await inspectCronJob(options, jobId, inspectOptions, context);
+      } catch (error) {
+        if (error instanceof TypeError) throw new CronOperatorInputError(errorText(error));
+        throw error;
+      }
     },
 
     diagnose: (jobId, selector, context) => diagnoseCronOccurrence(options, jobId, selector, context),

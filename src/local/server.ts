@@ -23,6 +23,7 @@ import type { Gateway, GatewayMcpAdmin, GatewayModelSelectionRequest } from "../
 import { AskQuestionsDoc, pendingQuestionViews, type AskQuestionView } from "../questions/index.js";
 import { isTurnInterruptionNotice } from "../recovery/interruption.js";
 import { CRON_OPERATOR_LIMITS, CronOperatorInputError, type CronOperator } from "../automation/operator.js";
+import { CRON_INSPECT_LIMITS, CRON_INSPECT_SECTIONS, type CronInspectSection } from "../automation/cron-inspect.js";
 import { MAX_DATE_MS } from "../automation/cron-schedule.js";
 import { LocalEventInputError, parseLocalEventInput, type NormalizedLocalEvent } from "../automation/events.js";
 import { RestartBusyError } from "../restart.js";
@@ -357,6 +358,37 @@ class LocalConnection {
       return this.cronOperator().list(this.scope.context, offset);
     },
     cronShow: async (raw) => ({ jobs: await this.cronOperator().show(jobIdParam(raw), this.scope.context) }),
+    cronInspect: async (raw) => {
+      const params = strictParams(raw, ["id", "section", "offset", "limit"]);
+      const id = requireString(params, "id", CRON_OPERATOR_LIMITS.maxJobIdChars);
+      let section: CronInspectSection | undefined;
+      if (params.section !== undefined) {
+        if (typeof params.section !== "string" || !(CRON_INSPECT_SECTIONS as readonly string[]).includes(params.section)) {
+          throw new LocalRequestError("invalid", "section is not accepted");
+        }
+        section = params.section as CronInspectSection;
+      }
+      const offset = params.offset === undefined
+        ? undefined
+        : requireInteger(params, "offset", 0, Number.MAX_SAFE_INTEGER);
+      const limit = params.limit === undefined
+        ? undefined
+        : requireInteger(params, "limit", 1, CRON_INSPECT_LIMITS.operatorMaxChars);
+      try {
+        return await this.cronOperator().inspect(
+          id,
+          {
+            ...(section === undefined ? {} : { section }),
+            ...(offset === undefined ? {} : { offset }),
+            ...(limit === undefined ? {} : { limit }),
+          },
+          this.scope.context,
+        );
+      } catch (error) {
+        if (error instanceof CronOperatorInputError) throw new LocalRequestError("invalid", error.message);
+        throw error;
+      }
+    },
     cronDiagnose: async (raw) => {
       const params = strictParams(raw, ["id", "runTaskId", "scheduledAtMs"]);
       const id = requireString(params, "id", CRON_OPERATOR_LIMITS.maxJobIdChars);

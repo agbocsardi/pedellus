@@ -9,8 +9,16 @@
  */
 import { readFileSync } from "node:fs";
 import type { Context } from "@earendil-works/chord";
-import type { CronScheduleInput, CronWithdrawal } from "./cron.js";
+import type { CronClassifyAction, CronClassifyTree, CronScheduleInput, CronWithdrawal } from "./cron.js";
 import type { CronDiagnosticResult, CronDiagnosticSelector } from "./cron-diagnostics.js";
+import {
+  CRON_INSPECT_DATA_NOTICE,
+  CRON_INSPECT_LIMITS,
+  CRON_INSPECT_SECTIONS,
+  stringifySafeJson,
+  type CronInspectSection,
+  type CronJobInspectReady,
+} from "./cron-inspect.js";
 import { sanitizeTerminalText } from "../terminal/text.js";
 import { CRON_MAX_FIRES_LIMIT, MAX_DATE_MS, parseCronInstant, type CronScheduleRequest } from "./cron-schedule.js";
 import {
@@ -40,6 +48,14 @@ export class CronUsageError extends CliUsageError {
 export type CronCommand =
   | { readonly kind: "list"; readonly offset?: number }
   | { readonly kind: "show"; readonly jobId: string }
+  | {
+      readonly kind: "inspect";
+      readonly jobId: string;
+      readonly section?: CronInspectSection;
+      readonly offset?: number;
+      readonly limit?: number;
+      readonly json?: boolean;
+    }
   | { readonly kind: "diagnose"; readonly jobId: string; readonly selector: CronDiagnosticSelector }
   | { readonly kind: "cancel"; readonly jobId: string }
   | {
@@ -55,7 +71,7 @@ export interface CronInvocation {
   readonly configPath?: string;
 }
 
-const ACTIONS = new Set(["list", "show", "diagnose", "cancel", "create"]);
+const ACTIONS = new Set(["list", "show", "inspect", "diagnose", "cancel", "create"]);
 /** Printable, non-space tokens; the exact length is the host's own limit. */
 const TOKEN = /^[\x21-\x7e]+$/;
 const SECONDS = /^[1-9][0-9]{0,15}$/;
@@ -126,8 +142,14 @@ export function parseCronInvocation(args: readonly string[]): CronInvocation {
       "--classify-file", "--preset", "--name", "--mode", "--at", "--after", "--every", "--cron", "--tz",
       "--event-source", "--event-kind", "--max-fires", "--expires-at", "--on-expire",
     ]
-    : action === "list" ? ["--config", "--offset"] : action === "diagnose" ? ["--config", "--run", "--at"] : ["--config"];
-  const booleanFlags = action === "create" ? ["--silent", "--allow-quiet", "--notify"] : [];
+    : action === "list"
+      ? ["--config", "--offset"]
+      : action === "inspect"
+        ? ["--config", "--section", "--offset", "--limit"]
+        : action === "diagnose" ? ["--config", "--run", "--at"] : ["--config"];
+  const booleanFlags = action === "create"
+    ? ["--silent", "--allow-quiet", "--notify"]
+    : action === "inspect" ? ["--json"] : [];
   const allFlags = new Set([...allowed, ...booleanFlags]);
   const { flags, booleans, positional } = parseCliFlags(rest, {
     valueFlags: allowed,
@@ -146,11 +168,53 @@ export function parseCronInvocation(args: readonly string[]): CronInvocation {
     return { command: { kind: "list", ...(rawOffset === undefined ? {} : { offset: Number(rawOffset) }) },
       ...(configPath === undefined ? {} : { configPath }) };
   }
-  if (action === "show" || action === "cancel" || action === "diagnose") {
+  if (action === "show" || action === "inspect" || action === "cancel" || action === "diagnose") {
     const [jobId, ...extra] = positional;
     if (jobId === undefined || extra.length > 0
       || jobId.length > CRON_OPERATOR_LIMITS.maxJobIdChars || !TOKEN.test(jobId)) {
       throw usage();
+    }
+    if (action === "inspect") {
+      const rawSection = flags.get("--section");
+      let section: CronInspectSection | undefined;
+      if (rawSection !== undefined) {
+        if (!(CRON_INSPECT_SECTIONS as readonly string[]).includes(rawSection)) {
+          throw refused(`--section must be one of ${CRON_INSPECT_SECTIONS.join(", ")}.`);
+        }
+        section = rawSection as CronInspectSection;
+      }
+      const rawOffset = flags.get("--offset");
+      let offset: number | undefined;
+      if (rawOffset !== undefined) {
+        if (!/^[0-9]+$/.test(rawOffset) || !Number.isSafeInteger(Number(rawOffset))) {
+          throw refused("--offset takes a non-negative whole number of characters.");
+        }
+        offset = Number(rawOffset);
+      }
+      if ((section ?? "all") === "all" && offset !== undefined && offset > 0) {
+        throw refused("--offset requires an explicit --section (message, command, check, or classify).");
+      }
+      const rawLimit = flags.get("--limit");
+      let limit: number | undefined;
+      if (rawLimit !== undefined) {
+        if (!/^[1-9][0-9]*$/.test(rawLimit) || !Number.isSafeInteger(Number(rawLimit))
+          || Number(rawLimit) > CRON_INSPECT_LIMITS.operatorMaxChars) {
+          throw refused(`--limit takes a whole number of characters from 1 to ${CRON_INSPECT_LIMITS.operatorMaxChars}.`);
+        }
+        limit = Number(rawLimit);
+      }
+      const json = booleans.has("--json");
+      return {
+        command: {
+          kind: "inspect",
+          jobId,
+          ...(section === undefined ? {} : { section }),
+          ...(offset === undefined ? {} : { offset }),
+          ...(limit === undefined ? {} : { limit }),
+          ...(json ? { json: true } : {}),
+        },
+        ...(configPath === undefined ? {} : { configPath }),
+      };
     }
     if (action === "diagnose") {
       const run = flags.get("--run");
@@ -325,6 +389,166 @@ export function renderCronJob(job: CronOperatorJob): string {
   return lines.join("\n");
 }
 
+function safeInlineText(text: string): string {
+  return sanitizeTerminalText(text).replace(/[\r\n\t]+/g, " ").trim();
+}
+
+function appendLiteralBlock(lines: string[], label: string, text: string, indent: string, extraNote = ""): void {
+  const safe = sanitizeTerminalText(text);
+  const sanitizedNote = safe === text ? "" : " (terminal-sanitized; use --json for exact escapes)";
+  lines.push(`${indent}${label}${extraNote}${sanitizedNote}:`);
+  const blockLines = safe.split("\n");
+  for (const line of blockLines) {
+    lines.push(`${indent}  | ${line}`);
+  }
+}
+
+function renderClassifyActionLines(
+  lines: string[],
+  heading: string,
+  action: CronClassifyAction,
+  indent: string,
+  criterion?: string,
+): void {
+  const detail = action.action === "next"
+    ? `next -> ${safeInlineText(action.node ?? "")}`
+    : action.action === "run" && action.preset !== undefined
+      ? `run (preset: ${safeInlineText(action.preset)})`
+      : action.action;
+  lines.push(`${indent}${heading}: ${detail}`);
+  if (criterion !== undefined) {
+    const safeCriterion = sanitizeTerminalText(criterion);
+    if (safeCriterion.includes("\n")) {
+      appendLiteralBlock(lines, "criterion", criterion, `${indent}  `);
+    } else {
+      const note = safeCriterion === criterion ? "" : " (terminal-sanitized; use --json for exact escapes)";
+      lines.push(`${indent}  criterion${note}: ${safeCriterion}`);
+    }
+  }
+  if (action.action === "run" && action.message !== undefined) {
+    appendLiteralBlock(lines, `message (${action.message.length} chars)`, action.message, `${indent}  `);
+  }
+}
+
+function renderClassifyTreeLines(lines: string[], tree: CronClassifyTree, revoked: boolean): void {
+  const nodeNames = Object.keys(tree.nodes);
+  lines.push(`  classify: start ${safeInlineText(tree.start)}, ${nodeNames.length} node(s)${revoked ? " (revoked)" : ""}`);
+  for (const nodeName of nodeNames) {
+    const node = tree.nodes[nodeName]!;
+    lines.push(`    node ${safeInlineText(nodeName)}:`);
+    const safeQuestion = sanitizeTerminalText(node.question);
+    if (safeQuestion.includes("\n")) {
+      appendLiteralBlock(lines, "question", node.question, "      ");
+    } else {
+      const note = safeQuestion === node.question ? "" : " (terminal-sanitized; use --json for exact escapes)";
+      lines.push(`      question${note}: ${safeQuestion}`);
+    }
+    if (node.minConfidence !== undefined) {
+      lines.push(`      minConfidence: ${node.minConfidence}`);
+    }
+    if (node.fallback !== undefined) {
+      renderClassifyActionLines(lines, "fallback", node.fallback, "      ");
+    }
+    lines.push("      choices:");
+    for (const [label, choice] of Object.entries(node.choices)) {
+      renderClassifyActionLines(lines, `- ${safeInlineText(label)}`, choice, "        ", choice.criterion);
+    }
+  }
+}
+
+/**
+ * Render one complete or paginated cron job definition. With `json: true`, prints exact lossless
+ * JSON with C0/C1/bidi controls escaped as `\uXXXX`; otherwise prints a terminal-sanitized view
+ * with explicit data-only framing and prefixed literal blocks.
+ */
+export function renderCronInspection(result: CronJobInspectReady, json = false): string {
+  if (json) {
+    return stringifySafeJson({ notice: CRON_INSPECT_DATA_NOTICE, ...result }, 2);
+  }
+  const { job } = result;
+  const lines = [
+    `${job.id}  ${safeInlineText(job.name)}`,
+    `  Note: ${CRON_INSPECT_DATA_NOTICE}`,
+    `  origin: ${safeInlineText(job.origin)}`,
+    `  status: ${job.status}`,
+    `  mode: ${job.mode}  intent: ${job.intent}`,
+    `  schedule: ${safeInlineText(job.scheduleText)}`,
+    ...(job.schedule.kind === "cron"
+      ? [`  schedule detail: cron expr ${JSON.stringify(job.schedule.expr)} tz ${JSON.stringify(job.schedule.timeZone)}`]
+      : job.schedule.kind === "every"
+        ? [`  schedule detail: every ${job.schedule.everyMs}ms (anchor ${iso(job.schedule.anchorMs <= MAX_DATE_MS && job.schedule.anchorMs >= 0 ? job.schedule.anchorMs : null)})`]
+        : job.schedule.kind === "event"
+          ? [`  schedule detail: event source ${JSON.stringify(job.schedule.source)}${job.schedule.eventKind === undefined ? "" : ` kind ${JSON.stringify(job.schedule.eventKind)}`}`]
+          : []),
+    `  created: ${iso(job.createdAtMs)}`,
+    `  next: ${iso(job.nextAtMs)}`,
+    ...(job.cancelledAtMs === null ? [] : [`  cancelled: ${iso(job.cancelledAtMs)}`]),
+    ...(job.preset === undefined ? [] : [`  preset: ${safeInlineText(job.preset)}`]),
+    ...(job.timeoutSeconds === undefined ? [] : [`  timeout: ${job.timeoutSeconds}s`]),
+    ...(job.mcpTools === undefined ? [] : [
+      `  mcp tools: ${job.mcpTools.map(safeInlineText).join(", ")}${job.mcpRevoked === true ? " (revoked)" : ""}`,
+    ]),
+    ...(job.shellRevoked === true ? ["  shell: revoked (reschedule explicitly to re-enable)"] : []),
+    `  delivery: ${job.silent ? "silent" : "normal"}${job.allowQuiet ? " (allow [QUIET])" : ""}`,
+    ...(job.route === undefined ? [] : [`  route: ${safeInlineText(job.route.name)} (${job.route.mode})`]),
+    ...(job.maxFires === undefined ? [] : [`  fires: ${job.firesCount ?? 0}/${job.maxFires}`]),
+    ...(job.expiresAtMs === undefined ? [] : [`  expires: ${iso(job.expiresAtMs)} (${job.onExpire ?? "silent"})`]),
+    ...(job.disarmedReason === undefined ? [] : [`  disarmed: ${job.disarmedReason}`]),
+  ];
+
+  if (result.section !== "all") {
+    const slice = result.slice ?? null;
+    if (slice === null) {
+      lines.push(`  ${result.section}: none`);
+      return lines.join("\n");
+    }
+    const end = slice.offset + slice.length;
+    const rangeNote = ` (chars ${slice.offset}..${end} of ${slice.totalChars}${slice.complete ? ", complete" : ""})`;
+    appendLiteralBlock(lines, result.section, slice.text, "  ", rangeNote);
+    if (slice.nextOffset !== null) {
+      lines.push(`  Next page: pedellus cron inspect ${job.id} --section ${result.section} --offset ${slice.nextOffset}`);
+    }
+    return lines.join("\n");
+  }
+
+  const sections = result.sections!;
+  const renderSectionField = (
+    name: "message" | "command" | "check",
+    value: string | undefined,
+  ): void => {
+    const status = sections[name];
+    if (!status.present) return;
+    if (status.included === "none" || value === undefined) {
+      lines.push(`  ${name}: omitted (${status.totalChars} chars). Read: pedellus cron inspect ${job.id} --section ${name} --offset 0`);
+      return;
+    }
+    const partial = status.included === "partial"
+      ? ` (chars 0..${status.returnedChars ?? value.length} of ${status.totalChars}, partial)`
+      : ` (${status.totalChars} chars)`;
+    appendLiteralBlock(lines, name, value, "  ", partial);
+    if (status.nextOffset !== null) {
+      lines.push(`  Next page: pedellus cron inspect ${job.id} --section ${name} --offset ${status.nextOffset}`);
+    }
+  };
+
+  renderSectionField("message", result.message);
+  renderSectionField("command", result.command);
+  renderSectionField("check", result.check);
+
+  if (sections.classify.present) {
+    if (result.classify !== undefined) {
+      renderClassifyTreeLines(lines, result.classify, job.classifierRevoked === true);
+    } else {
+      const summary = job.classifySummary;
+      const summaryText = summary === undefined
+        ? `${sections.classify.totalChars} JSON chars`
+        : `start ${safeInlineText(summary.start)}, ${summary.nodeCount} node(s) [${summary.nodes.map(safeInlineText).join(", ")}], ${summary.totalJsonChars} JSON chars${summary.revoked ? " (revoked)" : ""}`;
+      lines.push(`  classify: omitted (${summaryText}). Read: pedellus cron inspect ${job.id} --section classify --offset 0`);
+    }
+  }
+  return lines.join("\n");
+}
+
 export function renderCronDiagnostic(result: Extract<CronDiagnosticResult, { status: "ready" }>): string {
   const lines = [
     `${result.jobId}  failed run ${result.runTaskId}`,
@@ -385,8 +609,28 @@ export interface CronCommandOptions {
 /** Send one operator request and print its result; throws `CronCommandError` on any refusal. */
 export async function runCronCommand(options: CronCommandOptions): Promise<void> {
   const { client, command, output, context } = options;
-  if (command.kind === "list" || command.kind === "show" || command.kind === "diagnose") {
+  if (command.kind === "list" || command.kind === "show" || command.kind === "inspect" || command.kind === "diagnose") {
     try {
+      if (command.kind === "inspect") {
+        const result = await client.cronInspect(
+          command.jobId,
+          {
+            ...(command.section === undefined ? {} : { section: command.section }),
+            ...(command.offset === undefined ? {} : { offset: command.offset }),
+            ...(command.limit === undefined ? {} : { limit: command.limit }),
+          },
+          context,
+        );
+        if (result.status === "unavailable") {
+          if (result.reason === "not-found") throw refused(`no scheduled job with id ${command.jobId}.`);
+          if (result.reason === "ambiguous") {
+            throw refused(`job ${command.jobId} is recorded more than once; refusing to inspect.`);
+          }
+          throw refused(`cron inspection unavailable: ${result.reason}. Nothing was changed.`);
+        }
+        output.write(`${renderCronInspection(result, command.json === true)}\n`);
+        return;
+      }
       if (command.kind === "diagnose") {
         const result = await client.cronDiagnose(command.jobId, command.selector, context);
         if (result.status === "unavailable") throw refused(`cron diagnostic unavailable: ${result.reason}. Nothing was changed.`);

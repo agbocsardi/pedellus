@@ -341,6 +341,7 @@ origin, owner and cancellation; the command itself schedules nothing:
 ```sh
 pedellus cron list
 pedellus cron show <jobId>
+pedellus cron inspect <jobId> [--section all|message|command|check|classify] [--offset <n>] [--limit <n>] [--json]
 pedellus cron diagnose <jobId> (--run <runTaskId> | --at <iso>)
 pedellus cron cancel <jobId>
 pedellus cron create --origin <sessionKey> --key <requestKey> --after 600 --message "Stretch"
@@ -348,10 +349,16 @@ pedellus cron create --key daily-1 --cron "0 9 * * 1-5" --tz Europe/Budapest \
   --origin telegram:<identity>:chat:<chatId> --message "Morning check"
 ```
 
-`list` and `show` are read-only and cover every currently mapped chat; `list` order is the
+`list`, `show` and `inspect` are read-only and cover every currently mapped chat; `list` order is the
 next occurrence and it names the mapped chat keys an explicit `--origin` can use.
 Listings are bounded to 100 compact rows; follow the printed `list --offset <n>` for the
-next page (a point-in-time view, not a frozen snapshot). Neither command attaches or creates a chat. `diagnose` is also
+next page (a point-in-time view, not a frozen snapshot). `show` prints operational status and
+bounded one-line previews; `inspect` prints the complete live definition of one exact job ID (full
+literal message prompt, shell gates, complete classifier decision tree with per-branch overrides,
+structured schedule, delivery/route/watch settings and revocation flags) as bounded, paginated,
+injection-safe data (with `--json` for lossless `\uXXXX`-escaped JSON and `--section`/`--offset`/`--limit`
+for large jobs), never exposing conversation IDs, credentials, server hashes or transcripts. None of
+these commands attaches or creates a chat. `diagnose` is also
 read-only: for one exact failed occurrence (selected by `--run <runTaskId>` or `--at <iso>`) of a
 background message job it prints the allowlisted failure reason (including pre-check and admission
 failures), final receipt and bounded tool-result metadata, never tool bodies, raw stderr or chat

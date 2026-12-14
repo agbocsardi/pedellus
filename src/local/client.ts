@@ -19,6 +19,7 @@ import type {
 } from "../automation/operator.js";
 import type { CronScheduleInput } from "../automation/cron.js";
 import type { CronDiagnosticResult, CronDiagnosticSelector } from "../automation/cron-diagnostics.js";
+import type { CronInspectOptions, CronJobInspectResult } from "../automation/cron-inspect.js";
 import type { LocalEventEmitResult, LocalEventInput } from "../automation/events.js";
 import type { AppDeviceListing, AppPairingCreated, AppPairingRefusal } from "../channels/app.js";
 import type {
@@ -89,6 +90,7 @@ export interface LocalOperatorClient {
   /** Owner controls for scheduled work: store-wide reads and exact-ID create/cancel. */
   cronList(context: Context, offset?: number): Promise<CronOperatorListing>;
   cronShow(id: string, context: Context): Promise<CronOperatorJob[]>;
+  cronInspect(id: string, options: CronInspectOptions | undefined, context: Context): Promise<CronJobInspectResult>;
   cronDiagnose(id: string, selector: number | CronDiagnosticSelector, context: Context): Promise<CronDiagnosticResult>;
   cronCreate(origin: string, request: CronScheduleInput, context: Context): Promise<CronOperatorCreateOutcome>;
   cronCancel(id: string, context: Context): Promise<CronOperatorCancelOutcome>;
@@ -402,6 +404,30 @@ class LocalGatewayConnection implements LocalSessionClient {
 
   async cronShow(id: string, context: Context): Promise<CronOperatorJob[]> {
     return (await this.call("cronShow", { id }, context)).jobs;
+  }
+
+  async cronInspect(
+    id: string,
+    options: CronInspectOptions | undefined,
+    context: Context,
+  ): Promise<CronJobInspectResult> {
+    const section = options?.section ?? "all";
+    const result = await this.call("cronInspect", {
+      id,
+      ...(options?.section === undefined ? {} : { section: options.section }),
+      ...(options?.offset === undefined ? {} : { offset: options.offset }),
+      ...(options?.limit === undefined ? {} : { limit: options.limit }),
+    }, context);
+    if (result.status === "ready") {
+      if (result.job.id !== id || result.section !== section) {
+        throw new LocalGatewayError("unavailable", "local gateway sent a mismatched cron inspection");
+      }
+      if (section !== "all" && result.slice !== undefined && result.slice !== null
+        && result.slice.offset !== (options?.offset ?? 0)) {
+        throw new LocalGatewayError("unavailable", "local gateway sent a mismatched cron inspection");
+      }
+    }
+    return result;
   }
 
   async cronDiagnose(id: string, selector: number | CronDiagnosticSelector, context: Context): Promise<CronDiagnosticResult> {

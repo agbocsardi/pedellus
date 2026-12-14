@@ -149,11 +149,14 @@ export const COMMANDS: readonly CommandHelp[] = [
   },
   {
     name: "cron",
-    synopsis: "pedellus cron <list|show <jobId>|diagnose <jobId>|cancel <jobId>|create> [options] [--config <path>]",
+    synopsis: "pedellus cron <list|show|inspect|diagnose|cancel|create> [args] [--config <path>]",
     summary: "Inspect and manage scheduled work on this store's mapped chats",
     options: [
       CONFIG_OPTION,
-      { flags: "--offset <n>", text: "list: read the next bounded page at the printed offset." },
+      { flags: "--offset <n>", text: "list/inspect: read the next bounded page at the printed offset (inspect requires --section)." },
+      { flags: "--section <name>", text: "inspect: read all (default), message, command, check, or classify (canonical JSON for paging)." },
+      { flags: "--limit <n>", text: "inspect: maximum characters returned per page (1-256000)." },
+      { flags: "--json", text: "inspect: emit exact lossless JSON (with terminal/bidi controls escaped)." },
       { flags: "--run <taskId>|--at <iso>", text: "diagnose: required exact failed run task from show, or exact occurrence ISO 8601 timestamp from a failure notice; prints its sanitized reason, receipt and run metadata." },
       {
         flags: "--origin <sessionKey>",
@@ -178,12 +181,13 @@ export const COMMANDS: readonly CommandHelp[] = [
       { flags: "--mode background|origin", text: "create: background (default) or in the origin chat." },
     ],
     details: [
-      "list, show and diagnose are read-only owner controls; diagnose never exposes arbitrary chat transcripts or raw tool/provider payloads.",
+      "list, show, inspect and diagnose are read-only owner controls; inspect prints the full literal prompt, shell gates and classifier tree as inert data without exposing internal IDs, credentials or transcripts.",
       "Nothing is scheduled if the origin is not a mapped chat; nothing is re-armed or edited.",
     ],
     examples: [
       "pedellus cron list",
       "pedellus cron show <jobId>",
+      "pedellus cron inspect <jobId> --json",
       "pedellus cron diagnose <jobId> --at 2026-12-13T23:00:00.000Z",
       "pedellus cron cancel <jobId>",
       "pedellus cron create --origin <sessionKey> --key wake-1 --after 600 --message \"Stretch\"",

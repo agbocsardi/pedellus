@@ -11,10 +11,18 @@ import type { Cursor } from "@earendil-works/pi-durable";
 import type { CronOperatorCancelOutcome, CronOperatorCreateOutcome, CronOperatorJob, CronOperatorListing } from "../automation/operator.js";
 import { CRON_OPERATOR_LIMITS } from "../automation/operator.js";
 import { CRON_DIAGNOSTIC_LIMITS, CRON_DIAGNOSTIC_REFUSALS, type CronDiagnosticResult, type CronDiagnosticSelector } from "../automation/cron-diagnostics.js";
+import {
+  CRON_INSPECT_LIMITS,
+  CRON_INSPECT_REFUSALS,
+  CRON_INSPECT_SECTIONS,
+  projectClassifyTree,
+  type CronInspectSection,
+  type CronJobInspectResult,
+} from "../automation/cron-inspect.js";
 import type { LocalEventEmitResult, LocalEventInput } from "../automation/events.js";
 import { sanitizeTerminalText } from "../terminal/text.js";
-import { CRON_MAX_FIRES_LIMIT, MAX_DATE_MS } from "../automation/cron-schedule.js";
-import type { CronScheduleInput } from "../automation/cron.js";
+import { CRON_MAX_FIRES_LIMIT, MAX_DATE_MS, type CronSchedule } from "../automation/cron-schedule.js";
+import type { CronClassifyTree, CronScheduleInput } from "../automation/cron.js";
 import type { BackgroundStatus } from "../background-status.js";
 import type { AppDeviceListing, AppPairingCreated, AppPairingRefusal } from "../channels/app.js";
 import type { AppShortcutCreated, AppShortcutListing, AppShortcutRefusal } from "../channels/app-shortcuts.js";
@@ -144,6 +152,15 @@ export interface LocalProtocolMethods {
   // Store-wide operator controls: reachable without an attach.
   cronList: { params: { readonly offset?: number }; result: CronOperatorListing };
   cronShow: { params: { readonly id: string }; result: { readonly jobs: CronOperatorJob[] } };
+  cronInspect: {
+    params: {
+      readonly id: string;
+      readonly section?: CronInspectSection;
+      readonly offset?: number;
+      readonly limit?: number;
+    };
+    result: CronJobInspectResult;
+  };
   cronDiagnose: {
     params: { readonly id: string } & CronDiagnosticSelector;
     result: CronDiagnosticResult;
@@ -215,7 +232,7 @@ export type LocalResult<M extends LocalMethod> = LocalProtocolMethods[M]["result
 
 /** Requests served on the private socket without an attach; everything else needs one. */
 export const LOCAL_OPERATOR_METHODS = Object.freeze([
-  "cronList", "cronShow", "cronDiagnose", "cronCreate", "cronCancel", "eventEmit",
+  "cronList", "cronShow", "cronInspect", "cronDiagnose", "cronCreate", "cronCancel", "eventEmit",
   "appPair", "appDevices", "appRevoke", "appShortcutAdd", "appShortcutList", "appShortcutRevoke",
 ] as const satisfies readonly LocalMethod[]);
 
@@ -405,6 +422,130 @@ function cronDiagnostic(value: unknown): CronDiagnosticResult {
   }
   if (result.status !== "ready") unexpected(what);
   return { status: "ready", ...cronDiagnosticReady(result, what) };
+}
+
+const boundedText = (maxChars: number): Decoder<string> => (value, what) =>
+  typeof value === "string" && value.length <= maxChars ? value : unexpected(what);
+
+const cronScheduleWire: Decoder<CronSchedule> = (value, what) => {
+  const record = resultObject(value, what);
+  switch (record.kind) {
+    case "at":
+      return { kind: "at", at: anyInt(record.at, what) };
+    case "every":
+      return { kind: "every", everyMs: integer(1)(record.everyMs, what), anchorMs: anyInt(record.anchorMs, what) };
+    case "cron":
+      return { kind: "cron", expr: identifier(500)(record.expr, what), timeZone: identifier(200)(record.timeZone, what) };
+    case "event": {
+      const source = identifier(64)(record.source, what);
+      const eventKind = optional(identifier(64))(record.eventKind, what);
+      return eventKind === undefined ? { kind: "event", source } : { kind: "event", source, eventKind };
+    }
+    default:
+      unexpected(what);
+  }
+};
+
+const cronInspectClassifyWire: Decoder<CronClassifyTree> = (value, what) => {
+  const tree = projectClassifyTree(value);
+  if (tree === undefined) unexpected(what);
+  return tree;
+};
+
+const cronInspectSectionStatus = shape({
+  present: bool,
+  totalChars: integer(0),
+  included: oneOf(["none", "partial", "full"] as const),
+  offset: optional(integer(0)),
+  returnedChars: optional(integer(0)),
+  nextOffset: nullable(integer(0)),
+});
+
+const cronInspectTextSlice = shape({
+  offset: integer(0),
+  length: integer(0, CRON_INSPECT_LIMITS.operatorMaxChars),
+  totalChars: integer(0),
+  nextOffset: nullable(integer(0)),
+  complete: bool,
+  text: boundedText(CRON_INSPECT_LIMITS.operatorMaxChars),
+});
+
+const trueFlag: Decoder<true | undefined> = (value) => value === true ? true : undefined;
+
+const cronInspectMetadata = shape({
+  id: jobIdText,
+  origin: sessionKeyText,
+  name: boundedText(CRON_INSPECT_LIMITS.maxNameChars),
+  status: jobStatus,
+  mode: oneOf(["background", "origin"] as const),
+  intent: oneOf(["message", "digest", "command", "notify"] as const),
+  schedule: cronScheduleWire,
+  scheduleText: boundedText(1_000),
+  createdAtMs: cronTimestamp,
+  nextAtMs: cronTimestamp,
+  cancelledAtMs: cronTimestamp,
+  preset: optional(boundedText(CRON_OPERATOR_LIMITS.maxNameChars)),
+  timeoutSeconds: optional(integer(1, 600)),
+  mcpTools: optional(arrayOf(identifier(120), 16)),
+  mcpRevoked: trueFlag,
+  shellRevoked: trueFlag,
+  classifierRevoked: trueFlag,
+  silent: bool,
+  allowQuiet: bool,
+  route: optional(shape({
+    name: identifier(64),
+    mode: oneOf(["probe", "direct"] as const),
+  })),
+  maxFires: optional(integer(1, CRON_MAX_FIRES_LIMIT)),
+  firesCount: optional(integer(0)),
+  expiresAtMs: optional(placedAt),
+  onExpire: optional(oneOf(["silent", "notify"] as const)),
+  disarmedReason: optional(oneOf(["max_fires", "expired"] as const)),
+  classifySummary: optional(shape({
+    start: identifier(40),
+    nodeCount: integer(1, 16),
+    nodes: arrayOf(identifier(40), 16),
+    totalJsonChars: integer(1),
+    revoked: bool,
+  })),
+});
+
+function cronInspection(value: unknown): CronJobInspectResult {
+  const what = "cron inspection";
+  const result = resultObject(value, what);
+  if (result.status === "unavailable") {
+    return { status: "unavailable", reason: oneOf(CRON_INSPECT_REFUSALS)(result.reason, what) };
+  }
+  if (result.status !== "ready") unexpected(what);
+  const section = oneOf(CRON_INSPECT_SECTIONS)(result.section, what);
+  const complete = bool(result.complete, what);
+  const job = cronInspectMetadata(result.job, what);
+  if (section === "all") {
+    const sections = shape({
+      message: cronInspectSectionStatus,
+      command: cronInspectSectionStatus,
+      check: cronInspectSectionStatus,
+      classify: cronInspectSectionStatus,
+    })(result.sections, what);
+    const message = optional(boundedText(CRON_INSPECT_LIMITS.operatorMaxChars))(result.message, what);
+    const command = optional(boundedText(CRON_INSPECT_LIMITS.operatorMaxChars))(result.command, what);
+    const check = optional(boundedText(CRON_INSPECT_LIMITS.operatorMaxChars))(result.check, what);
+    const classify = optional(cronInspectClassifyWire)(result.classify, what);
+    return {
+      status: "ready",
+      section,
+      complete,
+      job,
+      sections,
+      ...(message === undefined ? {} : { message }),
+      ...(command === undefined ? {} : { command }),
+      ...(check === undefined ? {} : { check }),
+      ...(classify === undefined ? {} : { classify }),
+    };
+  }
+  const slice = nullable(cronInspectTextSlice)(result.slice, what);
+  if (slice !== null && slice.text.length !== slice.length) unexpected(what);
+  return { status: "ready", section, complete, job, slice };
 }
 
 /** A task summary a job view may carry; `null` means the task does not exist, and a task that
@@ -624,6 +765,7 @@ export const LOCAL_RESULT_CHECKS: { readonly [M in LocalMethod]: (value: unknown
   },
   // One exact job id can be recorded under several origins, so the producer caps nothing here.
   cronShow: (value: unknown) => shape({ jobs: arrayOf(cronJobView) })(value, "job listing"),
+  cronInspect: (value: unknown) => cronInspection(value),
   cronDiagnose: (value: unknown) => cronDiagnostic(value),
   cronCreate: (value: unknown) => cronCreateOutcome(value, "job result"),
   cronCancel: (value: unknown) => cronCancelOutcome(value, "job result"),

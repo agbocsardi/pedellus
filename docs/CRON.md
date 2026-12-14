@@ -1,7 +1,7 @@
 # Cron: deterministic timer plus finite run
 
 This replaces the parked recurring-task foundation. The opt-in `cron` config installs it in the
-gateway together with a model-callable `cron` tool (`add`/`list`/`remove`); chat conversations have
+gateway together with a model-callable `cron` tool (`add`/`list`/`inspect`/`remove`); chat conversations have
 no scheduling command, while the owner's terminal has [`pedellus cron`](#operator-controls).
 Calendar expressions and IANA time zones are schedule math; parsing user text or ISO datetimes
 stays outside. A normal settlement, isolated or origin, is also queued in a
@@ -32,6 +32,8 @@ Files:
 - `src/automation/pipeline.ts` — the shared gate pipeline: the guarded shell gate, the classifier
   decision tree, and the replay fences that keep a restart from replaying either.
 - `src/automation/cron-tool.ts` — the model-facing `cron` tool.
+- `src/automation/cron-inspect.ts` — shared read-only, bounded, paginated full job-definition
+  inspection (`pedellus cron inspect` and `cron` tool `action: "inspect"`).
 - `src/automation/operator.ts`, `src/automation/operator-cli.ts` — the owner's `pedellus cron`
   console and its request vocabulary.
 - `src/automation/events.ts` — bounded local push events: validation, untrusted framing, and the
@@ -290,9 +292,9 @@ Known consequences, all deliberate and documented in APP.md:
   <id>. Check Main's cron list before retrying.` A `remove` in the caller's own (unredirected) chat
   still gets the foundation's own error text, as it always did.
 
-### Cross-chat list and remove
+### Cross-chat list, inspect and remove
 
-`list` and `remove` address every current mapped ordinary chat on every channel, not only the
+`list`, `inspect` and `remove` address every current mapped ordinary chat on every channel, not only the
 caller's. The host hands the tool `chats`: the gateway's mapped chat sessions, each kept only when
 the registry names it an origin session (`cronOwner`) under exactly that key. Each chat's jobs are
 read and cancelled under that chat's own recorded owner, never the caller's, so ownership records are
@@ -301,7 +303,21 @@ unchanged and a job stays in, runs in and delivers to the chat that created it.
 - `list` prints one group per chat with jobs, headed `== chat <session key>`; the calling chat's own
   target comes first, marked `(this chat)` (or `(Main, where this chat's jobs go)` in a side thread).
   A chat whose jobs cannot be read gets one fixed line instead of hiding the others. With no jobs
-  anywhere it answers `No scheduled jobs in any chat.`
+  anywhere it answers `No scheduled jobs in any chat.` `list` keeps entries compact and omits raw
+  prompts, shell source text and classifier trees.
+- `inspect` reads the complete live definition of one exact `job_id` (across the same mapped ordinary
+  chats, refusing an ID recorded more than once): full literal `message`, `command`/`check`, the
+  complete `classify` decision tree including every node's question, choices, criteria,
+  `minConfidence`, `fallback`, and per-branch `message`/`preset` overrides, plus schedule, preset,
+  `mcpTools`, delivery (`silent`, `allowQuiet`, `route`), revocation flags and watch lifecycle. It
+  returns compact terminal-safe JSON carrying an explicit inert-data notice (`dataOnly: true`) so
+  stored prompts and classifier text are treated strictly as data for inspection and never as
+  instructions for the current turn. Output is strictly bounded (default 24,000 chars, max 32,000
+  chars, hard 48 KiB UTF-8 JSON ceiling — safely under the tool's 64 KiB / 1,000-line limit) with
+  surrogate-safe section paging (`section: "all" | "message" | "command" | "check" | "classify"`,
+  `offset`, `limit`) so large prompts or max-size classifier trees are never silently truncated.
+  Internal fields (`conversationId`, `mcpServers` hashes, `classifierModelKey`, `idempotencyKey`),
+  transcripts, run checkpoints, shell outputs and raw storage errors are never exposed.
 - `remove` tries the calling chat's own target first, then looks for the ID in every other chat. It
   cancels only when exactly one chat holds it (`Cancelled <id> (<name>) in chat <key>.`); two matches
   refuse, an unreadable chat with no match answers `Could not look up scheduled job <id>. Nothing was
@@ -867,6 +883,7 @@ runtime decision stays in the one owner process:
 ```sh
 pedellus cron list
 pedellus cron show <jobId>
+pedellus cron inspect <jobId> [--section all|message|command|check|classify] [--offset <n>] [--limit <n>] [--json]
 pedellus cron diagnose <jobId> (--run <runTaskId> | --at <iso>)
 pedellus cron cancel <jobId>
 pedellus cron create --origin <sessionKey> --key <requestKey> --after 600 --message "Stretch"
@@ -881,11 +898,24 @@ pedellus cron create --key daily-1 --cron "0 9 * * 1-5" --tz Europe/Budapest \
   automation, task-owned, forked or root conversation is never an origin. `--origin` may name any
   currently mapped chat, including a Telegram chat (its exact key is printed by `list`),
   and is required. An unmapped key is refused and schedules nothing. Operator commands do not attach or create a chat.
-- **`list` and `show` are read-only and store-wide.** `list` reports every job every legitimate
+- **`list`, `show` and `inspect` are read-only and store-wide.** `list` reports every job every legitimate
   origin owns, ordered by the next occurrence in pages of 100 compact rows. Follow the printed
   `list --offset <n>` to read further pages; concurrent changes can shift these point-in-time
   pages. It names currently mapped chats so an explicit `--origin` can be given. `show` is
-  one exact job ID; its message preview is limited to 300 characters. Neither reads a transcript or calls a model.
+  one exact job ID with operational task/fault pointers and one-line previews capped at 300 characters.
+  `inspect` reads the complete live definition of one exact job ID across currently mapped ordinary
+  chats (verifying exact owner match, uniqueness, and live origin mapping): full literal `message`,
+  `command`/`check`, the complete `classify` tree with every node's question, choices, criteria,
+  `minConfidence`, `fallback`, and per-branch `message`/`preset` overrides, plus exact structured
+  schedule, preset, `mcpTools`, revocation flags, delivery (`silent`, `allowQuiet`, `route`) and
+  watch lifecycle. Human-readable output frames the definition as inert stored data, sanitizes
+  terminal/bidi controls, and prefixes every literal line with `| ` so stored content cannot forge
+  headers; `--json` emits lossless JSON with C0/C1/bidi controls escaped as `\uXXXX`. Large jobs
+  page deterministically without splitting surrogate pairs via `--section message|command|check|classify`
+  and `--offset`/`--limit` (default 128,000 chars, max 256,000 chars). Internal IDs
+  (`conversationId`, `idempotencyKey`), server identity hashes (`mcpServers`), `classifierModelKey`,
+  transcripts, credentials and raw storage exceptions are never returned. None of `list`, `show` or
+  `inspect` reads a transcript, mutates state or calls a model.
 - **`diagnose` reads one explicitly selected failed occurrence.** It takes the job ID and either the
   exact run task ID that `show` prints (`--run <id>`) or the exact ISO 8601 occurrence timestamp
   from a failure notice (`--at <iso>`); there is no "latest failure", conversation or entry
@@ -957,9 +987,10 @@ pedellus cron create --key daily-1 --cron "0 9 * * 1-5" --tz Europe/Budapest \
   `cancel` says the
   cancellation may already be recorded and points at `cron show` before any retry. The command never
   reports a made-up result.
-- There is no bulk operation, run-now, re-arm, schedule editing or direct SQL path, and this
-  surface (including `diagnose`) is not a model tool. With `cron.enabled` false the gateway exposes none of it and the
-  command refuses with one fixed message.
+- There is no bulk operation, run-now, re-arm, schedule editing or direct SQL path, and `diagnose`
+  and the local operator commands are not model tools (the model-facing `cron` tool separately
+  exposes `add`, `list`, `inspect`, and `remove` for authenticated mapped chats). With `cron.enabled`
+  false the gateway exposes none of it and the command refuses with one fixed message.
 
 Jobs are stored in their origin's document and are never deleted, so `cron list` also shows
 cancelled and finished jobs and grows with the store's history. A job whose origin conversation is

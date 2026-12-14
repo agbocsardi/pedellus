@@ -194,8 +194,10 @@ export interface Gateway {
    */
   readonly cronOutbox: CronDeliveryOutbox;
   /**
-   * Local-owner scheduling controls: create, list, show, diagnose and cancel. `diagnose` reads
-   * one explicitly selected failed background occurrence; never expose it as a model/channel tool.
+   * Local-owner scheduling controls: create, list, show, inspect, diagnose and cancel. `inspect`
+   * returns one exact live job's bounded full definition without internal IDs, hashes or
+   * transcripts; `diagnose` reads one explicitly selected failed background occurrence and is never
+   * exposed as a model/channel tool.
    * Present only when cron is enabled. Every origin is resolved through the host's current mapped
    * ordinary chat sessions, and the owner is derived from that validated key, so a caller can name
    * a chat but never supply a conversation ID or an owner record. It exposes no schedule editing,
