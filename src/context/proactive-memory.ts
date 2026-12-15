@@ -10,8 +10,8 @@ import { journalEvent } from "../observability.js";
 import { preparedContextReplay } from "../recovery/prepared.js";
 import { loadMemoryContext, type MemoryTopicEntry } from "./memory.js";
 
-type Topic = Pick<MemoryTopicEntry, "path" | "description">;
-type Decision = { topics: { path: string; probability: number }[]; needsHistoryRecall: boolean };
+type Topic = Pick<MemoryTopicEntry, "path" | "description" | "updatedAt">;
+type Decision = { topics: { path: string; probability: number; updatedAt?: string }[]; needsHistoryRecall: boolean };
 type Settings = Required<ProactiveMemoryConfig>;
 type SelectionMetrics = { topicGate?: number; historyGate?: number; topTopicProb?: number };
 const EMPTY: Decision = { topics: [], needsHistoryRecall: false };
@@ -162,8 +162,11 @@ export function selectProactiveMemory(
 export function formatProactiveMemoryHint(decision: Decision, historyEnabled = true): string | undefined {
   const lines: string[] = [];
   if (decision.topics.length > 0) {
-    lines.push("Possible topic notes: " + decision.topics.map(({ path, probability }) =>
-      `${JSON.stringify(path).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")} (${Math.round(probability * 100)}%)`).join(", "));
+    lines.push("Possible topic notes: " + decision.topics.map(({ path, probability, updatedAt }) => {
+      const escaped = JSON.stringify(path).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+      const meta = updatedAt ? `${Math.round(probability * 100)}%, updated ${updatedAt}` : `${Math.round(probability * 100)}%`;
+      return `${escaped} (${meta})`;
+    }).join(", "));
   }
   if (historyEnabled && decision.needsHistoryRecall) {
     lines.push("Consider checking prior conversations with memory_search or memory_browse.");
@@ -289,7 +292,14 @@ export function createProactiveMemoryExtension(options: ProactiveMemoryOptions):
       }, { signal, telemetry: context.telemetry }), deadline);
       if (result.stopReason === "stop") {
         const selected = selectProactiveMemoryWithMetrics(questions, result.answers, settings);
-        decision = selected.decision;
+        const updatedByPath = new Map(topics.map((topic) => [topic.path, topic.updatedAt]));
+        decision = {
+          ...selected.decision,
+          topics: selected.decision.topics.map((topic) => {
+            const updatedAt = updatedByPath.get(topic.path);
+            return updatedAt === undefined ? topic : { ...topic, updatedAt };
+          }),
+        };
         metrics = selected.metrics;
       } else {
         journalEvent("gateway.proactiveMemory.unclassified", { reason: "classifier_not_stopped" });

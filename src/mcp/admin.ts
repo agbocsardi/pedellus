@@ -564,7 +564,7 @@ export function createMcpAdmin(options: McpAdminOptions): McpAdmin {
           // A configuration write or login is an external effect; an interrupted call is never rerun.
           replay: "unsafe",
           description:
-            "MCP server management, directly executed for this authenticated owner chat. `status` reports " +
+            "Use when the owner asks to inspect, add, update, log in/out of, or remove MCP server integrations for this chat. `status` reports " +
             "configured servers and any login waiting for a callback. `add` writes or updates one server entry " +
             "and activates it now; `login` starts an OAuth login and sends its one-time URL directly to this " +
             "owner surface; `logout` deletes a stored grant; `remove` deletes an entry. A stdio command runs as " +

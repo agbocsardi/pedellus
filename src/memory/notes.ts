@@ -23,9 +23,16 @@ const FILES_PER_PASS = 32;
 const TTL = 10 * 60_000;
 const MAX_SNAPSHOTS = 48;
 const MAX_METADATA_CHARS = 1_048_576;
-type Note = { path: string; identity: string; fingerprint?: string; description?: string; matched?: boolean };
+type Note = { path: string; identity: string; updatedAt?: string; fingerprint?: string; description?: string; matched?: boolean };
 type Snapshot = { id: string; secret: string; root: string; authority: string; key: string; notes: Note[]; position: number; unreadable: number; expires: number };
-type NoteRead = { fingerprint: string; description: string; matched: boolean; content: string; total: number };
+type NoteRead = { fingerprint: string; description: string; matched: boolean; content: string; total: number; updatedAt?: string };
+
+function formatUpdatedDate(mtimeMs: bigint): string | undefined {
+  const ms = Number(mtimeMs);
+  if (!Number.isFinite(ms)) return undefined;
+  const date = new Date(ms);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString().slice(0, 10);
+}
 
 function fail(message: string): never { throw new Error(message); }
 function validPath(path: unknown): path is string {
@@ -185,7 +192,8 @@ async function readNote(root: string, path: string, options: { expectedIdentity?
     if (identity(await handle.stat({ bigint: true })) !== identity(before)) fail("Note changed while reading");
     if (options.metadata && !metadataDone && lineBuffer) line(lineBuffer);
     if (!descriptionValue) descriptionValue = inHeader && firstHeading ? firstHeading : "(missing description)";
-    return { fingerprint: digest.digest("hex"), description: descriptionValue, matched, content, total };
+    const updatedAt = formatUpdatedDate(before.mtimeMs);
+    return { fingerprint: digest.digest("hex"), description: descriptionValue, matched, content, total, ...(updatedAt === undefined ? {} : { updatedAt }) };
   } finally { await handle.close(); }
 }
 function coverage(complete: boolean, unreadable: number, undated: number, extra: Record<string, unknown> = {}): MemoryCoverage { return { complete, unreadable, undated, ...extra }; }
@@ -225,7 +233,7 @@ export function createNotesBackend(): MemoryBackend {
       const note = snapshot.notes[snapshot.position]!;
       try {
         const read = await readNote(root, note.path, { expectedIdentity: note.identity, ...(mode === "search" && query.query !== undefined ? { term: query.query } : {}), metadata: true });
-        Object.assign(note, { fingerprint: read.fingerprint, description: read.description, matched: read.matched });
+        Object.assign(note, { fingerprint: read.fingerprint, description: read.description, matched: read.matched, ...(read.updatedAt === undefined ? {} : { updatedAt: read.updatedAt }) });
       } catch { snapshot.unreadable++; }
     }
     if (snapshot.position < snapshot.notes.length) return { hits: [], cursor: next(snapshot, 0), complete: false, phase: "preparing", coverage: coverage(false, snapshot.unreadable, snapshot.position, { capturedNotes: snapshot.notes.length, processedNotes: snapshot.position }), freshness: { source: "filesystem", manifest: "frozen" } };
@@ -233,7 +241,7 @@ export function createNotesBackend(): MemoryBackend {
     if (query.order === "newest") notes = notes.slice().reverse();
     const limit = Math.min(query.limit ?? 20, 100), batch = notes.slice(index, index + limit), position = index + batch.length;
     const complete = position >= notes.length;
-    const hits: MemoryHit[] = batch.map((note) => ({ ref: encodeRef({ version: 1, storeId: scope.storeId, kind: "note", path: note.path, fingerprint: note.fingerprint! }), source: { target: "notes", path: note.path }, time: { from: null, to: null, undated: 1 }, excerpt: note.description!.slice(0, 600), preview: true, coverage: coverage(true, 0, 1, { excerpt: "description" }) }));
+    const hits: MemoryHit[] = batch.map((note) => ({ ref: encodeRef({ version: 1, storeId: scope.storeId, kind: "note", path: note.path, fingerprint: note.fingerprint! }), source: { target: "notes", path: note.path }, time: { from: null, to: null, undated: 1 }, ...(note.updatedAt === undefined ? {} : { updatedAt: note.updatedAt }), excerpt: note.description!.slice(0, 600), preview: true, coverage: coverage(true, 0, 1, { excerpt: "description" }) }));
     return { hits, ...(complete ? {} : { cursor: next(snapshot, position) }), complete, coverage: coverage(snapshot.unreadable === 0, snapshot.unreadable, snapshot.notes.length, { capturedNotes: snapshot.notes.length, matchedNotes: notes.length }), freshness: { source: "filesystem", manifest: "frozen", order: query.order === "newest" ? "path-descending" : "path-ascending", matching: "literal Unicode lowercase by code point; no locale or normalization" } };
   }
   return {
@@ -242,6 +250,7 @@ export function createNotesBackend(): MemoryBackend {
     async read(query, ref, scope): Promise<MemoryReadPage> {
       prune(); const { root, authority } = scopeIdentity(scope);
       if (query.view !== undefined) fail("view applies only to episodes and summaries");
+      if (query.radius !== undefined && query.radius > 0) fail("radius applies only to message and tool references");
       if (ref.kind !== "note" || !validPath(ref.path) || !ref.fingerprint) fail("Note reference is invalid");
       let offset = 0, readId: string | undefined;
       if (query.cursor) {
@@ -265,7 +274,7 @@ export function createNotesBackend(): MemoryBackend {
         saved.expires = Date.now() + TTL;
         cursor = encodeToken({ id: readId, offset: nextOffset, signature: hash({ secret: saved.secret, offset: nextOffset }) });
       }
-      return { ref: query.ref, content: result.content, complete, ...(cursor ? { cursor } : {}), coverage: coverage(true, 0, 1, { resourceChars: result.total, fingerprint: "verified" }) };
+      return { ref: query.ref, content: result.content, complete, ...(cursor ? { cursor } : {}), ...(result.updatedAt === undefined ? {} : { updatedAt: result.updatedAt }), coverage: coverage(true, 0, 1, { resourceChars: result.total, fingerprint: "verified", ...(result.updatedAt === undefined ? {} : { updatedAt: result.updatedAt }) }) };
     },
     close() { snapshots.clear(); reads.clear(); },
   };

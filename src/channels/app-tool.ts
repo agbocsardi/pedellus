@@ -105,8 +105,8 @@ export function createAppTool(options: AppToolOptions): { readonly extension: Ex
     // The host re-authorizes every call against its own thread state; Code Mode adds no grant.
     callers: ["model", "tools"],
     description:
-      "Deliver one workspace file into this app thread; ordinary answers are delivered " +
-      "automatically. action=send attaches any regular workspace file (at most " +
+      "Use when you need to deliver a workspace file or interactive HTML/SVG artifact into this app thread " +
+      "(ordinary text answers are delivered automatically). action=send attaches any regular workspace file (at most " +
       `${APP_LIMITS.uploadBytes / (1024 * 1024)} MiB) with an optional caption; images and audio show inline. ` +
       `action=artifact delivers one .html, .htm or .svg file (at most ${APP_LIMITS.artifactBytes / (1024 * 1024)} MiB) ` +
       "as a sandboxed artifact with an optional title. Paths must stay inside the configured workspace: " +

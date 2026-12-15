@@ -96,7 +96,9 @@ function selectedPart(entry: EntryRecord, ref: MemoryRef) {
   return { part, projection };
 }
 function pageSize(limit: number | undefined): number { return limit === undefined ? MAX_PAGE : Math.min(MAX_PAGE, limit); }
-function binding(ref: MemoryRef, view: "summary" | "transcript"): string { return hash({ ref, view }); }
+function binding(ref: MemoryRef, view: "summary" | "transcript", radius = 0): string {
+  return radius > 0 ? hash({ ref, view, radius }) : hash({ ref, view });
+}
 function scopeSession(scope: MemoryScope, key: string) {
   const session = scope.sessions.find((item) => item.sessionKey === key);
   if (!session) throw new TypeError(ERROR);
@@ -121,13 +123,71 @@ export function createHistoryReader(host: MemoryHost): { read: MemoryBackend["re
       if (!sessionKey) throw new TypeError(ERROR);
       scopeSession(scope, sessionKey);
       const maxChars = pageSize(query.limit);
-      const refBinding = binding(ref, view);
+      const radius = query.radius ?? 0;
+      const refBinding = binding(ref, view, radius);
 
       if (ref.kind === "message" || ref.kind === "tool") {
         if (view !== "transcript" || ref.entryId === undefined) throw new TypeError(ERROR);
         const entry = await exact(host, sessionKey, ref.entryId, context);
         if (ref.fingerprint !== undefined && entryFingerprint(entry) !== ref.fingerprint) throw new TypeError(ERROR);
         const { part, projection } = selectedPart(entry, ref);
+        if (radius > 0) {
+          const scanCap = Math.min(SCAN_LIMIT, radius * 4 + 16);
+          const beforeEntries: EntryRecord[] = [];
+          if (ref.entryId > 1) {
+            const page = await host.entries(sessionKey, { maxEntryId: (ref.entryId - 1) as never, order: "descending" }, scanCap, undefined, context);
+            for (const candidate of page.items) {
+              if (isReset(candidate)) break;
+              if (projectEntry(candidate).parts.length > 0) {
+                beforeEntries.push(candidate);
+                if (beforeEntries.length >= radius) break;
+              }
+            }
+            beforeEntries.reverse();
+          }
+          const afterEntries: EntryRecord[] = [];
+          {
+            const page = await host.entries(sessionKey, { minEntryId: (ref.entryId + 1) as never, order: "ascending" }, scanCap, undefined, context);
+            for (const candidate of page.items) {
+              if (isReset(candidate)) break;
+              if (projectEntry(candidate).parts.length > 0) {
+                afterEntries.push(candidate);
+                if (afterEntries.length >= radius) break;
+              }
+            }
+          }
+          const windowEntries = [...beforeEntries, entry, ...afterEntries];
+          const items: unknown[] = [];
+          let unreadable = 0, undated = 0, omittedNonText = 0;
+          for (const item of windowEntries) {
+            const proj = item.id === entry.id ? projection : projectEntry(item);
+            unreadable += proj.malformed;
+            omittedNonText += proj.omittedNonText;
+            for (const p of proj.parts) {
+              if (p.timestamp === null) undated++;
+              const isSelected = item.id === entry.id && (
+                (ref.kind === "message" && p.kind === "message" && p.messageIndex === ref.messageIndex)
+                || (ref.kind === "tool" && p.kind === "tool" && p.toolOrdinal === ref.blockIndex)
+              );
+              const base = (p.value && typeof p.value === "object") ? p.value as Record<string, unknown> : { value: p.value };
+              items.push({ ...base, ...(isSelected ? { selected: true } : {}) });
+            }
+          }
+          const serialized = canonicalJSON(items);
+          const windowHash = hash(windowEntries.map((item) => [item.id, entryFingerprint(item)]));
+          const state = query.cursor === undefined ? undefined : parseCursor(query.cursor, key);
+          const offset = state?.offset ?? 0;
+          if (state && (state.mode !== "part" || state.binding !== refBinding || state.scope !== scopeKey(scope)
+            || state.session !== sessionKey || state.start !== ref.entryId || state.high !== ref.entryId
+            || state.anchor !== windowHash || state.entry !== ref.entryId || state.part !== radius)) throw new TypeError(ERROR);
+          const sliced = sliceText(serialized, offset, maxChars);
+          const complete = sliced.nextOffset === undefined;
+          const next = complete ? undefined : makeCursor({ v: 1, mode: "part", binding: refBinding, scope: scopeKey(scope), session: sessionKey,
+            start: ref.entryId, high: ref.entryId, anchor: windowHash, entry: ref.entryId, part: radius, offset: sliced.nextOffset!, emitted: true }, key);
+          return { ref: query.ref, view, content: sliced.content, ...(next ? { cursor: next } : {}), complete,
+            coverage: { complete: true, pageComplete: complete, unreadable, undated, omittedNonText,
+              windowEntries: windowEntries.length, radius, projection: "surrounding episode window; user/assistant/tool text only" } };
+        }
         const serialized = canonicalJSON(part.value);
         const state = query.cursor === undefined ? undefined : parseCursor(query.cursor, key);
         const offset = state?.offset ?? 0;
@@ -142,6 +202,8 @@ export function createHistoryReader(host: MemoryHost): { read: MemoryBackend["re
           coverage: { complete: true, pageComplete: complete, unreadable: projection.malformed, undated: part.timestamp === null ? 1 : 0,
             omittedNonText: projection.omittedNonText, projection: "selected message/tool text only" } };
       }
+
+      if (radius > 0) throw new TypeError(ERROR);
 
       const start = ref.episodeStart;
       if (start === undefined) throw new TypeError(ERROR);

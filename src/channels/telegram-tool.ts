@@ -165,10 +165,9 @@ export function createTelegramTool(options: TelegramToolOptions): { readonly ext
     // and task-id binding remain the authority; Code Mode adds no grant.
     callers: ["model", "tools"],
     description:
-      "Interact with this conversation's authenticated Telegram private chat. Ordinary answers are " +
-      "already delivered automatically, so use this tool only for a native reply, a reaction, or a " +
-      "workspace file upload when the schema offers one; the substantive answer must still be ordinary " +
-      "turn text. action=targets lists recent observed message ids. Never guess an id: use one listed by " +
+      "Use when you need a native Telegram reply, reaction, or workspace file upload (when offered) in this private chat; " +
+      "ordinary text answers are already delivered automatically and the substantive answer must still be ordinary turn text. " +
+      "action=targets lists recent observed message ids. Never guess an id: use one listed by " +
       "targets or named in the current context. If an action's outcome is unknown, do not retry it or " +
       "reword it, because a repeat may deliver the effect twice.",
     parameters: telegramParameters(fileSend),

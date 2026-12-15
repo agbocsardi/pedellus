@@ -82,15 +82,35 @@ function validateFilters(query: MemoryQuery, scope: MemoryScope): void {
 }
 function searchQuery(query: MemoryQuery, mode: "parts" | "episodes", cursor?: unknown) {
   const text = query.query;
+  const order = query.order ?? "relevance";
   return mode === "episodes"
-    ? { ...(text === undefined ? {} : { text }), limit: 20, ...(cursor === undefined ? {} : { cursor: cursor as never }) }
-    : { ...(text === undefined ? {} : { text }), scope: query.target === "tools" ? "tools" as const : "messages" as const, limit: 20, ...(cursor === undefined ? {} : { cursor: cursor as never }) };
+    ? { ...(text === undefined ? {} : { text }), order, operators: true, limit: 20, ...(cursor === undefined ? {} : { cursor: cursor as never }) }
+    : { ...(text === undefined ? {} : { text }), scope: query.target === "tools" ? "tools" as const : "messages" as const, order, operators: true, limit: 20, ...(cursor === undefined ? {} : { cursor: cursor as never }) };
 }
 
 export function createHistorySearcher(host: MemoryHost): { search: MemoryBackend["search"]; close(): void } {
   const states = new Map<string, SearchState>();
   const byToken = new Map<string, SearchState>();
   async function search(query: MemoryQuery, scope: MemoryScope, context: Context): Promise<MemoryPage> {
+    if (query.target === "sql") {
+      if (!host.sql) throw new Error("SQL memory queries are not available on this host");
+      const res = await host.sql(query.query!, scope, query.limit, context);
+      return {
+        hits: [],
+        complete: res.truncated !== true,
+        coverage: res.coverage,
+        freshness: res.freshness,
+        sql: {
+          mode: res.mode,
+          ...(res.columns === undefined ? {} : { columns: res.columns }),
+          ...(res.rows === undefined ? {} : { rows: res.rows }),
+          ...(res.rowCount === undefined ? {} : { rowCount: res.rowCount }),
+          ...(res.truncated === undefined ? {} : { truncated: res.truncated }),
+          ...(res.views === undefined ? {} : { views: res.views }),
+          diagnosticsEnabled: res.diagnosticsEnabled,
+        },
+      };
+    }
     clean(states, byToken); validateFilters(query, scope);
     const episodes = episodeFilters(query, scope);
     const filter = query.filter;

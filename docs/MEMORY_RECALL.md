@@ -12,10 +12,8 @@ contract; see [legacy history implementation and evidence](./HISTORY.md).
 
 ## Search and browse
 
-`memory_search` requires `target` and non-empty `query`; `memory_browse` requires
-`target` and does not accept `query`. Both accept `filter`, `limit` (1–100 hits),
-and an opaque `cursor`. Browse also accepts `order: "oldest" | "newest"`; search
-does not. Both model-facing tools default to 8 hits; direct gateway SDK calls default
+`memory_search` requires `target` (`notes`, `episodes`, `messages`, `tools`, or `sql`) and non-empty `query`; `memory_browse` requires `target` (`notes`, `episodes`, `messages`, or `tools`) and does not accept `query`. Both accept `filter`, `limit` (1–100 hits; 1–200 rows for `sql`),
+and an opaque `cursor` (not used by `sql`). Browse accepts `order: "oldest" | "newest"`; search on `messages`, `tools`, and `episodes` accepts `order: "relevance" | "newest" | "oldest"` (default `"relevance"`, using SQLite FTS5 `bm25()`) and safe FTS5 operators (`"exact phrase"`, `OR`, `AND`, `NOT`, `NEAR(a b, N)`, `prefix*`, balanced parentheses). Plain words with no operators keep last-term prefix matching. Both model-facing tools default to 8 hits (50 rows for `sql`); direct gateway SDK calls default
 to 20. A continuation
 repeats the same target, query/filter and mode, adding the returned cursor.
 
@@ -103,17 +101,40 @@ modify refs; pass them back unchanged.
 
 ```ts
 memory_read({ "ref": "<hit.ref>" })
+memory_read({ "ref": "<hit.ref>", "radius": 2 })
 memory_read({ "ref": "<hit.ref>", "view": "transcript", "limit": 8000 })
 memory_read({ "ref": "<hit.ref>", "cursor": "<previous-page.cursor>", "limit": 8000 })
 ```
 
 `view` is `summary` or `transcript` and applies to episode/summary refs; notes and
-individual message/tool refs are read in their natural view. Reads return lossless
+individual message/tool refs are read in their natural view. For `message` and `tool`
+refs, `radius` (`0–10`, default `0`) returns up to `radius` displayable entries before
+and after the hit within the same episode (stopping at `pi.reset` boundaries) and marks
+the matched hit with `selected: true`. Reads return lossless
 pages of the selected text resource or canonical JSON transcript, 2–8,000
-characters each, with a cursor when more remains. Continue with the same ref and
+characters each, with a cursor when more remains. Note hits and reads also report
+filesystem `updatedAt` (`YYYY-MM-DD`) separately from conversation `time`. Continue with the same ref and
 view. Page `complete` means that enumeration/read is exhausted; coverage has its
 own completeness and reports unreadable and undated sources separately from
 freshness.
+
+## Scoped read-only SQL (`target: "sql"`)
+
+`memory_search({ target: "sql", query: "DESCRIBE" })` lists the available scoped views
+and sanitized sample rows. Passing a single read-only `SELECT` (or `WITH ... SELECT`)
+statement runs against an ephemeral `:memory:` SQLite connection with `nanobot-history-index.sqlite`
+attached read-only (`mode=ro`), `PRAGMA query_only = ON`, `enableDefensive(true)`, and a
+`setAuthorizer()` policy allowing only `SELECT`, reads through the scoped views, and pure
+read-only functions (blocking writes, `PRAGMA`, `ATTACH`, raw tables, `sqlite_master`, and
+`RECURSIVE` CTEs).
+
+- **Mapped-chat views (all authorized callers):** `sessions`, `episodes`, `messages`, `tools`
+  (strictly filtered to the caller's mapped-chat scope; no raw `conversation_id`).
+- **Owner-only diagnostic views (foreground owner chats only, never workers or cron runs):**
+  `durable_tasks` and `durable_errors`, attached read-only (`mode=ro`) from Durable's SQLite
+  store for inspecting task, cron, subagent, and tool-result failures without blocking writes.
+
+SQL results return `{ hits: [], complete, coverage, freshness, sql: { mode, columns?, rows?, rowCount?, truncated?, views?, diagnosticsEnabled } }`.
 
 ## Snapshot, freshness, and notes
 

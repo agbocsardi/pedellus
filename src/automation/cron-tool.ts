@@ -325,9 +325,8 @@ export function createCronTool(options: CronToolOptions): CronTool {
   const tool = defineTool({
     name: CRON_TOOL_NAME,
     description:
-      "Schedule recurring or one-shot work for this conversation. Use it when the user asks you to " +
-      "do something later, repeatedly, or on a calendar schedule (reminders, daily checks, periodic " +
-      "reports, or guarded shell watchdogs). Actions: `add` creates a job; " +
+      "Use when the user asks you to schedule reminders, recurring checks, periodic reports, or guarded shell watchdogs—" +
+      "or to list, inspect, or cancel scheduled jobs. Actions: `add` creates a job; " +
       "`list` shows the jobs of every chat on every channel (grouped by chat), their status and next run; " +
       "`inspect` returns the complete live definition of one exact `job_id` (full literal message prompt, " +
       "shell command/check, full classifier decision tree with per-branch overrides, schedule, preset, " +

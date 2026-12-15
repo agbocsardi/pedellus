@@ -59,11 +59,10 @@ export function createAskUserTool(options: AskUserToolOptions): { readonly exten
     // Only the model asks; a Code Mode script has no business starting an owner interaction.
     callers: ["model"],
     description:
-      "Ask the owner of this authenticated chat one or more genuine decisions and end this turn. The question is " +
-      "delivered to that owner's live surface as interactive choices. The owner's answer arrives later as a " +
-      "separate follow-up message; it is never available in this tool result. Use only for real decisions that " +
-      "need the owner: never for credentials, secrets, routine confirmations, or status you could check " +
-      "yourself. If the owner can reasonably proceed without an answer, do not ask.",
+      "Use when you hit a genuine decision that needs the owner's input as interactive choices and should end this turn. " +
+      "The question is delivered to the owner's live surface; their answer arrives later as a separate follow-up message, " +
+      "never in this tool result. Never use for credentials, secrets, routine confirmations, or status you could check " +
+      "yourself. If you can reasonably proceed without an answer, do not ask.",
     parameters: Type.Object({
       questions: Type.Array(Type.Object({
         question: Type.String({

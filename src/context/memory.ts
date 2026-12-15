@@ -94,6 +94,8 @@ export interface MemoryTopicEntry {
   readonly description: string;
   /** Body length after frontmatter, in Unicode code points (Python `len`). */
   readonly bodyChars: number;
+  /** Filesystem last-modified UTC date (`YYYY-MM-DD`), when available. */
+  readonly updatedAt?: string;
 }
 
 export interface MemoryContextRequest {
@@ -398,10 +400,17 @@ function parseEntry(content: string): { description: string; bodyChars: number }
  * ancestor below the root is opened without following a symlink, so a
  * symlinked `memory/` or `memory/system/` is refused instead of read through.
  */
+function formatUpdatedDate(mtimeMs: bigint): string | undefined {
+  const ms = Number(mtimeMs);
+  if (!Number.isFinite(ms)) return undefined;
+  const date = new Date(ms);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString().slice(0, 10);
+}
+
 async function readManifestEntry(
   root: FileHandle,
   path: string,
-): Promise<{ description: string; bodyChars: number }> {
+): Promise<{ description: string; bodyChars: number; updatedAt?: string }> {
   const segments = path.split("/");
   const name = segments.pop()!;
   const opened: FileHandle[] = [];
@@ -411,8 +420,10 @@ async function readManifestEntry(
       parent = await openPinned(parent, segment, DIRECTORY_FLAGS, path, fileError);
       opened.push(parent);
     }
-    const { buffer } = await readPinnedFile(parent, name, path, fileError);
-    return parseEntry(decodeUtf8(buffer, () => new MemoryContextFileError("encoding", path)));
+    const { buffer, stat } = await readPinnedFile(parent, name, path, fileError);
+    const parsed = parseEntry(decodeUtf8(buffer, () => new MemoryContextFileError("encoding", path)));
+    const updatedAt = formatUpdatedDate(stat.mtimeMs);
+    return updatedAt === undefined ? parsed : { ...parsed, updatedAt };
   } finally {
     for (const handle of opened.reverse()) await handle.close().catch(() => undefined);
   }
@@ -432,7 +443,7 @@ function composeManifest(
     "# Memory Tree",
     "Files marked loaded are already included in context. Other files are topic memories; use their descriptions to decide what may be relevant.",
     ...entries.map((entry) =>
-      `- \`${entry.path}\` (${entry.state}, ${entry.bodyChars} chars): ${entry.description}`),
+      `- \`${entry.path}\` (${entry.state}, ${entry.bodyChars} chars${entry.updatedAt ? `, updated ${entry.updatedAt}` : ""}): ${entry.description}`),
   ];
   if (skipped > 0) {
     lines.push(`- \u2026 ${skipped} memory files skipped (unreadable, changed, or not valid UTF-8)`);
@@ -506,7 +517,7 @@ export async function loadMemoryContext(request: MemoryContextRequest): Promise<
 
     for (const path of shown) {
       const isLoaded = loaded.has(path);
-      let parsed: { description: string; bodyChars: number };
+      let parsed: { description: string; bodyChars: number; updatedAt?: string };
       try {
         parsed = await readManifestEntry(root, path);
       } catch (error) {
@@ -524,6 +535,7 @@ export async function loadMemoryContext(request: MemoryContextRequest): Promise<
         state: isLoaded ? "loaded" : "topic",
         description: parsed.description,
         bodyChars: parsed.bodyChars,
+        ...(parsed.updatedAt === undefined ? {} : { updatedAt: parsed.updatedAt }),
       }));
     }
   } finally {

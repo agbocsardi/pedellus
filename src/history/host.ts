@@ -23,6 +23,7 @@ import { createDigestSource, type DigestSource } from "./digestion.js";
 import type { DigestRunLimits } from "./digest-limits.js";
 import { EpisodeDoc, createEpisodeCatalog, type EpisodeCatalog, type HistoryEpisode } from "./episodes.js";
 import { createHistoryIndex, HISTORY_INDEX_LIMITS, historyIndexPath, type HistoryIndex, type HistorySession } from "./index.js";
+import { runMemorySqlQuery } from "./sql-query.js";
 import { EPISODE_SUMMARY_QUEUE_LIMITS, EpisodeSummaryDoc, episodeSummaryKey } from "./summary-queue.js";
 import { createEpisodeSummaries, type EpisodeSummaries } from "./summary-task.js";
 import { normalizeReadySummary, readEpisodeDocument, type HistorySummaryView } from "./summary-view.js";
@@ -390,6 +391,7 @@ export async function openHistoryHost(options: HistoryHostOptions, parts: Histor
         storeId: storeIdentity.storeId,
         workspaceRoot,
         memoryFiles: options.memoryFiles,
+        diagnosticsAllowed: !worker && !scheduledRun,
         sessions: mapped.map((session) => ({
           sessionKey: session.sessionKey,
           conversationId: session.conversationId,
@@ -407,6 +409,25 @@ export async function openHistoryHost(options: HistoryHostOptions, parts: Histor
     },
     search: (query, ctx) => methods.historySearch(query, ctx),
     searchSummaries: (query, ctx) => methods.historySummarySearch(query, ctx),
+    async sql(sql, scope, limit, ctx) {
+      // Run one bounded reconciliation pass so the derived index is current and coverage/freshness are honest.
+      const sync = await methods.historySearch({ limit: 1 }, ctx);
+      return runMemorySqlQuery({
+        indexPath: historyIndexPath(options.dbPath),
+        durablePath: options.dbPath,
+        scope,
+        sql,
+        ...(limit === undefined ? {} : { limit }),
+        coverage: {
+          complete: sync.coverage.complete,
+          unreadable: sync.coverage.malformedEntries + sync.coverage.malformedMessages,
+          undated: 0,
+          pendingEntries: sync.coverage.pendingEntries,
+          indexedEntries: sync.coverage.indexedEntries,
+        },
+        freshness: { index: sync.coverage },
+      });
+    },
   };
   const memoryService = options.historyEnabled
     ? createMemoryService(memoryHost, { notes: createNotesBackend(), history: createHistoryBackend(memoryHost) })

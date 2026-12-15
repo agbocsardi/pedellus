@@ -209,8 +209,8 @@ test("empty memoryFiles loads system bodies and the topic tree through refresh a
     for (const marker of ["AGENTS-AUTO", "SOUL-AUTO", "USER-AUTO", "SYSTEM_BODY"]) {
       assert.equal(first.split(marker).length - 1, 1, marker);
     }
-    assert.match(first, /- `memory\/system\/now\.md` \(loaded, \d+ chars\): Current priorities/);
-    assert.match(first, /- `memory\/topic\.md` \(topic, \d+ chars\): Topic description/);
+    assert.match(first, /- `memory\/system\/now\.md` \(loaded, \d+ chars, updated \d{4}-\d{2}-\d{2}\): Current priorities/);
+    assert.match(first, /- `memory\/topic\.md` \(topic, \d+ chars, updated \d{4}-\d{2}-\d{2}\): Topic description/);
     assert.doesNotMatch(first, /TOPIC_BODY_NOT_IN_PROMPT|memory\/system\/empty\.md/);
     assert.equal(first.split("# Memory Tree").length - 1, 1);
     assert.equal(first.split("- `memory/system/now.md`").length - 1, 1);

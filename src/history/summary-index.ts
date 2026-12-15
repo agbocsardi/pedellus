@@ -13,6 +13,7 @@ import type { ConversationId, EntryId } from "@earendil-works/pi-durable";
 import type { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { isRecord } from "./transcript.js";
 import { HISTORY_SUMMARY_READ_LIMITS, type HistorySummaryView } from "./summary-view.js";
+import { compileFtsQuery } from "./fts-query.js";
 import {
   HISTORY_INDEX_LIMITS,
   SHA256_HEX,
@@ -88,6 +89,8 @@ export interface HistorySummaryCursor {
   readonly lastStartEntryId: number;
   readonly lastConversationId: number;
   readonly lastFingerprint: string;
+  /** BM25 score of the boundary row when `order === "relevance"`. */
+  readonly lastScore?: number;
 }
 
 export interface HistorySummaryQuery {
@@ -97,6 +100,10 @@ export interface HistorySummaryQuery {
    * is not substring matching.
    */
   readonly text?: string;
+  /** Result ordering: `newest` (default), `oldest`, or `relevance` (BM25, text queries only). */
+  readonly order?: "relevance" | "newest" | "oldest";
+  /** Enable safe FTS5 operators (`"phrase"`, `OR`, `AND`, `NOT`, `NEAR(...)`, `prefix*`). */
+  readonly operators?: boolean;
   readonly limit?: number;
   readonly cursor?: HistorySummaryCursor;
 }
@@ -231,6 +238,7 @@ interface SummaryRow {
   readonly source_truncated_entries: number;
   readonly coverage_complete: number;
   readonly fingerprint: string;
+  readonly rank_score?: number;
 }
 
 interface SummaryWrite {
@@ -264,8 +272,10 @@ interface SummarySweepState {
 
 interface ParsedSummaryQuery {
   readonly normalizedText: string;
-  readonly terms: readonly string[];
+  readonly ftsMatch?: string;
   readonly browsing: boolean;
+  readonly order: "relevance" | "newest" | "oldest";
+  readonly operators: boolean;
   readonly limit: number;
   readonly querySha256: string;
   readonly cursor?: HistorySummaryCursor;
@@ -273,7 +283,7 @@ interface ParsedSummaryQuery {
 
 function readSummaryQuery(query: unknown): ParsedSummaryQuery {
   if (!isRecord(query)) throw new TypeError("History summary query must be an object");
-  const allowed = new Set(["text", "limit", "cursor"]);
+  const allowed = new Set(["text", "order", "operators", "limit", "cursor"]);
   for (const key of Object.keys(query)) {
     if (!allowed.has(key)) throw new TypeError(`History summary query has an unsupported field: ${key}`);
   }
@@ -285,6 +295,20 @@ function readSummaryQuery(query: unknown): ParsedSummaryQuery {
   if ([...normalizedText].length > HISTORY_SUMMARY_LIMITS.maxQueryChars) {
     throw new TypeError(`History summary text must be at most ${HISTORY_SUMMARY_LIMITS.maxQueryChars} characters`);
   }
+  const rawOperators = query.operators;
+  if (rawOperators !== undefined && typeof rawOperators !== "boolean") {
+    throw new TypeError("History summary operators flag must be a boolean");
+  }
+  const operators = rawOperators ?? false;
+  const rawOrder = query.order;
+  if (rawOrder !== undefined && rawOrder !== "relevance" && rawOrder !== "newest" && rawOrder !== "oldest") {
+    throw new TypeError("History summary order must be relevance, newest or oldest");
+  }
+  const order: "relevance" | "newest" | "oldest" = rawOrder ?? "newest";
+  const browsing = normalizedText.length === 0;
+  if (browsing && order === "relevance") {
+    throw new TypeError("History summary relevance order requires non-empty search text");
+  }
   const rawLimit = query.limit;
   if (rawLimit !== undefined && (!Number.isSafeInteger(rawLimit) || (rawLimit as number) < 1)) {
     throw new TypeError("History summary limit must be a positive safe integer");
@@ -294,14 +318,27 @@ function readSummaryQuery(query: unknown): ParsedSummaryQuery {
     HISTORY_SUMMARY_LIMITS.maxPageSize,
   );
   const cursor = query.cursor === undefined ? undefined : readSummaryCursor(query.cursor);
-  const terms = queryTerms(normalizedText).slice(0, HISTORY_SUMMARY_LIMITS.maxQueryTerms);
+  if (cursor !== undefined) {
+    if (order === "relevance" && cursor.lastScore === undefined) {
+      throw new TypeError("History summary cursor lastScore is required for relevance order");
+    }
+    if (order !== "relevance" && cursor.lastScore !== undefined) {
+      throw new TypeError("History summary cursor lastScore is only valid for relevance order");
+    }
+  }
+  const compiled = compileFtsQuery(normalizedText, { operators });
+  const hashPayload = order === "newest" && !operators
+    ? ["summaries", normalizedText]
+    : ["summaries", normalizedText, order, operators];
   return {
     normalizedText,
-    terms,
-    browsing: normalizedText.length === 0,
+    ...(compiled.match === undefined ? {} : { ftsMatch: compiled.match }),
+    browsing,
+    order,
+    operators,
     limit,
     // The action is part of the digest, so a raw-search cursor cannot be replayed as a summary cursor.
-    querySha256: sha256(JSON.stringify(["summaries", normalizedText])),
+    querySha256: sha256(JSON.stringify(hashPayload)),
     ...(cursor === undefined ? {} : { cursor }),
   };
 }
@@ -310,7 +347,7 @@ function readSummaryCursor(value: unknown): HistorySummaryCursor {
   if (!isRecord(value)) throw new TypeError("History summary cursor must be an object");
   const allowed = new Set([
     "version", "querySha256", "generation", "mappingSha256", "snapshotSummaryId", "snapshotRows",
-    "lastSummaryId", "lastStartEntryId", "lastConversationId", "lastFingerprint",
+    "lastSummaryId", "lastStartEntryId", "lastConversationId", "lastFingerprint", "lastScore",
   ]);
   for (const key of Object.keys(value)) {
     if (!allowed.has(key)) throw new TypeError(`History summary cursor has an unsupported field: ${key}`);
@@ -334,6 +371,9 @@ function readSummaryCursor(value: unknown): HistorySummaryCursor {
   if (typeof value.lastFingerprint !== "string" || !SHA256_HEX.test(value.lastFingerprint)) {
     throw new TypeError("History summary cursor fingerprint is invalid");
   }
+  if (value.lastScore !== undefined && (typeof value.lastScore !== "number" || !Number.isFinite(value.lastScore))) {
+    throw new TypeError("History summary cursor lastScore is invalid");
+  }
   return {
     version: 1,
     querySha256: value.querySha256,
@@ -345,6 +385,7 @@ function readSummaryCursor(value: unknown): HistorySummaryCursor {
     lastStartEntryId: value.lastStartEntryId as number,
     lastConversationId: value.lastConversationId as number,
     lastFingerprint: value.lastFingerprint,
+    ...(value.lastScore === undefined ? {} : { lastScore: value.lastScore }),
   };
 }
 
@@ -1115,49 +1156,84 @@ async function querySummaries(
   cursor: HistorySummaryCursor | undefined,
 ): Promise<SummaryRow[]> {
   const conversationPlaceholders = conversationIds.map(() => "?").join(",");
-  const keyset = cursor === undefined
-    ? ""
-    : "AND (s.start_entry_id < ? OR (s.start_entry_id = ? AND s.conversation_id < ?))";
-  const filter = `
+  const baseFilter = `
       AND s.conversation_id IN (${conversationPlaceholders})
-      AND s.summary_id <= ?
-      ${keyset}`;
-  // Placeholder order follows the SQL: conversation IDs, then the snapshot watermark, then the keyset.
-  const seat = [
-    ...conversationIds,
-    snapshotSummaryId,
-    ...(cursor === undefined
-      ? []
-      : [cursor.lastStartEntryId, cursor.lastStartEntryId, cursor.lastConversationId]),
-    query.limit + 1,
-  ];
+      AND s.summary_id <= ?`;
   const columns = `
     s.summary_id, s.conversation_id, s.start_entry_id, s.end_entry_id, s.reset_entry_id,
     s.summarizer_version, s.title, s.body_length, s.truncated, s.completed_at_ms,
     s.source_entries, s.source_messages, s.source_tool_results, s.source_truncated_entries,
     s.coverage_complete, s.fingerprint`;
+  if (!query.browsing && query.ftsMatch === undefined) return [];
   if (query.browsing) {
+    const asc = query.order === "oldest";
+    const keyset = cursor === undefined
+      ? ""
+      : asc
+        ? "AND (s.start_entry_id > ? OR (s.start_entry_id = ? AND s.conversation_id > ?))"
+        : "AND (s.start_entry_id < ? OR (s.start_entry_id = ? AND s.conversation_id < ?))";
+    const seat = [
+      ...conversationIds,
+      snapshotSummaryId,
+      ...(cursor === undefined ? [] : [cursor.lastStartEntryId, cursor.lastStartEntryId, cursor.lastConversationId]),
+      query.limit + 1,
+    ];
     return db.all<SummaryRow>(
       `SELECT ${columns}, substr(s.body, 1, ?) AS excerpt
          FROM history_summaries s
-        WHERE 1 = 1${filter}
-        ORDER BY s.start_entry_id DESC, s.conversation_id DESC
+        WHERE 1 = 1${baseFilter}
+          ${keyset}
+        ORDER BY s.start_entry_id ${asc ? "ASC" : "DESC"}, s.conversation_id ${asc ? "ASC" : "DESC"}
         LIMIT ?`,
       HISTORY_SUMMARY_LIMITS.excerptChars,
       ...seat,
     );
   }
-  const lastTerm = query.terms.length - 1;
-  const match = query.terms.map((term, index) => {
-    const quoted = `"${term.replaceAll('"', '""')}"`;
-    return index === lastTerm ? `${quoted}*` : quoted;
-  }).join(" ");
+  const match = query.ftsMatch!;
+  if (query.order === "relevance") {
+    const keyset = cursor === undefined
+      ? ""
+      : "AND (bm25(history_summary_fts, 2.0, 1.0) > ? OR (bm25(history_summary_fts, 2.0, 1.0) = ? AND (s.start_entry_id < ? OR (s.start_entry_id = ? AND s.conversation_id < ?))))";
+    const seat = [
+      ...conversationIds,
+      snapshotSummaryId,
+      ...(cursor === undefined ? [] : [cursor.lastScore!, cursor.lastScore!, cursor.lastStartEntryId, cursor.lastStartEntryId, cursor.lastConversationId]),
+      query.limit + 1,
+    ];
+    return db.all<SummaryRow>(
+      `SELECT ${columns},
+              bm25(history_summary_fts, 2.0, 1.0) AS rank_score,
+              snippet(history_summary_fts, 1, '[', ']', '…', ?) AS excerpt
+         FROM history_summary_fts
+         JOIN history_summaries s ON s.summary_id = history_summary_fts.rowid
+        WHERE history_summary_fts MATCH ?${baseFilter}
+          ${keyset}
+        ORDER BY bm25(history_summary_fts, 2.0, 1.0) ASC, s.start_entry_id DESC, s.conversation_id DESC
+        LIMIT ?`,
+      HISTORY_SUMMARY_LIMITS.snippetTokens,
+      match,
+      ...seat,
+    );
+  }
+  const asc = query.order === "oldest";
+  const keyset = cursor === undefined
+    ? ""
+    : asc
+      ? "AND (s.start_entry_id > ? OR (s.start_entry_id = ? AND s.conversation_id > ?))"
+      : "AND (s.start_entry_id < ? OR (s.start_entry_id = ? AND s.conversation_id < ?))";
+  const seat = [
+    ...conversationIds,
+    snapshotSummaryId,
+    ...(cursor === undefined ? [] : [cursor.lastStartEntryId, cursor.lastStartEntryId, cursor.lastConversationId]),
+    query.limit + 1,
+  ];
   return db.all<SummaryRow>(
     `SELECT ${columns}, snippet(history_summary_fts, 1, '[', ']', '…', ?) AS excerpt
        FROM history_summary_fts
        JOIN history_summaries s ON s.summary_id = history_summary_fts.rowid
-      WHERE history_summary_fts MATCH ?${filter}
-      ORDER BY s.start_entry_id DESC, s.conversation_id DESC
+      WHERE history_summary_fts MATCH ?${baseFilter}
+        ${keyset}
+      ORDER BY s.start_entry_id ${asc ? "ASC" : "DESC"}, s.conversation_id ${asc ? "ASC" : "DESC"}
       LIMIT ?`,
     HISTORY_SUMMARY_LIMITS.snippetTokens,
     match,
@@ -1398,6 +1474,7 @@ export async function searchSummaryIndex(
         lastStartEntryId: lastRow.start_entry_id,
         lastConversationId: lastRow.conversation_id,
         lastFingerprint: lastRow.fingerprint,
+        ...(query.order === "relevance" && typeof lastRow.rank_score === "number" ? { lastScore: lastRow.rank_score } : {}),
       };
     }
     return {

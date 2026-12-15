@@ -1,0 +1,251 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
+import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
+import { parseConfig } from "../dist/config.js";
+import { loadMemoryContext } from "../dist/context/memory.js";
+import { formatProactiveMemoryHint } from "../dist/context/proactive-memory.js";
+import { compileFtsQuery } from "../dist/history/fts-query.js";
+import { openGateway } from "../dist/runtime.js";
+
+function extractMemoryOutput(request, toolName) {
+  const messages = request.messages ?? [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg.role === "toolResult" && msg.toolName === toolName) {
+      const text = msg.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+      return { isError: Boolean(msg.isError), text, json: msg.isError ? undefined : JSON.parse(text) };
+    }
+  }
+  return undefined;
+}
+
+async function openFixture(t, responses, extraConfig = {}) {
+  const dir = await mkdtemp(join(tmpdir(), "pedellus-recall-upgrades-"));
+  const workspace = join(dir, "workspace");
+  const dataDir = join(dir, "data");
+  await mkdir(join(workspace, "memory", "projects"), { recursive: true });
+  await mkdir(dataDir, { recursive: true });
+
+  const requests = [];
+  let responseIndex = 0;
+  const models = createModels();
+  const faux = fauxProvider({
+    provider: "fixture",
+    models: [{ id: "synthetic", name: "Synthetic", contextWindow: 128_000, maxTokens: 4_096 }],
+  });
+  models.setProvider(faux.provider);
+  const dispatch = (ctx) => {
+    requests.push(ctx);
+    faux.setResponses([dispatch]);
+    const next = responses[responseIndex++];
+    if (typeof next === "function") return next(ctx, requests);
+    if (next !== undefined) return next;
+    return fauxAssistantMessage("Done");
+  };
+  faux.setResponses([dispatch]);
+  const config = parseConfig({
+    workspace,
+    dataDir,
+    model: { provider: "fixture", modelId: "synthetic" },
+    episodeSummary: { enabled: false },
+    ...extraConfig,
+  });
+  const context = withAbortSignal(AbortSignal.timeout(20_000), BACKGROUND_CONTEXT);
+  const gateway = await openGateway(config, context, { models });
+  t.after(async () => {
+    await gateway.close(BACKGROUND_CONTEXT).catch(() => undefined);
+    await rm(dir, { recursive: true, force: true });
+  });
+  return { dir, workspace, dataDir, gateway, context, requests };
+}
+
+async function sendTurn(gateway, sessionKey, text, context) {
+  const conv = await gateway.conversationFor(sessionKey, context);
+  const sub = await conv.submit({ type: "input", content: text }, context);
+  assert.equal((await sub.wait(context)).status, "done");
+  return conv;
+}
+
+test("wiki recency indicator surfaces mtime in memory context, proactive hints, and notes recall", async (t) => {
+  const { workspace, gateway, context, requests } = await openFixture(t, [
+    fauxAssistantMessage([fauxToolCall("memory_search", { target: "notes", query: "homelab" }, { id: "note-s" })], { stopReason: "toolUse" }),
+    (ctx) => {
+      const search = extractMemoryOutput(ctx, "memory_search");
+      const ref = search.json.hits[0].ref;
+      return fauxAssistantMessage([fauxToolCall("memory_read", { ref }, { id: "note-r" })], { stopReason: "toolUse" });
+    },
+    fauxAssistantMessage("Read note"),
+  ]);
+
+  const notePath = join(workspace, "memory", "projects", "homelab.md");
+  await writeFile(notePath, "---\ndescription: Homelab topology\n---\nNUC + Tailscale setup.\n", "utf8");
+  const fixedDate = new Date("2026-11-03T12:00:00.000Z");
+  await utimes(notePath, fixedDate, fixedDate);
+
+  const loaded = await loadMemoryContext({ workspaceRoot: workspace });
+  assert.equal(loaded.entries.length, 1);
+  assert.equal(loaded.entries[0].updatedAt, "2026-11-03");
+  assert.match(loaded.manifest, /memory\/projects\/homelab\.md` \(topic, \d+ chars, updated 2026-11-03\): Homelab topology/);
+
+  const hint = formatProactiveMemoryHint({
+    topics: [{ path: "memory/projects/homelab.md", probability: 0.84, updatedAt: "2026-11-03" }],
+    needsHistoryRecall: false,
+  });
+  assert.match(hint, /"memory\/projects\/homelab\.md" \(84%, updated 2026-11-03\)/);
+
+  await sendTurn(gateway, "cli:main", "find homelab note", context);
+  const searchOut = extractMemoryOutput(requests[1], "memory_search");
+  assert.equal(searchOut.isError, false);
+  assert.equal(searchOut.json.hits[0].updatedAt, "2026-11-03");
+  const readOut = extractMemoryOutput(requests[2], "memory_read");
+  assert.equal(readOut.isError, false);
+  assert.equal(readOut.json.updatedAt, "2026-11-03");
+});
+
+test("FTS5 query compiler supports phrases, OR, NOT, NEAR, prefix, and rejects invalid syntax", () => {
+  assert.equal(compileFtsQuery("deployment rollback", { operators: true }).match, '"deployment" "rollback"*');
+  assert.equal(compileFtsQuery('"blue bottle" OR espresso', { operators: true }).match, '"blue bottle" OR "espresso"');
+  assert.equal(compileFtsQuery('NEAR(homelab tailscale, 5) NOT legacy', { operators: true }).match, 'NEAR("homelab" "tailscale", 5) NOT "legacy"');
+  assert.equal(compileFtsQuery("deploy* (prod OR stage)", { operators: true }).match, '"deploy"* ( "prod" OR "stage" )');
+  assert.throws(() => compileFtsQuery('"unclosed', { operators: true }), /unclosed quote/i);
+  assert.throws(() => compileFtsQuery("OR leading", { operators: true }), /missing a left-hand term/i);
+  assert.throws(() => compileFtsQuery("(unbalanced", { operators: true }), /unbalanced parentheses/i);
+  assert.throws(() => compileFtsQuery("NEAR(onlyone)", { operators: true }), /at least two terms/i);
+});
+
+test("BM25 relevance ranking, FTS5 operators, and windowed memory_read(radius) stop at episode boundaries", async (t) => {
+  const { gateway, context, requests } = await openFixture(t, [
+    // 1. Seed episode 1 (old high-signal message + surrounding turns)
+    fauxAssistantMessage("Episode 1 intro reply"),
+    fauxAssistantMessage("Noted: Blue Bottle coffee espresso ritual"),
+    fauxAssistantMessage("Episode 1 outro reply"),
+    // 2. Seed episode 2 (newer noisy long message mentioning coffee once + separate watchdog turn)
+    fauxAssistantMessage("Episode 2 noisy ack"),
+    fauxAssistantMessage("Watchdog status ok"),
+    // 3. Turn 5: run BM25 relevance search, newest search, FTS5 OR search, and windowed read
+    fauxAssistantMessage([
+      fauxToolCall("memory_search", { target: "messages", query: "blue bottle" }, { id: "bm25-1" }),
+      fauxToolCall("memory_search", { target: "messages", query: "blue bottle", order: "newest" }, { id: "newest-1" }),
+      fauxToolCall("memory_search", { target: "messages", query: '"blue bottle" OR "watchdog"' }, { id: "fts-or" }),
+    ], { stopReason: "toolUse" }),
+    (ctx) => {
+      const bm25 = extractMemoryOutput(ctx, "memory_search");
+      // Pick the ref from bm25-1 tool result specifically
+      const bm25Res = ctx.messages.find((m) => m.role === "toolResult" && m.toolCallId === "bm25-1");
+      const parsed = JSON.parse(bm25Res.content.map((p) => p.text).join(""));
+      const oldHit = parsed.hits.find((h) => h.excerpt.toLowerCase().includes("ritual") || h.excerpt.toLowerCase().includes("early"));
+      assert.ok(oldHit, `expected old hit in ${JSON.stringify(parsed.hits)}`);
+      assert.ok(bm25);
+      return fauxAssistantMessage([
+        fauxToolCall("memory_read", { ref: oldHit.ref, radius: 2 }, { id: "win-read" }),
+      ], { stopReason: "toolUse" });
+    },
+    fauxAssistantMessage("All recall checks complete"),
+  ]);
+
+  // Episode 1
+  await sendTurn(gateway, "cli:main", "Episode 1 opening line before preference", context);
+  await sendTurn(gateway, "cli:main", "Blue Bottle blue bottle if out early for coffee", context);
+  await sendTurn(gateway, "cli:main", "Episode 1 closing line after preference", context);
+
+  // Reset -> closes Episode 1, opens Episode 2
+  const conv = await gateway.conversationFor("cli:main", context);
+  await conv.reset(undefined, context);
+
+  // Episode 2: newer, much longer filler mentioning "blue bottle" once + separate "watchdog" message
+  const filler = "ordinary filler sentence about unrelated daily errands ".repeat(30);
+  await sendTurn(gateway, "cli:main", `${filler} blue bottle once ${filler}`, context);
+  await sendTurn(gateway, "cli:main", "watchdog check on homelab", context);
+
+  // Turn 5: execute searches + windowed read
+  await sendTurn(gateway, "cli:main", "run recall probes", context);
+
+  const afterSearchReq = requests.find((r) => r.messages.some((m) => m.role === "toolResult" && m.toolCallId === "bm25-1"));
+  assert.ok(afterSearchReq);
+  const getByCallId = (req, id) => {
+    const m = req.messages.find((x) => x.role === "toolResult" && x.toolCallId === id);
+    return JSON.parse(m.content.map((p) => p.text).join(""));
+  };
+  const bm25 = getByCallId(afterSearchReq, "bm25-1");
+  const newest = getByCallId(afterSearchReq, "newest-1");
+  const ftsOr = getByCallId(afterSearchReq, "fts-or");
+
+  assert.ok(bm25.hits.length >= 2);
+  // BM25 ranks the focused older message ahead of the long noisy newer one; newest puts the newer one first.
+  assert.ok(bm25.hits[0].source.entryId < newest.hits[0].source.entryId,
+    `BM25 top (${bm25.hits[0].source.entryId}) should be older focused hit vs newest (${newest.hits[0].source.entryId})`);
+  assert.ok(ftsOr.hits.some((h) => h.excerpt.toLowerCase().includes("watchdog")));
+
+  const afterReadReq = requests.find((r) => r.messages.some((m) => m.role === "toolResult" && m.toolCallId === "win-read"));
+  assert.ok(afterReadReq);
+  const winRead = getByCallId(afterReadReq, "win-read");
+  const windowItems = JSON.parse(winRead.content);
+  assert.ok(Array.isArray(windowItems));
+  assert.ok(windowItems.some((item) => item.selected === true), "window must mark the target hit selected");
+  const combined = JSON.stringify(windowItems);
+  assert.match(combined, /Episode 1 opening line/);
+  assert.match(combined, /Episode 1 closing line/);
+  assert.doesNotMatch(combined, /watchdog check/, "windowed read must stop at pi.reset episode boundary");
+});
+
+test("memory_search target=sql supports DESCRIBE, scoped SELECT, authorizer denials, and owner-only diagnostics", async (t) => {
+  const { gateway, context, requests } = await openFixture(t, [
+    fauxAssistantMessage("Seeded alpha"),
+    fauxAssistantMessage([
+      fauxToolCall("memory_search", { target: "sql", query: "DESCRIBE" }, { id: "sql-desc" }),
+      fauxToolCall("memory_search", { target: "sql", query: "SELECT session, role, text FROM messages WHERE text LIKE '%homelab_marker%' ORDER BY entry_id ASC" }, { id: "sql-sel" }),
+      fauxToolCall("memory_search", { target: "sql", query: "SELECT source, kind, status FROM durable_errors LIMIT 5" }, { id: "sql-diag" }),
+      fauxToolCall("memory_search", { target: "sql", query: "SELECT * FROM hist.history_documents LIMIT 1" }, { id: "sql-raw-deny" }),
+      fauxToolCall("memory_search", { target: "sql", query: "WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM r) SELECT * FROM r" }, { id: "sql-rec-deny" }),
+      fauxToolCall("memory_search", { target: "sql", query: "DELETE FROM messages" }, { id: "sql-write-deny" }),
+    ], { stopReason: "toolUse" }),
+    fauxAssistantMessage("SQL checks done"),
+  ]);
+
+  await sendTurn(gateway, "cli:main", "homelab_marker: upgraded NUC RAM to 32GB", context);
+  await sendTurn(gateway, "cli:main", "run sql probes", context);
+
+  const req = requests.find((r) => r.messages.some((m) => m.role === "toolResult" && m.toolCallId === "sql-desc"));
+  assert.ok(req);
+  const byId = (id) => {
+    const m = req.messages.find((x) => x.role === "toolResult" && x.toolCallId === id);
+    const text = m.content.map((p) => p.text).join("");
+    return { isError: Boolean(m.isError), text, json: m.isError ? undefined : JSON.parse(text) };
+  };
+
+  const desc = byId("sql-desc");
+  assert.equal(desc.isError, false);
+  assert.equal(desc.json.sql.mode, "describe");
+  assert.equal(desc.json.sql.diagnosticsEnabled, true);
+  const viewNames = desc.json.sql.views.map((v) => v.name);
+  for (const expected of ["sessions", "episodes", "messages", "tools", "durable_tasks", "durable_errors"]) {
+    assert.ok(viewNames.includes(expected), `missing view ${expected} in ${viewNames}`);
+  }
+
+  const sel = byId("sql-sel");
+  assert.equal(sel.isError, false);
+  assert.equal(sel.json.sql.rows.length, 1);
+  assert.equal(sel.json.sql.rows[0].session, "cli:main");
+  assert.match(sel.json.sql.rows[0].text, /32GB/);
+  assert.equal("conversation_id" in sel.json.sql.rows[0], false);
+
+  const diag = byId("sql-diag");
+  assert.equal(diag.isError, false);
+  assert.ok(Array.isArray(diag.json.sql.rows));
+
+  const rawDeny = byId("sql-raw-deny");
+  assert.equal(rawDeny.isError, true);
+  assert.match(rawDeny.text, /prohibited|rejected|not authorized/i);
+
+  const recDeny = byId("sql-rec-deny");
+  assert.equal(recDeny.isError, true);
+  assert.match(recDeny.text, /not authorized|rejected/i);
+
+  const writeDeny = byId("sql-write-deny");
+  assert.equal(writeDeny.isError, true);
+  assert.match(writeDeny.text, /read-only SELECT/i);
+});

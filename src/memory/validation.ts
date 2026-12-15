@@ -9,7 +9,10 @@ const MAX_FILTER_VALUES = 256;
 const MAX_STRING_CHARS = 4_096;
 export const MEMORY_MAX_HITS = 100;
 export const MEMORY_MAX_READ_CHARS = 8_000;
-const targets = ["notes", "episodes", "messages", "tools"] as const;
+const searchTargets = ["notes", "episodes", "messages", "tools", "sql"] as const;
+const browseTargets = ["notes", "episodes", "messages", "tools"] as const;
+const MAX_SQL_CHARS = 4_000;
+const MAX_SQL_ROWS = 200;
 const provenances = ["native", "imported", "unknown"] as const;
 const states = ["open", "closed"] as const;
 const roles = ["user", "assistant"] as const;
@@ -110,31 +113,48 @@ export function validateQuery(value: unknown, mode: "search" | "browse"): Memory
   if (mode !== "search" && mode !== "browse") throw new TypeError("mode is invalid");
   const input = record(value, "query");
   keys(input, ["target", "query", "filter", "order", "limit", "cursor"], "query");
-  const target = enumValue(input.target, targets, "target");
+  const target = mode === "search"
+    ? enumValue(input.target, searchTargets, "target")
+    : enumValue(input.target, browseTargets, "target");
   const output: RecordValue = { target };
   if (mode === "search") {
-    if (typeof input.query !== "string" || input.query.trim().length === 0 || input.query.length > MAX_QUERY_CHARS) throw new TypeError(`search query must be non-empty and at most ${MAX_QUERY_CHARS} characters`);
+    const maxQueryLen = target === "sql" ? MAX_SQL_CHARS : MAX_QUERY_CHARS;
+    if (typeof input.query !== "string" || input.query.trim().length === 0 || input.query.length > maxQueryLen) {
+      throw new TypeError(`search query must be non-empty and at most ${maxQueryLen} characters`);
+    }
     output.query = input.query;
-    if (input.order !== undefined) throw new TypeError("order is not supported for search");
+    if (target === "sql") {
+      if (input.filter !== undefined) throw new TypeError("filter is not supported for sql search; use SQL WHERE clauses");
+      if (input.order !== undefined) throw new TypeError("order is not supported for sql search; use SQL ORDER BY");
+      if (input.cursor !== undefined) throw new TypeError("cursor is not supported for sql search; use SQL LIMIT/OFFSET or WHERE");
+    } else if (input.order !== undefined) {
+      if (target === "notes") throw new TypeError("order is not supported for notes search");
+      output.order = enumValue(input.order, ["relevance", "oldest", "newest"] as const, "order");
+    }
   } else {
     if (input.query !== undefined) throw new TypeError("query is not supported for browse");
     if (input.order !== undefined) output.order = enumValue(input.order, ["oldest", "newest"] as const, "order");
   }
-  if (input.filter !== undefined) output.filter = validateFilter(input.filter, target);
+  if (input.filter !== undefined && target !== "sql") output.filter = validateFilter(input.filter, target);
   if (input.limit !== undefined) {
     output.limit = safeInteger(input.limit, "limit", 1);
-    if ((output.limit as number) > MEMORY_MAX_HITS) throw new TypeError(`limit must not exceed ${MEMORY_MAX_HITS} hits`);
+    const maxLimit = target === "sql" ? MAX_SQL_ROWS : MEMORY_MAX_HITS;
+    if ((output.limit as number) > maxLimit) throw new TypeError(`limit must not exceed ${maxLimit} ${target === "sql" ? "rows" : "hits"}`);
   }
-  if (input.cursor !== undefined) output.cursor = string(input.cursor, "cursor", MAX_CURSOR_CHARS);
+  if (input.cursor !== undefined && target !== "sql") output.cursor = string(input.cursor, "cursor", MAX_CURSOR_CHARS);
   return output as unknown as MemoryQuery;
 }
 
 export function validateRead(value: unknown): MemoryReadQuery {
   const input = record(value, "read query");
-  keys(input, ["ref", "view", "cursor", "limit"], "read query");
+  keys(input, ["ref", "view", "radius", "cursor", "limit"], "read query");
   const ref = string(input.ref, "ref", MAX_TOKEN_CHARS);
   const output: RecordValue = { ref };
   if (input.view !== undefined) output.view = enumValue(input.view, ["summary", "transcript"] as const, "view");
+  if (input.radius !== undefined) {
+    output.radius = safeInteger(input.radius, "radius", 0);
+    if ((output.radius as number) > 10) throw new TypeError("radius must not exceed 10 entries");
+  }
   if (input.cursor !== undefined) output.cursor = string(input.cursor, "cursor", MAX_CURSOR_CHARS);
   if (input.limit !== undefined) {
     output.limit = safeInteger(input.limit, "limit", 2);

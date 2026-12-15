@@ -24,6 +24,7 @@ import {
   isUserInputKind,
   messageText,
 } from "./transcript.js";
+import { compileFtsQuery } from "./fts-query.js";
 import {
   HISTORY_INDEX_LIMITS,
   HISTORY_INDEX_SCHEMA_VERSION,
@@ -64,7 +65,11 @@ export interface HistoryCursor {
   readonly lastEntryId: number;
   readonly lastDocumentId: number;
   readonly lastEntryFingerprint: string;
+  /** BM25 score of the boundary row when `order === "relevance"`. */
+  readonly lastScore?: number;
 }
+
+export type HistorySearchOrder = "relevance" | "newest" | "oldest";
 
 export interface HistoryQuery {
   /**
@@ -86,6 +91,10 @@ export interface HistoryQuery {
    * records only and tool records are always included.
    */
   readonly roles?: readonly HistoryRole[];
+  /** Result ordering: `newest` (default), `oldest`, or `relevance` (BM25, text queries only). */
+  readonly order?: HistorySearchOrder;
+  /** Enable safe FTS5 operators (`"phrase"`, `OR`, `AND`, `NOT`, `NEAR(...)`, `prefix*`). */
+  readonly operators?: boolean;
   readonly limit?: number;
   readonly cursor?: HistoryCursor;
 }
@@ -200,10 +209,12 @@ export function decodeHistoryCursor(token: string): HistoryCursor {
 
 interface ParsedQuery {
   readonly normalizedText: string;
-  readonly terms: readonly string[];
+  readonly ftsMatch?: string;
   readonly browsing: boolean;
   readonly scope: HistoryScope;
   readonly roles: readonly HistoryRole[];
+  readonly order: HistorySearchOrder;
+  readonly operators: boolean;
   readonly limit: number;
   readonly querySha256: string;
   readonly cursor?: HistoryCursor;
@@ -260,6 +271,7 @@ interface DocRow {
   readonly truncated: number;
   readonly entry_fingerprint: string;
   readonly excerpt: string;
+  readonly rank_score?: number;
 }
 
 interface CursorProofRow {
@@ -314,7 +326,7 @@ function roleSet(scope: HistoryScope, roles: readonly HistoryRole[]): readonly H
 
 function readQuery(query: unknown): ParsedQuery {
   if (!isRecord(query)) throw new TypeError("History query must be an object");
-  const allowed = new Set(["text", "scope", "roles", "limit", "cursor"]);
+  const allowed = new Set(["text", "scope", "roles", "order", "operators", "limit", "cursor"]);
   for (const key of Object.keys(query)) {
     if (!allowed.has(key)) throw new TypeError(`History query has an unsupported field: ${key}`);
   }
@@ -327,7 +339,23 @@ function readQuery(query: unknown): ParsedQuery {
   if ([...normalizedText].length > HISTORY_INDEX_LIMITS.maxQueryChars) {
     throw new TypeError(`History text must be at most ${HISTORY_INDEX_LIMITS.maxQueryChars} characters`);
   }
-  const terms = queryTerms(normalizedText);
+
+  const rawOperators = query.operators;
+  if (rawOperators !== undefined && typeof rawOperators !== "boolean") {
+    throw new TypeError("History operators flag must be a boolean");
+  }
+  const operators = rawOperators ?? false;
+
+  const rawOrder = query.order;
+  if (rawOrder !== undefined && rawOrder !== "relevance" && rawOrder !== "newest" && rawOrder !== "oldest") {
+    throw new TypeError("History order must be relevance, newest or oldest");
+  }
+  const order: HistorySearchOrder = rawOrder ?? "newest";
+  const browsing = normalizedText.length === 0;
+  if (browsing && order === "relevance") {
+    throw new TypeError("History relevance order requires non-empty search text");
+  }
+  const compiled = compileFtsQuery(normalizedText, { operators });
 
   const rawScope = query.scope;
   if (rawScope !== undefined && rawScope !== "messages" && rawScope !== "tools" && rawScope !== "all") {
@@ -362,13 +390,26 @@ function readQuery(query: unknown): ParsedQuery {
   );
 
   const cursor = query.cursor === undefined ? undefined : readCursor(query.cursor);
-  const querySha256 = sha256(JSON.stringify([normalizedText, scope, roles]));
+  if (cursor !== undefined) {
+    if (order === "relevance" && cursor.lastScore === undefined) {
+      throw new TypeError("History cursor lastScore is required for relevance order");
+    }
+    if (order !== "relevance" && cursor.lastScore !== undefined) {
+      throw new TypeError("History cursor lastScore is only valid for relevance order");
+    }
+  }
+  const hashPayload = order === "newest" && !operators
+    ? [normalizedText, scope, roles]
+    : [normalizedText, scope, roles, order, operators];
+  const querySha256 = sha256(JSON.stringify(hashPayload));
   return {
     normalizedText,
-    terms,
-    browsing: normalizedText.length === 0,
+    ...(compiled.match === undefined ? {} : { ftsMatch: compiled.match }),
+    browsing,
     scope,
     roles,
+    order,
+    operators,
     limit,
     querySha256,
     ...(cursor === undefined ? {} : { cursor }),
@@ -379,7 +420,7 @@ function readCursor(value: unknown): HistoryCursor {
   if (!isRecord(value)) throw new TypeError("History cursor must be an object");
   const allowed = new Set([
     "version", "querySha256", "generation", "mappingSha256", "boundaryEntryId",
-    "lastEntryId", "lastDocumentId", "lastEntryFingerprint",
+    "lastEntryId", "lastDocumentId", "lastEntryFingerprint", "lastScore",
   ]);
   for (const key of Object.keys(value)) {
     if (!allowed.has(key)) throw new TypeError(`History cursor has an unsupported field: ${key}`);
@@ -403,6 +444,9 @@ function readCursor(value: unknown): HistoryCursor {
   if (typeof value.lastEntryFingerprint !== "string" || !SHA256_HEX.test(value.lastEntryFingerprint)) {
     throw new TypeError("History cursor entry fingerprint is invalid");
   }
+  if (value.lastScore !== undefined && (typeof value.lastScore !== "number" || !Number.isFinite(value.lastScore))) {
+    throw new TypeError("History cursor lastScore is invalid");
+  }
   return {
     version: 1,
     querySha256: value.querySha256,
@@ -412,6 +456,7 @@ function readCursor(value: unknown): HistoryCursor {
     lastEntryId: value.lastEntryId as number,
     lastDocumentId: value.lastDocumentId as number,
     lastEntryFingerprint: value.lastEntryFingerprint,
+    ...(value.lastScore === undefined ? {} : { lastScore: value.lastScore }),
   };
 }
 
@@ -1157,20 +1202,22 @@ async function queryDocuments(
   const conversationPlaceholders = conversationIds.map(() => "?").join(",");
   const roles = roleSet(query.scope, query.roles);
   const rolePlaceholders = roles.map(() => "?").join(",");
-  const keyset = cursor === undefined
-    ? ""
-    : "AND (d.entry_id < ? OR (d.entry_id = ? AND d.doc_id < ?))";
-  const filter = `
+  const baseFilter = `
       AND d.conversation_id IN (${conversationPlaceholders})
       AND d.entry_id <= ?
-      AND d.role IN (${rolePlaceholders})
-      ${keyset}`;
-  const tail = cursor === undefined
-    ? [boundaryEntryId, ...roles, query.limit + 1]
-    : [boundaryEntryId, ...roles, cursor.lastEntryId, cursor.lastEntryId, cursor.lastDocumentId, query.limit + 1];
+      AND d.role IN (${rolePlaceholders})`;
 
-  if (!query.browsing && query.terms.length === 0) return [];
-  if (query.terms.length === 0) {
+  if (!query.browsing && query.ftsMatch === undefined) return [];
+  if (query.browsing) {
+    const asc = query.order === "oldest";
+    const keyset = cursor === undefined
+      ? ""
+      : asc
+        ? "AND (d.entry_id > ? OR (d.entry_id = ? AND d.doc_id > ?))"
+        : "AND (d.entry_id < ? OR (d.entry_id = ? AND d.doc_id < ?))";
+    const tail = cursor === undefined
+      ? [boundaryEntryId, ...roles, query.limit + 1]
+      : [boundaryEntryId, ...roles, cursor.lastEntryId, cursor.lastEntryId, cursor.lastDocumentId, query.limit + 1];
     return db.all<DocRow>(
       `SELECT d.doc_id, d.conversation_id, d.entry_id, d.entry_kind, d.role,
               d.tool_name, d.tool_call_id, d.timestamp, d.episode_start_entry_id,
@@ -1178,21 +1225,51 @@ async function queryDocuments(
               d.char_start, d.body_length, d.truncated, d.entry_fingerprint,
               substr(d.body, 1, ?) AS excerpt
          FROM history_documents d
-        WHERE 1 = 1${filter}
-        ORDER BY d.entry_id DESC, d.doc_id DESC
+        WHERE 1 = 1${baseFilter}
+          ${keyset}
+        ORDER BY d.entry_id ${asc ? "ASC" : "DESC"}, d.doc_id ${asc ? "ASC" : "DESC"}
         LIMIT ?`,
       HISTORY_INDEX_LIMITS.excerptChars,
       ...conversationIds,
       ...tail,
     );
   }
-  // Token/prefix semantics, never literal substring: each term is quoted, and
-  // the final term may extend to a longer word beginning with it.
-  const lastTerm = query.terms.length - 1;
-  const match = query.terms.map((term, index) => {
-    const quoted = `"${term.replaceAll('"', '""')}"`;
-    return index === lastTerm ? `${quoted}*` : quoted;
-  }).join(" ");
+  const match = query.ftsMatch!;
+  if (query.order === "relevance") {
+    const keyset = cursor === undefined
+      ? ""
+      : "AND (bm25(history_fts) > ? OR (bm25(history_fts) = ? AND (d.entry_id < ? OR (d.entry_id = ? AND d.doc_id < ?))))";
+    const tail = cursor === undefined
+      ? [boundaryEntryId, ...roles, query.limit + 1]
+      : [boundaryEntryId, ...roles, cursor.lastScore!, cursor.lastScore!, cursor.lastEntryId, cursor.lastEntryId, cursor.lastDocumentId, query.limit + 1];
+    return db.all<DocRow>(
+      `SELECT d.doc_id, d.conversation_id, d.entry_id, d.entry_kind, d.role,
+              d.tool_name, d.tool_call_id, d.timestamp, d.episode_start_entry_id,
+              d.part_index, d.chunk_index,
+              d.char_start, d.body_length, d.truncated, d.entry_fingerprint,
+              bm25(history_fts) AS rank_score,
+              snippet(history_fts, 0, '[', ']', '…', ?) AS excerpt
+         FROM history_fts
+         JOIN history_documents d ON d.doc_id = history_fts.rowid
+        WHERE history_fts MATCH ?${baseFilter}
+          ${keyset}
+        ORDER BY bm25(history_fts) ASC, d.entry_id DESC, d.doc_id DESC
+        LIMIT ?`,
+      HISTORY_INDEX_LIMITS.snippetTokens,
+      match,
+      ...conversationIds,
+      ...tail,
+    );
+  }
+  const asc = query.order === "oldest";
+  const keyset = cursor === undefined
+    ? ""
+    : asc
+      ? "AND (d.entry_id > ? OR (d.entry_id = ? AND d.doc_id > ?))"
+      : "AND (d.entry_id < ? OR (d.entry_id = ? AND d.doc_id < ?))";
+  const tail = cursor === undefined
+    ? [boundaryEntryId, ...roles, query.limit + 1]
+    : [boundaryEntryId, ...roles, cursor.lastEntryId, cursor.lastEntryId, cursor.lastDocumentId, query.limit + 1];
   return db.all<DocRow>(
     `SELECT d.doc_id, d.conversation_id, d.entry_id, d.entry_kind, d.role,
             d.tool_name, d.tool_call_id, d.timestamp, d.episode_start_entry_id,
@@ -1201,8 +1278,9 @@ async function queryDocuments(
             snippet(history_fts, 0, '[', ']', '…', ?) AS excerpt
        FROM history_fts
        JOIN history_documents d ON d.doc_id = history_fts.rowid
-      WHERE history_fts MATCH ?${filter}
-      ORDER BY d.entry_id DESC, d.doc_id DESC
+      WHERE history_fts MATCH ?${baseFilter}
+        ${keyset}
+      ORDER BY d.entry_id ${asc ? "ASC" : "DESC"}, d.doc_id ${asc ? "ASC" : "DESC"}
       LIMIT ?`,
     HISTORY_INDEX_LIMITS.snippetTokens,
     match,
@@ -1408,6 +1486,7 @@ export async function searchMessages(
       lastEntryId: lastRow.entry_id,
       lastDocumentId: lastRow.doc_id,
       lastEntryFingerprint: lastRow.entry_fingerprint,
+      ...(query.order === "relevance" && typeof lastRow.rank_score === "number" ? { lastScore: lastRow.rank_score } : {}),
     };
   }
   return {

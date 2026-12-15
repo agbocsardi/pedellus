@@ -192,7 +192,7 @@ test("one Jev call ranks fresh unloaded notes across choice chunks and replaces 
   assert.doesNotMatch(prompt, /# Memory Tree|TOPIC BODY|note-255/);
   // Chunk 1's companion gate failed (0.2 < 0.5), so note-255's local 0.95 peak is excluded;
   // chunk 0's candidates are weighted by its gate (0.8 * 0.40 = 32%, 0.8 * 0.25 = 20%, 0.8 * 0.20 = 16%).
-  assert.match(lastUser(requests[0]), /note-001\.md" \(32%\), "memory\/note-002\.md" \(20%\), "memory\/note-003\.md" \(16%\)/);
+  assert.match(lastUser(requests[0]), /note-001\.md" \(32%, updated \d{4}-\d{2}-\d{2}\), "memory\/note-002\.md" \(20%, updated \d{4}-\d{2}-\d{2}\), "memory\/note-003\.md" \(16%, updated \d{4}-\d{2}-\d{2}\)/);
   assert.match(lastUser(requests[0]), /prior conversations with memory_search or memory_browse/);
   assert.doesNotMatch(lastUser(requests[0]), /note-255/);
   const escaped = formatProactiveMemoryHint({ topics: [{ path: "memory/a\u2028b\u2029.md", probability: 0.4 }], needsHistoryRecall: false });
@@ -226,7 +226,7 @@ test("hints are stable across tool rounds, identical timestamps, subsequent turn
   assert.equal(calls.length, 1);
   assert.equal(requests.length, 2);
   const first = users(requests[0])[0];
-  assert.match(textOf(first), /memory\/topic\.md" \(93%\)/);
+  assert.match(textOf(first), /memory\/topic\.md" \(93%, updated \d{4}-\d{2}-\d{2}\)/);
   assert.deepEqual(users(requests[1]), [first]);
 
   await send(conversation, context, input);
@@ -241,7 +241,7 @@ test("hints are stable across tool rounds, identical timestamps, subsequent turn
   const next = users(requests.at(-1));
   assert.equal(next[0].timestamp, next[1].timestamp);
   assert.deepEqual(next[0], first);
-  assert.match(textOf(next[1]), /memory\/other\.md" \(81%\)/);
+  assert.match(textOf(next[1]), /memory\/other\.md" \(81%, updated \d{4}-\d{2}-\d{2}\)/);
   assert.doesNotMatch(textOf(next[1]), /memory\/topic\.md/);
   const entries = await gateway.historyEntries(SESSION, {}, 50, undefined, context);
   const owners = entries.items.filter(({ kind }) => kind === "pi.user");
@@ -424,7 +424,7 @@ test("reopening with agentHistory: false suppresses stored history nudges and ba
   // and attached the hint to the last entry in that batch.
   const batchCall = calls.find(({ state }) => state.newMessage === "Steered text context");
   assert.ok(batchCall !== undefined);
-  assert.match(lastUser(latestRequest), /memory\/steered\.md" \(85%\)/);
+  assert.match(lastUser(latestRequest), /memory\/steered\.md" \(85%, updated \d{4}-\d{2}-\d{2}\)/);
   await gateway.close(BACKGROUND_CONTEXT);
   gateway = undefined;
 });

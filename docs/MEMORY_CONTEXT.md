@@ -101,12 +101,13 @@ const path = validateMemoryTopicPath("memory/projects/nanobot.md");
 
 The result contains:
 
-- `entries`: frozen `{ path, source, state, description, bodyChars }` values.
+- `entries`: frozen `{ path, source, state, description, bodyChars, updatedAt? }` values.
   `path` is workspace-relative (`memory/...`); `source` is
   `workspace:memory/...`; `state` is `loaded` or `topic`; `bodyChars` is the
-  frontmatter-stripped body length in Unicode code points.
+  frontmatter-stripped body length in Unicode code points; `updatedAt` is the
+  file's UTC last-modified date (`YYYY-MM-DD`).
 - `manifest`: `# Memory Tree` text with the Python intro line and one line per
-  entry: ``- `memory/x.md` (topic, 123 chars): description``. Every discovered
+  entry: ``- `memory/x.md` (topic, 123 chars, updated 2026-11-03): description``. Every discovered
   entry is listed, with no entry cap and no character budget. A stopped
   directory scan adds a `not inspected` line and an entry refused by a
   locator-shape bound a `refused memory entry/entries` line; entries are never

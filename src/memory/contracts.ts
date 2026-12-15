@@ -2,9 +2,10 @@ import type { Context } from "@earendil-works/chord";
 import type { ConversationId, Cursor, EntryId, EntryRecord } from "@earendil-works/pi-durable";
 import type { HistoryPage, HistoryQuery, HistorySummaryPage, HistorySummaryQuery } from "../history/index.js";
 import type { HistorySummaryView } from "../history/summary-view.js";
+import type { MemorySqlResult } from "../history/sql-query.js";
 
 export const MEMORY_TOOL_NAMES = ["memory_search", "memory_browse", "memory_read"] as const;
-export type MemoryTarget = "notes" | "episodes" | "messages" | "tools";
+export type MemoryTarget = "notes" | "episodes" | "messages" | "tools" | "sql";
 export type MemoryProvenance = "native" | "imported" | "unknown";
 export interface MemoryTimeFilter { readonly from?: string; readonly to?: string }
 /** Fields combine with AND; values within a nonempty list combine with OR. */
@@ -21,17 +22,19 @@ export interface MemoryFilter {
   readonly pathPrefix?: string;
   readonly description?: readonly string[];
 }
+export type MemorySearchOrder = "relevance" | "oldest" | "newest";
 export interface MemoryQuery {
   readonly target: MemoryTarget;
   readonly query?: string;
   readonly filter?: MemoryFilter;
-  readonly order?: "oldest" | "newest";
+  readonly order?: MemorySearchOrder;
   readonly limit?: number;
   readonly cursor?: string;
 }
 export interface MemoryReadQuery {
   readonly ref: string;
   readonly view?: "summary" | "transcript";
+  readonly radius?: number;
   readonly cursor?: string;
   readonly limit?: number;
 }
@@ -68,6 +71,7 @@ export interface MemoryHit {
   readonly preview: boolean;
   readonly coverage: MemoryCoverage;
   readonly generatedAt?: string | null;
+  readonly updatedAt?: string | null;
   readonly title?: string | null;
   readonly state?: "open" | "closed";
 }
@@ -79,6 +83,16 @@ export interface MemoryPage {
   readonly coverage: MemoryCoverage;
   readonly freshness: Readonly<Record<string, unknown>>;
   readonly phase?: "preparing" | "reading";
+  /** Structured SQL output when `target === "sql"`. */
+  readonly sql?: {
+    readonly mode: "describe" | "sql";
+    readonly columns?: readonly string[];
+    readonly rows?: readonly Record<string, unknown>[];
+    readonly rowCount?: number;
+    readonly truncated?: boolean;
+    readonly views?: readonly unknown[];
+    readonly diagnosticsEnabled: boolean;
+  };
 }
 export interface MemoryReadPage {
   readonly ref: string;
@@ -88,6 +102,7 @@ export interface MemoryReadPage {
   readonly cursor?: string;
   readonly complete: boolean;
   readonly coverage: MemoryCoverage;
+  readonly updatedAt?: string | null;
   readonly notice?: string;
 }
 export interface MemorySession {
@@ -100,6 +115,8 @@ export interface MemoryScope {
   readonly workspaceRoot: string;
   readonly memoryFiles: readonly string[];
   readonly sessions: readonly MemorySession[];
+  /** True only for authenticated foreground owner chats; never for workers or scheduled runs. */
+  readonly diagnosticsAllowed?: boolean;
 }
 /** All callbacks are read-only and revalidate mapped-chat scope at the gateway boundary. */
 export interface MemoryHost {
@@ -108,6 +125,7 @@ export interface MemoryHost {
   summary(session: string, episodeStart: number, context: Context): Promise<HistorySummaryView>;
   search(query: HistoryQuery, context: Context): Promise<HistoryPage>;
   searchSummaries(query: HistorySummaryQuery, context: Context): Promise<HistorySummaryPage>;
+  sql?(sql: string, scope: MemoryScope, limit: number | undefined, context: Context): Promise<MemorySqlResult>;
 }
 export interface MemoryBackend {
   search(query: MemoryQuery, scope: MemoryScope, context: Context): Promise<MemoryPage>;

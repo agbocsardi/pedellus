@@ -121,10 +121,9 @@ export function createSkillTool(): SkillTool {
   const tool = defineTool({
     name: SKILL_TOOL_NAME,
     description:
-      "List the skills discovered for this conversation, or load one skill's Markdown instructions. " +
-      "Call without a name to list the available and unavailable skills; call with an exact name to read " +
-      "a skill body before following it. This is read-only: it returns instructions only, grants no tools, " +
-      "and executes nothing.",
+      "Use when a task matches a workspace skill and you need to list available skills (omit `name`) " +
+      "or load a skill's Markdown instructions (pass exact `name`) before following it. " +
+      "Read-only: returns instructions only, grants no tools, and executes nothing.",
     parameters: Type.Object({
       name: Type.Optional(Type.String({
         description: "Exact skill name from the listing. Omit to list skills.",
