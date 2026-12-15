@@ -361,9 +361,11 @@ export function createCronTool(options: CronToolOptions): CronTool {
       "including an empty answer, stay in the run's conversation only, while a failed run still " +
       "posts a short sanitized notice. A `message` job that is not silent always sends its committed final " +
       "answer, so write the message with the reminder or report you expect back, and answer with " +
-      "that text when it fires. Only when the user asks for a check-gated job that may stay quiet, set " +
-      "`allow_quiet: true`: a run whose answer starts with the line [QUIET] then sends nothing (the " +
-      "message must say when to answer [QUIET]); a failure is still reported. " +
+      "that text when it fires. Only when the user asks for a check-gated or event-triggered job that may " +
+      "stay quiet, set `allow_quiet: true`: a run whose answer begins with the leading marker `[QUIET]` " +
+      "(alone on the first line, or followed by whitespace or a simple separator and optional same-line " +
+      "note) then sends nothing (the message must say when to answer `[QUIET]`, ideally alone on the " +
+      "first line); a failure is still reported. " +
       "`event_source` instead schedules an event watch that fires when a local push event from that " +
       "source arrives (optionally narrowed by `event_kind`), exclusive with the time schedules. An " +
       "event watch takes `intent: \"notify\"` to deliver the pushed payload itself with no model turn, " +
@@ -497,8 +499,9 @@ export function createCronTool(options: CronToolOptions): CronTool {
       })),
       allow_quiet: Type.Optional(Type.Boolean({
         description:
-          "add, with intent `message` and `check` or `event_source`: true lets a run whose answer starts with the line " +
-          "[QUIET] skip its own delivery. Only when the user asks for it.",
+          "add, with intent `message` and `check` or `event_source`: true lets a run whose answer begins with the " +
+          "leading marker [QUIET] (alone on line 1, or followed by whitespace/separator and optional note) skip its " +
+          "own delivery. Only when the user asks for it; instruct the job's message to put [QUIET] first.",
       })),
       ...(routeNames.length === 0 ? {} : {
         route: Type.Optional(Type.String({

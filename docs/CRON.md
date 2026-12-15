@@ -10,7 +10,7 @@ fixed sanitized notice text for a failure or empty answer; the run itself sends 
 A background run's queued text is also copied into its origin chat's transcript (see
 [Origin transcript copy](#origin-transcript-copy)). For a model turn, a job's persistent
 `silent` setting suppresses that occurrence's automatic delivery. A run can withhold its own message
-only when its job opted in with `allowQuiet`, which requires a `check` gate (see
+only when its job opted in with `allowQuiet`, which requires a `check` gate or `event` trigger (see
 [Quiet check-gated runs](#quiet-check-gated-runs)), so a plain reminder cannot be lost by the model's
 choice. (A `command`
 job with empty stdout or a `check` gate whose command produces empty stdout is a deterministic no-op
@@ -561,12 +561,23 @@ A job may run a host-guarded shell command either instead of a model turn
 ## Quiet check-gated runs
 
 `allowQuiet: true` (`allow_quiet` on the `cron` tool, `--allow-quiet` on `pedellus cron create`) is
-refused unless the job is a `message` job with a `check` gate: the run was started by a
-deterministic detection, not by the clock alone. For such a job, a successful answer whose first line
-is exactly `[QUIET]` queues no channel delivery for that occurrence; `lastOutcome` records `ok` with
-`run chose to stay quiet`. The host adds no instruction to the input: the job's own message must say
-when to answer `[QUIET]`.
+refused unless the job is a `message` job with a `check` gate or an `event` trigger: the run was
+started by a deterministic detection, not by the clock alone. For such a job, a successful answer
+that begins with an unambiguous leading `[QUIET]` marker queues no channel delivery for that
+occurrence; `lastOutcome` records `ok` with `run chose to stay quiet`. The host adds no instruction
+to the input: the job's own message must say when to answer `[QUIET]` (putting `[QUIET]` alone on
+line 1 remains the cleanest convention).
 
+- **Marker matching.** After optional leading whitespace, the answer matches when it starts with
+  exact uppercase `[QUIET]` followed by end-of-text, whitespace (including `\n`, `\r\n`, `\r`,
+  spaces, tabs, and Unicode spaces), `:` or `.` before end-of-text/whitespace, or an en/em dash
+  (`–`/`—`). This recognizes both `[QUIET]` alone on line 1 (with optional notes on later lines)
+  and same-line notes such as `[QUIET] Disk free ...`, `[QUIET] (・_・)ゞ`, or `[QUIET]: benign`.
+- **Non-matching forms deliver normally.** Attached word/token continuations (`[QUIETLY]`,
+  `[QUIET]foo`, `[QUIET]-alert`, `[QUIET]:foo`, `[QUIET].log`), markdown links/references
+  (`[QUIET](...)`, `[QUIET][...]`), quoted or prefixed markers (`"[QUIET]"`, `` `[QUIET]` ``,
+  `> [QUIET]`, `**[QUIET]**`), wrong case (`[quiet]`), markers appearing later in the first line or
+  on a later line, and answers on jobs without `allowQuiet: true` are never suppressed.
 - An empty answer still queues the empty-result notice. A failed run (a `[FAILED]` answer, a provider
   error, a refused preset, an origin chat that stayed busy for five minutes) queues the failure notice
   followed by the committed check output, so the detected event still reaches the owner when its

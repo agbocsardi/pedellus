@@ -171,7 +171,7 @@ export const COMMANDS: readonly CommandHelp[] = [
       { flags: "--classify-file <path>", text: "create: JSON classifier decision tree routing non-empty --check output or --event-source payloads (skip/notify/run/next; needs classifierModel)." },
       { flags: "--preset <name>", text: "create: configured model preset for a --message job (origin mode: must be the chat's current model, or the run fails)." },
       { flags: "--silent", text: "create: suppress automatic delivery of successful runs (failures still notify)." },
-      { flags: "--allow-quiet", text: "create: with --check or --event-source, a run whose answer starts with the line [QUIET] is not delivered (failures still notify)." },
+      { flags: "--allow-quiet", text: "create: with --check or --event-source, a run whose answer begins with a leading [QUIET] marker is not delivered (failures still notify)." },
       { flags: "--at <iso>|--after <s>|--every <s>|--cron <expr> [--tz <zone>]|--event-source <name>", text: "create: exactly one schedule; --event-source watches pushed local events instead of a clock." },
       { flags: "--event-kind <name>", text: "create: with --event-source, accept only this event kind." },
       { flags: "--notify", text: "create: an event watch delivers the pushed payload itself with no model turn (exclusive with --message, --command, --check)." },

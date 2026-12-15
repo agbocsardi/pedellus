@@ -12,7 +12,7 @@ const modules = join(packageRoot, "node_modules/@earendil-works");
 const [
   { loadConfig },
   { openGateway },
-  { CronJobsDoc, createCronFoundation },
+  { CronJobsDoc, createCronFoundation, isCronQuietAnswer },
   { TelegramState },
   { discordOriginAllowed },
   { openFullSyncNodeSqliteStorage },
@@ -405,6 +405,166 @@ test("an origin check job pins the chat's own preset, may answer [QUIET], and fa
   assert.equal(notices.length, 2);
   assert.match(notices[1].text, /did not complete[\s\S]*The check that started it reported:\nevidence/,
     "a failed quiet-capable run still delivers what its check detected");
+});
+
+test("isCronQuietAnswer matches unambiguous leading [QUIET] forms and rejects boundary non-matches", () => {
+  const quietCases = [
+    ["exact marker", "[QUIET]"],
+    ["leading and trailing spaces", "  [QUIET]   "],
+    ["leading blank lines and BOM", "\uFEFF\n\r\n  [QUIET]"],
+    ["multiline LF", "[QUIET]\nKnown photo-cleanup load; nothing new."],
+    ["multiline CRLF", "[QUIET]\r\nKnown photo-cleanup load; nothing new."],
+    ["multiline CR", "[QUIET]\rKnown photo-cleanup load; nothing new."],
+    ["same-line prose", "[QUIET] Disk free is 42 GiB, above threshold."],
+    ["same-line kaomoji", "[QUIET] (・_・)ゞ"],
+    ["same-line tab", "[QUIET]\tNothing actionable."],
+    ["same-line unicode space", "[QUIET]\u3000問題なし"],
+    ["same-line prose with multiline tail", "[QUIET] Disk free 42 GiB\nChecked /mnt/data too."],
+    ["same-line spaced dash", "[QUIET] - All healthy."],
+    ["attached colon with text", "[QUIET]: Disk free is healthy."],
+    ["attached colon with CRLF", "[QUIET]:\r\nNothing new."],
+    ["attached colon at EOF", "[QUIET]:"],
+    ["attached period at EOF", "[QUIET]."],
+    ["attached period with text", "[QUIET]. All clear."],
+    ["attached em-dash", "[QUIET]—All clear."],
+    ["attached en-dash", "[QUIET]–All clear."],
+  ];
+  for (const [label, sample] of quietCases) {
+    assert.equal(isCronQuietAnswer(sample), true, `expected quiet match for ${label}: ${JSON.stringify(sample)}`);
+  }
+
+  const loudCases = [
+    ["empty string", ""],
+    ["whitespace only", "   \r\n\t  "],
+    ["extended word inside brackets", "[QUIETLY]"],
+    ["extended word with prose", "[QUIETLY] Disk free is fine."],
+    ["attached suffix letters", "[QUIET]LY"],
+    ["attached plural", "[QUIET]s"],
+    ["attached digit", "[QUIET]1"],
+    ["attached underscore", "[QUIET]_note"],
+    ["attached hyphen token", "[QUIET]-alert"],
+    ["attached colon without space", "[QUIET]:foo"],
+    ["attached dot without space", "[QUIET].log"],
+    ["ellipsis", "[QUIET]..."],
+    ["markdown link", "[QUIET](https://example.com)"],
+    ["markdown ref link", "[QUIET][ref]"],
+    ["double brackets", "[[QUIET]]"],
+    ["questioning marker", "[QUIET]? No, disk is 95% full."],
+    ["double-quoted marker", '"[QUIET]"'],
+    ["single-quoted marker", "'[QUIET]'"],
+    ["backtick-quoted marker", "`[QUIET]` was not returned: disk is full."],
+    ["fenced code block", "```\n[QUIET]\n```"],
+    ["blockquote", "> [QUIET]\nQuoted prior reply."],
+    ["bullet list", "- [QUIET]"],
+    ["bold markdown", "**[QUIET]**"],
+    ["marker later on first line", "Alert: disk 95% full [QUIET]"],
+    ["marker on later line", "Alert: disk 95% full.\n[QUIET]"],
+    ["lowercase", "[quiet]"],
+    ["title case with text", "[Quiet] Disk free is fine."],
+    ["inner spaces", "[ QUIET ]"],
+    ["retired silent marker", "[SILENT]"],
+    ["failure marker alone", "[FAILED]"],
+    ["failure marker before quiet", "[FAILED]\n[QUIET]"],
+  ];
+  for (const [label, sample] of loudCases) {
+    assert.equal(isCronQuietAnswer(sample), false, `expected deliverable (non-quiet) for ${label}: ${JSON.stringify(sample)}`);
+  }
+});
+
+test("allowQuiet suppresses unambiguous same-line/multiline [QUIET] answers while delivering boundary cases, non-allowQuiet runs, and failures", async (t) => {
+  const answers = [
+    "[QUIET] Disk free is 42 GiB, no alert needed.",
+    "[QUIET] (・_・)ゞ",
+    "[QUIET]: Benign maintenance spike.",
+    "[QUIET]\r\nCRLF quiet note.",
+    "[QUIETLY] Disk usage is 96%.",
+    "`[QUIET]` was not emitted: disk usage is 96%.",
+    "Disk usage is 96%.\n[QUIET]",
+    "[QUIET](https://status.example.test) Check dashboard.",
+    "[QUIET] Disk free is 42 GiB on a non-allowQuiet job.",
+    "[FAILED]\n[QUIET]",
+    "   ",
+  ];
+  const responder = () => {
+    faux.appendResponses([responder]);
+    return fauxAssistantMessage(answers.shift() ?? "unexpected");
+  };
+  const fixture = await openFixture(t, "quiet-same-line", { responses: [(...args) => responder(...args)] });
+  const { gateway, faux } = fixture;
+  await seedChat(gateway);
+  const runJob = async (key, extra = {}) => {
+    const created = await gateway.cronOperator.create(TELEGRAM_CHAT, {
+      message: "Investigate; begin with [QUIET] when benign.",
+      mode: "origin",
+      preset: "deep",
+      check: "printf 'disk-check-evidence\\n'",
+      allowQuiet: true,
+      schedule: { kind: "after", afterMs: 60 },
+      idempotencyKey: key,
+      ...extra,
+    }, context);
+    return waitForOutcome(gateway, created.jobId, key);
+  };
+
+  // 1. Same-line prose, kaomoji, attached colon, and CRLF multiline all stay quiet and leave 0 outbox entries.
+  for (const key of ["quiet-prose", "quiet-kaomoji", "quiet-colon", "quiet-crlf"]) {
+    const done = await runJob(key);
+    assert.equal(done.lastOutcome?.status, "ok", `${key} settles ok`);
+    assert.match(done.lastOutcome?.error ?? "", /stay quiet/, `${key} records stay quiet`);
+  }
+  assert.equal((await gateway.cronOutbox.list(TELEGRAM_CHAT, context)).length, 0,
+    "all unambiguous leading [QUIET] variants are suppressed");
+  const chat = await gateway.conversationFor(TELEGRAM_CHAT, context);
+  const transcript = JSON.stringify((await chat.context(context)).messages);
+  assert.match(transcript, /Disk free is 42 GiB/, "origin transcript retains same-line quiet note");
+  assert.match(transcript, /\(・_・\)ゞ/, "origin transcript retains kaomoji quiet note");
+
+  // 2. Boundary non-matches on allowQuiet jobs MUST still be delivered.
+  const boundaryExpectations = [
+    ["loud-quietly", /\[QUIETLY\] Disk usage is 96%/],
+    ["loud-quoted", /`\[QUIET\]` was not emitted/],
+    ["loud-later-line", /Disk usage is 96%\.\n\[QUIET\]/],
+    ["loud-markdown-link", /\[QUIET\]\(https:\/\/status\.example\.test\)/],
+  ];
+  for (const [key, pattern] of boundaryExpectations) {
+    const done = await runJob(key);
+    assert.equal(done.lastOutcome?.status, "ok", `${key} settles ok`);
+    assert.equal(done.lastOutcome?.error, null, `${key} is not marked quiet`);
+    const outbox = await gateway.cronOutbox.list(TELEGRAM_CHAT, context);
+    assert.match(outbox.at(-1)?.text ?? "", pattern, `${key} delivers to outbox`);
+  }
+
+  // 3. A job without allowQuiet NEVER suppresses even an exact leading [QUIET] answer.
+  const nonQuiet = await runJob("non-allow-quiet", { allowQuiet: false });
+  assert.equal(nonQuiet.lastOutcome?.status, "ok");
+  assert.equal(nonQuiet.lastOutcome?.error, null);
+  let outbox = await gateway.cronOutbox.list(TELEGRAM_CHAT, context);
+  assert.equal(outbox.length, 5);
+  assert.match(outbox[4].text, /Disk free is 42 GiB on a non-allowQuiet job/);
+
+  // 4. [FAILED]\n[QUIET] escalates to failure and alerts with check evidence.
+  const reportedFailure = await runJob("failed-before-quiet");
+  assert.equal(reportedFailure.lastOutcome?.status, "error");
+  assert.match(reportedFailure.lastOutcome?.error ?? "", /run reported failure/);
+  outbox = await gateway.cronOutbox.list(TELEGRAM_CHAT, context);
+  assert.equal(outbox.length, 6);
+  assert.match(outbox[5].text, /did not complete[\s\S]*The check that started it reported:\ndisk-check-evidence/);
+
+  // 5. Empty/whitespace answer on allowQuiet still delivers the empty-result notice.
+  const emptyAnswer = await runJob("empty-answer");
+  assert.equal(emptyAnswer.lastOutcome?.status, "ok");
+  assert.equal(emptyAnswer.lastOutcome?.error, null);
+  outbox = await gateway.cronOutbox.list(TELEGRAM_CHAT, context);
+  assert.equal(outbox.length, 7);
+  assert.match(outbox[6].text, /without an answer/);
+
+  // 6. Non-zero check failure still alerts even with allowQuiet: true.
+  const checkFailed = await runJob("check-failed", { check: "echo broken >&2; exit 2" });
+  assert.equal(checkFailed.lastOutcome?.status, "error");
+  assert.match(checkFailed.lastOutcome?.error ?? "", /check failed: command exited with status 2/);
+  outbox = await gateway.cronOutbox.list(TELEGRAM_CHAT, context);
+  assert.equal(outbox.length, 8);
+  assert.match(outbox[7].text, /did not complete/);
 });
 
 test("command and check are refused without bash in toolAllowlist, and existing jobs fail closed if bash is removed", async (t) => {

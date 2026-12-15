@@ -284,9 +284,10 @@ export interface CronJob {
    */
   readonly silent?: boolean;
   /**
-   * Opt-in for a check-gated `message` job: an answer whose first line is exactly `[QUIET]` queues
-   * no channel delivery for that occurrence. Absent means `false`. A failed run still notifies, and
-   * its notice carries the committed check output.
+   * Opt-in for a check-gated or event-triggered `message` job: a successful answer beginning with
+   * the leading `[QUIET]` marker queues no channel delivery for that occurrence. Absent means
+   * `false`. A failed run still notifies, and its notice carries the committed check output or
+   * event summary.
    */
   readonly allowQuiet?: boolean;
   /** Opt-in delivery route; absent delivers every queued result to the origin chat. */
@@ -1198,13 +1199,30 @@ interface WaitSettlement {
 }
 /** An answer whose first line is exactly this marker reports that the occurrence failed. */
 const CRON_FAILURE_MARKER = "[FAILED]";
-/** For an `allowQuiet` job only: an answer whose first line is exactly this marker is not delivered. */
+/**
+ * For an `allowQuiet` job only: an answer beginning with this leading marker is not delivered.
+ * Accepts `[QUIET]` alone on the first line (with any line ending) as well as `[QUIET]` followed
+ * by whitespace, `:` or `.` before whitespace/end-of-text, or an en/em dash (`–`/`—`) and ordinary
+ * same-line content.
+ */
 export const CRON_QUIET_MARKER = "[QUIET]";
+const CRON_QUIET_PREFIX = /^\[QUIET\](?:$|\s|[:.](?:$|\s)|[–—])/;
 function firstLineIs(entry: { readonly model?: readonly unknown[] } | undefined, marker: string): boolean {
   return extractAssistantText(entry).trimStart().split(/\r?\n/, 1)[0]!.trim() === marker;
 }
+/**
+ * Whether `text` begins with an unambiguous leading `[QUIET]` marker. Rejects attached word/token
+ * continuations (`[QUIETLY]`, `[QUIET]foo`), markdown links/references (`[QUIET](...)`,
+ * `[QUIET][...]`), quoted or prefixed markers (`"[QUIET]"`, `` `[QUIET]` ``, `> [QUIET]`), wrong
+ * case (`[quiet]`), and markers appearing later in the text.
+ */
+export function isCronQuietAnswer(text: string): boolean {
+  return CRON_QUIET_PREFIX.test(text.trimStart());
+}
 const reportsFailure = (entry: { readonly model?: readonly unknown[] } | undefined): boolean =>
   firstLineIs(entry, CRON_FAILURE_MARKER);
+const choosesQuiet = (entry: { readonly model?: readonly unknown[] } | undefined): boolean =>
+  isCronQuietAnswer(extractAssistantText(entry));
 function outcomeOf(record: SubmissionRecord): WaitSettlement {
   if (record.status === "done" && record.type === "input") {
     return { status: "ok", error: null, answerEntryId: record.answer };
@@ -2574,11 +2592,13 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
       // A run that answered may still report that its own work failed. The marker can only turn an
       // answered occurrence into a failure, never suppress or alter a delivery, so it reaches the same
       // sanitized failure path as an unanswered run, `silent` or not. No model text is copied.
-      if (settlement.status === "ok" && settlement.answerEntryId !== null
-        && reportsFailure(await tx.entry(AssistantEntry, settlement.answerEntryId))) {
+      const answerEntry = settlement.status === "ok" && settlement.answerEntryId !== null
+        ? await tx.entry(AssistantEntry, settlement.answerEntryId)
+        : undefined;
+      if (settlement.status === "ok" && settlement.answerEntryId !== null && reportsFailure(answerEntry)) {
         settlement = { status: "error", error: "run reported failure", answerEntryId: null };
       } else if (job.allowQuiet === true && settlement.status === "ok" && settlement.answerEntryId !== null
-        && firstLineIs(await tx.entry(AssistantEntry, settlement.answerEntryId), CRON_QUIET_MARKER)) {
+        && choosesQuiet(answerEntry)) {
         // The job opted in at creation; the answer itself stays in its conversation.
         settlement = { ...settlement, error: "run chose to stay quiet", suppressDelivery: true };
       }
