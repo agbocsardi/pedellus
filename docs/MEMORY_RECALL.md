@@ -13,7 +13,7 @@ contract; see [legacy history implementation and evidence](./HISTORY.md).
 ## Search and browse
 
 `memory_search` requires `target` (`notes`, `episodes`, `messages`, `tools`, or `sql`) and non-empty `query`; `memory_browse` requires `target` (`notes`, `episodes`, `messages`, or `tools`) and does not accept `query`. Both accept `filter`, `limit` (1–100 hits; 1–200 rows for `sql`),
-and an opaque `cursor` (not used by `sql`). Browse accepts `order: "oldest" | "newest"`; search on `messages`, `tools`, and `episodes` accepts `order: "relevance" | "newest" | "oldest"` (default `"relevance"`, using SQLite FTS5 `bm25()`) and safe FTS5 operators (`"exact phrase"`, `OR`, `AND`, `NOT`, `NEAR(a b, N)`, `prefix*`, balanced parentheses). Plain words with no operators keep last-term prefix matching. Both model-facing tools default to 8 hits (50 rows for `sql`); direct gateway SDK calls default
+and an opaque `cursor` (not used by `sql`). Browse accepts `order: "oldest" | "newest"`; search on `notes`, `messages`, `tools`, and `episodes` accepts `order: "relevance" | "newest" | "oldest"` (default `"relevance"`, using SQLite FTS5 `bm25()`) and safe FTS5 operators (`"exact phrase"`, `OR`, `AND`, `NOT`, `NEAR(a b, N)`, `prefix*`, balanced parentheses). Plain words with no operators keep last-term prefix matching. Both model-facing tools default to 8 hits (50 rows for `sql`); direct gateway SDK calls default
 to 20. A continuation
 repeats the same target, query/filter and mode, adding the returned cursor.
 
@@ -128,8 +128,8 @@ attached read-only (`mode=ro`), `PRAGMA query_only = ON`, `enableDefensive(true)
 read-only functions (blocking writes, `PRAGMA`, `ATTACH`, raw tables, `sqlite_master`, and
 `RECURSIVE` CTEs).
 
-- **Mapped-chat views (all authorized callers):** `sessions`, `episodes`, `messages`, `tools`
-  (strictly filtered to the caller's mapped-chat scope; no raw `conversation_id`).
+- **Mapped-chat views (all authorized callers):** `sessions`, `episodes`, `messages`, `tools`, `notes`
+  (strictly filtered to the caller's mapped-chat / workspace scope; no raw `conversation_id`).
 - **Owner-only diagnostic views (foreground owner chats only, never workers or cron runs):**
   `durable_tasks` and `durable_errors`, attached read-only (`mode=ro`) from Durable's SQLite
   store for inspecting task, cron, subagent, and tool-result failures without blocking writes.
@@ -150,13 +150,16 @@ ten-minute lifetime; refs can be passed again after restart, but an expired snap
 cursor must be restarted. A changed note is refused rather than read as if it still
 matched the old hit.
 
-Notes are read on Linux through pinned directory/file descriptors. The `notes`
+Notes are discovered and read on Linux through pinned directory/file descriptors. The `notes`
 target covers `memory/**/*.md`, including `memory/system/`, plus only the
 explicitly configured `workspaceContext.memoryFiles`. It does not imply other
-workspace files are searchable. Search is literal substring matching after
-locale-independent Unicode lowercase conversion one code point at a time; there is
-no Unicode normalization, tokenization, stemming, or model-based ranking. Note
-browse is deterministic path order (or reverse path order for `newest`).
+workspace files are searchable. `memory_search(target: "notes")` incrementally indexes
+Markdown sections into the disposable sidecar (`nanobot-history-index.sqlite`, keyed by
+workspace scope) and searches them with FTS5 (`unicode61 remove_diacritics 2`) and
+weighted BM25 (`description` and `heading_path` weighted above `body`, with no automatic
+age penalty), returning matching passage snippets, headings, and `updatedAt`. `memory_read`
+still reads verbatim from the authoritative Markdown file on disk with fingerprint verification.
+Note browse is deterministic path order (or reverse path order for `newest`).
 
 ## Authority and availability
 

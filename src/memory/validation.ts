@@ -128,7 +128,6 @@ export function validateQuery(value: unknown, mode: "search" | "browse"): Memory
       if (input.order !== undefined) throw new TypeError("order is not supported for sql search; use SQL ORDER BY");
       if (input.cursor !== undefined) throw new TypeError("cursor is not supported for sql search; use SQL LIMIT/OFFSET or WHERE");
     } else if (input.order !== undefined) {
-      if (target === "notes") throw new TypeError("order is not supported for notes search");
       output.order = enumValue(input.order, ["relevance", "oldest", "newest"] as const, "order");
     }
   } else {

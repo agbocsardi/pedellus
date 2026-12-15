@@ -16,10 +16,13 @@ import {
   unquoteFrontmatter,
 } from "../context/fs-safe.js";
 import type { MemoryBackend, MemoryCoverage, MemoryHit, MemoryPage, MemoryQuery, MemoryReadPage, MemoryScope } from "./contracts.js";
+import { NotesFtsIndex, type ReconciledNoteFile } from "./notes-index.js";
 import { decodeToken, encodeRef, encodeToken, hash } from "./validation.js";
 
 const MAX_MANIFEST_ENTRIES = 100_000;
 const FILES_PER_PASS = 32;
+const MAX_RECONCILE_FILES_PER_SEARCH = 256;
+const MAX_INDEXED_NOTE_BYTES = 1_048_576;
 const TTL = 10 * 60_000;
 const MAX_SNAPSHOTS = 48;
 const MAX_METADATA_CHARS = 1_048_576;
@@ -199,9 +202,21 @@ async function readNote(root: string, path: string, options: { expectedIdentity?
 function coverage(complete: boolean, unreadable: number, undated: number, extra: Record<string, unknown> = {}): MemoryCoverage { return { complete, unreadable, undated, ...extra }; }
 function token(): string { return randomBytes(24).toString("base64url"); }
 
-export function createNotesBackend(): MemoryBackend {
+export interface NotesBackendOptions {
+  /** Derived SQLite file path (e.g. `nanobot-history-index.sqlite`), or `:memory:` when omitted. */
+  readonly indexPath?: string;
+}
+
+export interface NotesBackend extends MemoryBackend {
+  reconcile(scope: MemoryScope): Promise<{ readonly capturedNotes: number; readonly unreadable: number; readonly complete: boolean }>;
+}
+
+export function createNotesBackend(options: NotesBackendOptions = {}): NotesBackend {
   const snapshots = new Map<string, Snapshot>();
   const reads = new Map<string, { authority: string; ref: string; secret: string; expires: number }>();
+  const fts = new NotesFtsIndex(options.indexPath ?? ":memory:");
+  const searchSecret = token();
+  let indexGeneration = 0;
   function prune(): void {
     const now = Date.now();
     for (const [id, saved] of snapshots) if (saved.expires <= now) snapshots.delete(id);
@@ -209,6 +224,99 @@ export function createNotesBackend(): MemoryBackend {
   }
   function next(snapshot: Snapshot, index: number): string {
     return encodeToken({ id: snapshot.id, index, signature: hash({ secret: snapshot.secret, index }) });
+  }
+  async function reconcile(scope: MemoryScope): Promise<{ readonly capturedNotes: number; readonly unreadable: number; readonly complete: boolean }> {
+    const { root, authority } = scopeIdentity(scope);
+    const found = await manifest(root, scope.memoryFiles);
+    const existing = fts.existingIdentities(authority);
+    const seenPaths = new Set<string>();
+    const changed: Note[] = [];
+    for (const note of found.notes) {
+      seenPaths.add(note.path);
+      if (existing.get(note.path) !== note.identity) changed.push(note);
+    }
+    const removed: string[] = [];
+    for (const path of existing.keys()) {
+      if (!seenPaths.has(path)) removed.push(path);
+    }
+    let unreadable = found.unreadable;
+    const updatedFiles: ReconciledNoteFile[] = [];
+    const batch = changed.slice(0, MAX_RECONCILE_FILES_PER_SEARCH);
+    const partial = changed.length > batch.length;
+    for (const note of batch) {
+      try {
+        const read = await readNote(root, note.path, { expectedIdentity: note.identity, limit: MAX_INDEXED_NOTE_BYTES, metadata: true });
+        updatedFiles.push({
+          path: note.path,
+          identity: note.identity,
+          fingerprint: read.fingerprint,
+          description: read.description,
+          ...(read.updatedAt === undefined ? {} : { updatedAt: read.updatedAt }),
+          content: read.content,
+        });
+      } catch {
+        unreadable++;
+      }
+    }
+    if (removed.length > 0 || updatedFiles.length > 0) {
+      fts.applyChanges(authority, removed, updatedFiles);
+      indexGeneration++;
+    }
+    return { capturedNotes: found.notes.length, unreadable, complete: !partial && unreadable === 0 };
+  }
+  async function searchNotes(query: MemoryQuery, scope: MemoryScope): Promise<MemoryPage> {
+    prune();
+    const { authority } = scopeIdentity(scope);
+    const order = query.order ?? "relevance";
+    const key = hash({ mode: "search-fts", query: query.query, filter: query.filter, order, authority });
+    let offset = 0;
+    let generation = indexGeneration;
+    if (query.cursor) {
+      const value = decodeToken(query.cursor) as Record<string, unknown>;
+      if (!value || typeof value !== "object" || !Number.isSafeInteger(value.offset) || (value.offset as number) < 0
+        || !Number.isSafeInteger(value.generation) || value.signature !== hash({ secret: searchSecret, key, offset: value.offset, generation: value.generation })) {
+        fail("Notes continuation does not match this query or scope");
+      }
+      offset = value.offset as number;
+      generation = value.generation as number;
+    }
+    const sync = await reconcile(scope);
+    if (query.cursor && generation !== indexGeneration) {
+      fail("Notes changed during continuation; start again");
+    }
+    const limit = Math.min(query.limit ?? 20, 100);
+    const { hits: rawHits, hasMore } = fts.search(authority, query.query!, {
+      ...(query.filter?.pathPrefix === undefined ? {} : { pathPrefix: query.filter.pathPrefix }),
+      ...(query.filter?.description === undefined ? {} : { descriptions: query.filter.description }),
+      order,
+      offset,
+      limit,
+    });
+    const hits: MemoryHit[] = rawHits.map((hit) => ({
+      ref: encodeRef({ version: 1, storeId: scope.storeId, kind: "note", path: hit.path, fingerprint: hit.fingerprint }),
+      source: { target: "notes", path: hit.path, ...(hit.headingPath ? { heading: hit.headingPath } : {}) },
+      time: { from: null, to: null, undated: 1 },
+      ...(hit.updatedAt === null ? {} : { updatedAt: hit.updatedAt }),
+      title: hit.description,
+      excerpt: hit.excerpt,
+      preview: true,
+      coverage: coverage(true, 0, 1, { excerpt: "section-snippet", sectionIndex: hit.sectionIndex }),
+    }));
+    const nextOffset = offset + hits.length;
+    const cursor = hasMore
+      ? encodeToken({ offset: nextOffset, generation: indexGeneration, signature: hash({ secret: searchSecret, key, offset: nextOffset, generation: indexGeneration }) })
+      : undefined;
+    return {
+      hits,
+      ...(cursor === undefined ? {} : { cursor }),
+      complete: !hasMore,
+      coverage: coverage(sync.complete, sync.unreadable, sync.capturedNotes, { capturedNotes: sync.capturedNotes }),
+      freshness: {
+        source: "filesystem-fts5",
+        order: order === "relevance" ? "bm25(description,heading,path,body)" : `updatedAt-${order}`,
+        matching: "FTS5 unicode61 with BM25 ranking and safe operators",
+      },
+    };
   }
   async function run(query: MemoryQuery, scope: MemoryScope, mode: "search" | "browse"): Promise<MemoryPage> {
     prune();
@@ -245,7 +353,8 @@ export function createNotesBackend(): MemoryBackend {
     return { hits, ...(complete ? {} : { cursor: next(snapshot, position) }), complete, coverage: coverage(snapshot.unreadable === 0, snapshot.unreadable, snapshot.notes.length, { capturedNotes: snapshot.notes.length, matchedNotes: notes.length }), freshness: { source: "filesystem", manifest: "frozen", order: query.order === "newest" ? "path-descending" : "path-ascending", matching: "literal Unicode lowercase by code point; no locale or normalization" } };
   }
   return {
-    search: (query, scope) => run(query, scope, "search"),
+    reconcile,
+    search: (query, scope) => searchNotes(query, scope),
     browse: (query, scope) => run(query, scope, "browse"),
     async read(query, ref, scope): Promise<MemoryReadPage> {
       prune(); const { root, authority } = scopeIdentity(scope);
@@ -276,6 +385,6 @@ export function createNotesBackend(): MemoryBackend {
       }
       return { ref: query.ref, content: result.content, complete, ...(cursor ? { cursor } : {}), ...(result.updatedAt === undefined ? {} : { updatedAt: result.updatedAt }), coverage: coverage(true, 0, 1, { resourceChars: result.total, fingerprint: "verified", ...(result.updatedAt === undefined ? {} : { updatedAt: result.updatedAt }) }) };
     },
-    close() { snapshots.clear(); reads.clear(); },
+    close() { snapshots.clear(); reads.clear(); fts.close(); },
   };
 }

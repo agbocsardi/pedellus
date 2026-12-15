@@ -355,6 +355,7 @@ export async function openHistoryHost(options: HistoryHostOptions, parts: Histor
    * an authenticated mapped chat that holds recall now, so a narrowed config denies instead of
    * widening. A worker reads notes from its own checkout.
    */
+  const notesBackend = createNotesBackend({ indexPath: historyIndexPath(options.dbPath) });
   const memoryHost: MemoryHost = {
     async scope(caller, ctx, operation: typeof MEMORY_TOOL_NAMES[number]) {
       const worker = registry.isWorker(caller);
@@ -410,8 +411,11 @@ export async function openHistoryHost(options: HistoryHostOptions, parts: Histor
     search: (query, ctx) => methods.historySearch(query, ctx),
     searchSummaries: (query, ctx) => methods.historySummarySearch(query, ctx),
     async sql(sql, scope, limit, ctx) {
-      // Run one bounded reconciliation pass so the derived index is current and coverage/freshness are honest.
-      const sync = await methods.historySearch({ limit: 1 }, ctx);
+      // Run one bounded reconciliation pass for both conversations and notes so views and coverage are honest.
+      const [sync] = await Promise.all([
+        methods.historySearch({ limit: 1 }, ctx),
+        notesBackend.reconcile(scope).catch(() => undefined),
+      ]);
       return runMemorySqlQuery({
         indexPath: historyIndexPath(options.dbPath),
         durablePath: options.dbPath,
@@ -430,7 +434,7 @@ export async function openHistoryHost(options: HistoryHostOptions, parts: Histor
     },
   };
   const memoryService = options.historyEnabled
-    ? createMemoryService(memoryHost, { notes: createNotesBackend(), history: createHistoryBackend(memoryHost) })
+    ? createMemoryService(memoryHost, { notes: notesBackend, history: createHistoryBackend(memoryHost) })
     : undefined;
   if (memoryService !== undefined) parts.memoryService = memoryService;
 

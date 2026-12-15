@@ -222,7 +222,7 @@ test("memory_search target=sql supports DESCRIBE, scoped SELECT, authorizer deni
   assert.equal(desc.json.sql.mode, "describe");
   assert.equal(desc.json.sql.diagnosticsEnabled, true);
   const viewNames = desc.json.sql.views.map((v) => v.name);
-  for (const expected of ["sessions", "episodes", "messages", "tools", "durable_tasks", "durable_errors"]) {
+  for (const expected of ["sessions", "episodes", "messages", "tools", "notes", "durable_tasks", "durable_errors"]) {
     assert.ok(viewNames.includes(expected), `missing view ${expected} in ${viewNames}`);
   }
 
@@ -248,4 +248,79 @@ test("memory_search target=sql supports DESCRIBE, scoped SELECT, authorizer deni
   const writeDeny = byId("sql-write-deny");
   assert.equal(writeDeny.isError, true);
   assert.match(writeDeny.text, /read-only SELECT/i);
+});
+
+test("notes FTS5/BM25 ranks headings/descriptions over body without age penalty, returns section snippets, and reconciles edits/deletes", async (t) => {
+  const { workspace, gateway, context, requests } = await openFixture(t, [
+    fauxAssistantMessage([
+      fauxToolCall("memory_search", { target: "notes", query: "memory retrieval" }, { id: "n-multi" }),
+      fauxToolCall("memory_search", { target: "notes", query: '"tailscale probe" OR watchdog' }, { id: "n-or" }),
+      fauxToolCall("memory_search", { target: "sql", query: "SELECT path, heading_path, updated_at FROM notes WHERE heading_path LIKE '%Watchdog%'" }, { id: "n-sql" }),
+    ], { stopReason: "toolUse" }),
+    fauxAssistantMessage("First notes pass done"),
+    fauxAssistantMessage([
+      fauxToolCall("memory_search", { target: "notes", query: "ephemeral_removed_marker" }, { id: "n-after-del" }),
+      fauxToolCall("memory_search", { target: "notes", query: "updated_section_marker" }, { id: "n-after-edit" }),
+    ], { stopReason: "toolUse" }),
+    fauxAssistantMessage("Second notes pass done"),
+  ]);
+
+  const focusedPath = join(workspace, "memory", "projects", "retrieval-design.md");
+  await writeFile(
+    focusedPath,
+    "---\ndescription: Memory retrieval architecture\n---\n# Memory\n\n## Retrieval Pipeline\nWe keep notes authoritative and use BM25 for retrieval.\n",
+    "utf8",
+  );
+  // Make the focused note much older to prove there is no automatic age penalty.
+  const oldDate = new Date("2025-01-15T12:00:00.000Z");
+  await utimes(focusedPath, oldDate, oldDate);
+
+  const noisyPath = join(workspace, "memory", "projects", "daily-log.md");
+  const padding = "routine journal entry about errands and weather ".repeat(25);
+  await writeFile(
+    noisyPath,
+    `---\ndescription: General log\n---\n# Log\n\n## Watchdog\nChecked tailscale probe status.\n\n## Misc\n${padding} memory ${padding} retrieval ${padding}\n`,
+    "utf8",
+  );
+
+  const tempPath = join(workspace, "memory", "projects", "temp-note.md");
+  await writeFile(tempPath, "---\ndescription: Temporary note\n---\nContains ephemeral_removed_marker.\n", "utf8");
+
+  await sendTurn(gateway, "cli:main", "search notes", context);
+  const req1 = requests.find((r) => r.messages.some((m) => m.role === "toolResult" && m.toolCallId === "n-multi"));
+  assert.ok(req1);
+  const byId1 = (id) => JSON.parse(req1.messages.find((m) => m.role === "toolResult" && m.toolCallId === id).content.map((p) => p.text).join(""));
+
+  const multi = byId1("n-multi");
+  assert.ok(multi.hits.length >= 2, `expected both notes to match non-contiguous words: ${JSON.stringify(multi.hits)}`);
+  assert.equal(multi.hits[0].source.path, "memory/projects/retrieval-design.md", "older note with matching description/heading must outrank newer noisy body");
+  assert.equal(multi.hits[0].updatedAt, "2025-01-15");
+  assert.match(multi.hits[0].excerpt, /BM25|Retrieval/i);
+
+  const orRes = byId1("n-or");
+  assert.ok(orRes.hits.some((h) => h.source.path === "memory/projects/daily-log.md" && /Watchdog/.test(h.source.heading ?? "")));
+
+  const sqlRes = byId1("n-sql");
+  assert.equal(sqlRes.sql.rows.length, 1);
+  assert.equal(sqlRes.sql.rows[0].path, "memory/projects/daily-log.md");
+  assert.match(sqlRes.sql.rows[0].heading_path, /Watchdog/);
+
+  // Delete temp-note.md and edit retrieval-design.md; verify incremental reconciliation picks up both.
+  await rm(tempPath);
+  await writeFile(
+    focusedPath,
+    "---\ndescription: Memory retrieval architecture\n---\n# Memory\n\n## Updated Section\nContains updated_section_marker now.\n",
+    "utf8",
+  );
+
+  await sendTurn(gateway, "cli:main", "search notes after edit", context);
+  const req2 = requests.find((r) => r.messages.some((m) => m.role === "toolResult" && m.toolCallId === "n-after-del"));
+  assert.ok(req2);
+  const byId2 = (id) => JSON.parse(req2.messages.find((m) => m.role === "toolResult" && m.toolCallId === id).content.map((p) => p.text).join(""));
+
+  assert.equal(byId2("n-after-del").hits.length, 0, "deleted note must be pruned from FTS5 index");
+  const edited = byId2("n-after-edit");
+  assert.equal(edited.hits.length, 1);
+  assert.equal(edited.hits[0].source.path, "memory/projects/retrieval-design.md");
+  assert.match(edited.hits[0].excerpt, /Memory > Updated Section:.*\[updated\]_\[section\]_\[marker\]/);
 });

@@ -14,9 +14,11 @@
  *   `sqlite_master`, and `RECURSIVE` CTEs are denied at compile time.
  */
 import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import { DatabaseSync, constants as SQLITE } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import type { MemoryCoverage, MemoryScope } from "../memory/contracts.js";
+import { hash } from "../memory/validation.js";
 
 export const SQL_QUERY_LIMITS = Object.freeze({
   maxSqlChars: 4_000,
@@ -67,7 +69,7 @@ const SQLITE_CONST = SQLITE as unknown as {
 };
 const DIAGNOSTIC_VIEWS = new Set(["durable_tasks", "durable_errors"]);
 
-const CHAT_VIEWS = new Set(["sessions", "episodes", "messages", "tools"]);
+const CHAT_VIEWS = new Set(["sessions", "episodes", "messages", "tools", "notes"]);
 const SAFE_FUNCTIONS = new Set([
   // Aggregates
   "count", "sum", "total", "avg", "min", "max", "group_concat",
@@ -203,6 +205,14 @@ export function runMemorySqlQuery(options: RunMemorySqlOptions): MemorySqlResult
     const hasHistTables = hasIndexFile && tableExists(db, "hist", "history_documents") && tableExists(db, "hist", "history_conversations");
     const hasHistEpisodes = hasIndexFile && tableExists(db, "hist", "history_episodes");
     const hasHistSummaries = hasIndexFile && tableExists(db, "hist", "history_summaries");
+    const hasNotesTable = hasIndexFile && tableExists(db, "hist", "notes_sections");
+    const notesScopeKey = hash({
+      storeId: options.scope.storeId,
+      root: resolve(options.scope.workspaceRoot),
+      memoryFiles: [...options.scope.memoryFiles].sort(),
+    });
+    db.exec("CREATE TABLE _scope_notes (scope_key TEXT PRIMARY KEY)");
+    db.prepare("INSERT INTO _scope_notes (scope_key) VALUES (?)").run(notesScopeKey);
 
     if (hasHistTables) {
       db.exec(`
@@ -281,6 +291,26 @@ export function runMemorySqlQuery(options: RunMemorySqlOptions): MemorySqlResult
         CREATE TEMP VIEW episodes AS SELECT NULL AS session, NULL AS channel, NULL AS start_entry_id, NULL AS reset_entry_id, NULL AS state, NULL AS summary_title, NULL AS summary_body, NULL AS summary_completed_at_ms WHERE 0;
         CREATE TEMP VIEW messages AS SELECT NULL AS session, NULL AS channel, NULL AS entry_id, NULL AS entry_kind, NULL AS role, NULL AS episode_start, NULL AS timestamp, NULL AS part_index, NULL AS chunk_index, NULL AS char_start, NULL AS body_length, NULL AS body_truncated, NULL AS text WHERE 0;
         CREATE TEMP VIEW tools AS SELECT NULL AS session, NULL AS channel, NULL AS entry_id, NULL AS entry_kind, NULL AS tool_name, NULL AS tool_call_id, NULL AS episode_start, NULL AS timestamp, NULL AS part_index, NULL AS chunk_index, NULL AS char_start, NULL AS body_length, NULL AS body_truncated, NULL AS text WHERE 0;
+      `);
+    }
+
+    if (hasNotesTable) {
+      db.exec(`
+        CREATE TEMP VIEW notes AS
+        SELECT
+          n.path AS path,
+          n.description AS description,
+          n.heading_path AS heading_path,
+          n.section_index AS section_index,
+          n.updated_at AS updated_at,
+          n.body AS text
+        FROM hist.notes_sections n
+        JOIN _scope_notes s ON s.scope_key = n.scope_key;
+      `);
+    } else {
+      db.exec(`
+        CREATE TEMP VIEW notes AS
+        SELECT NULL AS path, NULL AS description, NULL AS heading_path, 0 AS section_index, NULL AS updated_at, NULL AS text WHERE 0;
       `);
     }
 
@@ -405,6 +435,12 @@ export function runMemorySqlQuery(options: RunMemorySqlOptions): MemorySqlResult
         description: "Indexed tool call arguments and tool result text chunks",
         columns: ["session", "channel", "entry_id", "entry_kind", "tool_name", "tool_call_id", "episode_start", "timestamp", "part_index", "chunk_index", "char_start", "body_length", "body_truncated", "text"],
       },
+      {
+        name: "notes",
+        scope: "mapped-chats",
+        description: "Indexed workspace Markdown note sections (path, description, heading hierarchy, last-modified date, text)",
+        columns: ["path", "description", "heading_path", "section_index", "updated_at", "text"],
+      },
       ...(diagnosticsEnabled ? [
         {
           name: "durable_tasks",
@@ -426,6 +462,7 @@ export function runMemorySqlQuery(options: RunMemorySqlOptions): MemorySqlResult
         const orderCol = meta.name === "sessions" ? "last_entry_id DESC"
           : meta.name === "episodes" ? "start_entry_id DESC"
           : meta.name === "messages" || meta.name === "tools" ? "entry_id DESC"
+          : meta.name === "notes" ? "path ASC, section_index ASC"
           : "id DESC";
         const sample = (db.prepare(`SELECT * FROM ${meta.name} ORDER BY ${orderCol} LIMIT 2`).all() as Record<string, unknown>[]).map(sanitizeRow);
         return { ...meta, sampleRows: sample };
