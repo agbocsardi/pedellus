@@ -149,7 +149,7 @@ export const COMMANDS: readonly CommandHelp[] = [
   },
   {
     name: "cron",
-    synopsis: "pedellus cron <list|show|inspect|diagnose|cancel|create> [args] [--config <path>]",
+    synopsis: "pedellus cron <list|show|inspect|diagnose|resume|cancel|create> [args] [--config <path>]",
     summary: "Inspect and manage scheduled work on this store's mapped chats",
     options: [
       CONFIG_OPTION,
@@ -182,13 +182,14 @@ export const COMMANDS: readonly CommandHelp[] = [
     ],
     details: [
       "list, show, inspect and diagnose are read-only owner controls; inspect prints the full literal prompt, shell gates and classifier tree as inert data without exposing internal IDs, credentials or transcripts.",
-      "Nothing is scheduled if the origin is not a mapped chat; nothing is re-armed or edited.",
+      "resume re-arms one repeating job paused after a shell-gate failure once its authority still holds (cancelled or revoked jobs are never re-armed). Nothing is scheduled if the origin is not a mapped chat, and schedules are never edited in place.",
     ],
     examples: [
       "pedellus cron list",
       "pedellus cron show <jobId>",
       "pedellus cron inspect <jobId> --json",
       "pedellus cron diagnose <jobId> --at 2026-12-13T23:00:00.000Z",
+      "pedellus cron resume <jobId>",
       "pedellus cron cancel <jobId>",
       "pedellus cron create --origin <sessionKey> --key wake-1 --after 600 --message \"Stretch\"",
     ],

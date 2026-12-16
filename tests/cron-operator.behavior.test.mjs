@@ -863,9 +863,12 @@ test("pre-check error is retained across later skipped/successful runs and diagn
   }), context);
   assert.equal(created.status, "scheduled");
 
-  // Wait for run 1 (error exit 7) and at least one subsequent ok/empty skip.
+  // Wait for run 1 (error exit 7), which pauses the job for one-shot failure triage, then
+  // explicitly resume it and wait for a subsequent ok/empty skip.
   const firstFail = await waitForOutcome((o) => o.status === "error", "first pre-check error");
   assert.equal(firstFail.error, "check failed: command exited with status 7");
+  const resumed = await client.cronResume(created.jobId, context);
+  assert.equal(resumed.status, "resumed");
   const secondOk = await waitForOutcome((o) => o.scheduledAtMs > firstFail.scheduledAtMs && o.status === "ok", "subsequent quiet skip");
   assert.equal(secondOk.status, "ok");
 

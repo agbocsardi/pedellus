@@ -28,6 +28,7 @@ import {
   cronWatchExpiryText,
   type CronClassifySettlement,
   type CronFoundation,
+  type CronGateFailureClass,
 } from "../automation/cron.js";
 import type { LocalEventEmitResult, LocalEventInput } from "../automation/events.js";
 import { automationConversationOf, CronConversationDoc } from "../automation/cron-conversations.js";
@@ -94,6 +95,16 @@ function cronCommandErrorText(code: string): string {
     case "spawn_error": return "command was refused or could not be started";
     case "shell_unavailable": return "shell execution is unavailable";
     default: return "command execution failed";
+  }
+}
+
+function cronCommandFailureClass(code: string): CronGateFailureClass {
+  switch (code) {
+    case "timeout": return "timeout";
+    case "aborted": return "aborted";
+    case "spawn_error": return "spawn_error";
+    case "shell_unavailable": return "shell_unavailable";
+    default: return "execution_error";
   }
 }
 
@@ -415,17 +426,37 @@ export function createCronHost(options: CronHostOptions) {
         ? "MCP authority for this job is no longer configured"
         : undefined;
     },
+    authorizeTriageOrigin: (originConversationId, owner, ctx) =>
+      hasShellAuthority(originConversationId, owner, ctx),
+    prepareTriage: async ({ tx, originConversationId }, ctx) => {
+      const owner = registry.cronOwner(originConversationId);
+      if (owner !== undefined && isAppSideThreadSessionKey(owner.sessionKey) && !contextHost.has(originConversationId)) {
+        const contextState = await contextHost.install(owner.sessionKey, originConversationId, ctx, false, tx);
+        await configure(tx, originConversationId, {
+          ...authority.extensionsPolicy(originConversationId, undefined, contextState),
+          ...await authority.toolFilterFor(tx, originConversationId, undefined, undefined, contextState),
+        });
+      }
+    },
     runCommand: async ({ job, originConversationId, targetConversationId, command, timeoutSeconds }, ctx) => {
       // Re-check authority on every occurrence: removing `bash`, disabling the origin's channel, or
-      // revoking the sender from `allowFrom` fails existing jobs closed.
+      // revoking the sender from `allowFrom` fails existing jobs closed without waking triage.
       if (!(await hasShellAuthority(originConversationId, job.owner, ctx))) {
-        return { status: "error", error: "shell command execution is not enabled in this configuration" };
+        return {
+          status: "error",
+          error: "shell command execution is not enabled in this configuration",
+          failureClass: "authority_refusal",
+        };
       }
       let bridge: McpCommandBridge | undefined;
       if (job.mcpTools !== undefined) {
         const integration = options.mcp?.();
         if (integration === undefined || !cronMcpGrantIntact(job.mcpServers, integration.config)) {
-          return { status: "error", error: "MCP authority for this job is no longer configured" };
+          return {
+            status: "error",
+            error: "MCP authority for this job is no longer configured",
+            failureClass: "authority_refusal",
+          };
         }
         try {
           bridge = await openMcpCommandBridge({
@@ -451,7 +482,11 @@ export function createCronHost(options: CronHostOptions) {
             },
           });
         } catch {
-          return { status: "error", error: "the MCP bridge for this command could not be opened" };
+          return {
+            status: "error",
+            error: "the MCP bridge for this command could not be opened",
+            failureClass: "mcp_bridge_error",
+          };
         }
       }
       let stdout = "";
@@ -481,14 +516,21 @@ export function createCronHost(options: CronHostOptions) {
           ? await env.exec(command, execOptions, ctx)
           : await env.execWithChannel(command, execOptions, bridge, ctx);
         if (!result.ok) {
-          return { status: "error", error: cronCommandErrorText(result.error.code) };
-        }
-        if (result.value.exitCode !== 0) {
           return {
             status: "error",
-            error: typeof result.value.exitCode === "number" && Number.isSafeInteger(result.value.exitCode)
+            error: cronCommandErrorText(result.error.code),
+            failureClass: cronCommandFailureClass(result.error.code),
+          };
+        }
+        if (result.value.exitCode !== 0) {
+          const hasExitCode = typeof result.value.exitCode === "number" && Number.isSafeInteger(result.value.exitCode);
+          return {
+            status: "error",
+            error: hasExitCode
               ? `command exited with status ${result.value.exitCode}`
               : "command terminated without exit status",
+            failureClass: hasExitCode ? "nonzero_exit" : "terminated_without_exit_status",
+            ...(hasExitCode ? { exitCode: result.value.exitCode } : {}),
           };
         }
         if (!hasNonWhitespace) {
@@ -499,7 +541,7 @@ export function createCronHost(options: CronHostOptions) {
           stdout: stdoutTruncated ? `${stdout}\n\n[truncated]` : stdout,
         };
       } catch {
-        return { status: "error", error: "shell execution failed" };
+        return { status: "error", error: "shell execution failed", failureClass: "execution_error" };
       } finally {
         // The run's capability ends with its command: in-flight calls are aborted and the socket goes.
         await bridge?.close();
@@ -650,6 +692,22 @@ export function createCronHost(options: CronHostOptions) {
           text += `\n\nThe check that started it reported:\n${evidence.length > room
             ? `${evidence.slice(0, room)}\n\n[truncated]`
             : evidence}`;
+        }
+      } else if (delivery.triage === true) {
+        // Failure triage replaces the generic failure notice, so `job.silent` never suppresses it
+        // (failures are always reported). If the entry somehow has no usable text, fall back to
+        // the sanitized failure notice.
+        const answer = delivery.answerEntryId === null ? undefined : await tx.entry(AssistantEntry, delivery.answerEntryId);
+        const body = extractAssistantText(answer).trim();
+        if (job.owner.sessionKey.startsWith("app:") && answer?.conversationId === originConversationId &&
+            body !== "" && body !== "[SILENT]") appAnswerEntry = answer.id;
+        if (body === "" || body === "[SILENT]") {
+          const diagnosable = job.mode === "background" && (job.intent === undefined || job.intent === "message");
+          text = cronOutcomeNotice("failed", job.id, occurrence.scheduledAtMs, { diagnosable });
+        } else {
+          text = body.length > CRON_DELIVERY_MAX_TEXT_CHARS
+            ? `${body.slice(0, CRON_DELIVERY_MAX_TEXT_CHARS - 16)}\n\n[truncated]`
+            : body;
         }
       } else if (delivery.text !== undefined) {
         if (job.silent === true) return;

@@ -16,17 +16,23 @@ import type { Context } from "@earendil-works/chord";
 import { isHighSurrogate, isLowSurrogate } from "../terminal/text.js";
 import {
   CRON_CLASSIFY_LIMITS,
+  CRON_GATE_FAILURE_CLASSES,
   type CronClassifyAction,
   type CronClassifyChoice,
   type CronClassifyNode,
   type CronClassifyTree,
+  type CronDisarmedReason,
+  type CronFailureTriageStatus,
+  type CronGateFailureClass,
   type CronIntent,
   type CronJob,
   type CronJobStatus,
   type CronJobView,
   type CronMode,
   type CronRoute,
+  type ShellGatePurpose,
 } from "./cron.js";
+import { sanitizedCronFaultError } from "./pipeline.js";
 import {
   CRON_MAX_FIRES_LIMIT,
   MAX_DATE_MS,
@@ -127,7 +133,17 @@ export interface CronInspectJobMetadata {
   readonly firesCount?: number;
   readonly expiresAtMs?: number;
   readonly onExpire?: CronExpireAction;
-  readonly disarmedReason?: "max_fires" | "expired";
+  readonly disarmedReason?: CronDisarmedReason;
+  readonly failureTriage?: {
+    readonly status: CronFailureTriageStatus;
+    readonly gate: ShellGatePurpose;
+    readonly failureClass: CronGateFailureClass;
+    readonly exitCode?: number;
+    readonly error: string;
+    readonly scheduledAtMs: number | null;
+    readonly failedAtMs: number | null;
+    readonly settledAtMs: number | null;
+  };
   readonly classifySummary?: CronInspectClassifySummary;
 }
 
@@ -457,8 +473,28 @@ export function buildCronInspection(
   const onExpire: CronExpireAction | undefined = job.onExpire === "silent" || job.onExpire === "notify"
     ? job.onExpire
     : undefined;
-  const disarmedReason = job.disarmedReason === "max_fires" || job.disarmedReason === "expired"
-    ? job.disarmedReason
+  const disarmedReason: CronDisarmedReason | undefined =
+    job.disarmedReason === "max_fires" || job.disarmedReason === "expired" || job.disarmedReason === "failure"
+      ? job.disarmedReason
+      : undefined;
+  const rawTriage = job.failureTriage;
+  const failureTriage = isRecord(rawTriage)
+    && (rawTriage.status === "pending" || rawTriage.status === "running" || rawTriage.status === "completed" || rawTriage.status === "failed")
+    && (rawTriage.gate === "command" || rawTriage.gate === "check")
+    && typeof rawTriage.failureClass === "string"
+    && (CRON_GATE_FAILURE_CLASSES as readonly string[]).includes(rawTriage.failureClass)
+    ? {
+        status: rawTriage.status as CronFailureTriageStatus,
+        gate: rawTriage.gate as ShellGatePurpose,
+        failureClass: rawTriage.failureClass as CronGateFailureClass,
+        ...(typeof rawTriage.exitCode === "number" && Number.isSafeInteger(rawTriage.exitCode)
+          ? { exitCode: rawTriage.exitCode }
+          : {}),
+        error: sanitizedCronFaultError(rawTriage.error, "run failed"),
+        scheduledAtMs: renderableInstant(rawTriage.scheduledAtMs),
+        failedAtMs: renderableInstant(rawTriage.failedAtMs),
+        settledAtMs: renderableInstant(rawTriage.settledAtMs),
+      }
     : undefined;
   const timeoutSeconds = typeof job.timeoutSeconds === "number" && Number.isSafeInteger(job.timeoutSeconds)
     && job.timeoutSeconds >= 1 && job.timeoutSeconds <= 600
@@ -495,6 +531,7 @@ export function buildCronInspection(
     ...(expiresAtMs === undefined ? {} : { expiresAtMs }),
     ...(onExpire === undefined ? {} : { onExpire }),
     ...(disarmedReason === undefined ? {} : { disarmedReason }),
+    ...(failureTriage === undefined ? {} : { failureTriage }),
     ...(classifyTree === undefined || classifyJson === undefined ? {} : {
       classifySummary: {
         start: classifyTree.start,

@@ -20,7 +20,10 @@ import type { ConversationId, Harness } from "@earendil-works/pi-durable";
 import { CronScheduleError, MAX_DATE_MS, cronScheduleText, parseCronScheduleRequest, parseWatchOptions, type CronExpireAction, type CronScheduleRequest } from "./cron-schedule.js";
 import type {
   CronActor,
+  CronDisarmedReason,
+  CronFailureTriageStatus,
   CronFoundation,
+  CronGateFailureClass,
   CronIntent,
   CronJobStatus,
   CronJobView,
@@ -29,6 +32,7 @@ import type {
   CronTargetSummary,
   CronTaskSummary,
   CronWithdrawal,
+  ShellGatePurpose,
 } from "./cron.js";
 
 /** Bounds every value this surface renders, so one store-wide listing stays readable. */
@@ -88,8 +92,18 @@ export interface CronOperatorJob {
   /** A watch's deadline and what passing it does. */
   readonly expiresAtMs?: number;
   readonly onExpire?: CronExpireAction;
-  /** Set once the watch retired itself at its bound or its deadline. */
-  readonly disarmedReason?: "max_fires" | "expired";
+  /** Set once the watch retired itself at its bound/deadline, or paused after a gate failure. */
+  readonly disarmedReason?: CronDisarmedReason;
+  readonly failureTriage?: {
+    readonly status: CronFailureTriageStatus;
+    readonly gate: ShellGatePurpose;
+    readonly failureClass: CronGateFailureClass;
+    readonly exitCode?: number;
+    readonly error: string;
+    readonly scheduledAtMs: number | null;
+    readonly failedAtMs: number | null;
+    readonly settledAtMs: number | null;
+  };
   readonly schedule: string;
   readonly status: CronJobStatus;
   readonly nextAtMs: number | null;
@@ -146,6 +160,21 @@ export type CronOperatorCancelOutcome =
   | { readonly status: "ambiguous" }
   | { readonly status: "forbidden" };
 
+export type CronOperatorResumeOutcome =
+  | {
+      readonly status: "resumed";
+      /** The re-read view after resuming, when it could be read back. */
+      readonly job: CronOperatorJob | null;
+      readonly nextAtMs: number;
+    }
+  | { readonly status: "not_found" }
+  | { readonly status: "ambiguous" }
+  | { readonly status: "forbidden" }
+  | { readonly status: "cancelled"; readonly job: CronOperatorJob }
+  | { readonly status: "retired"; readonly job: CronOperatorJob }
+  | { readonly status: "not_paused"; readonly job: CronOperatorJob }
+  | { readonly status: "refused"; readonly reason: string; readonly job: CronOperatorJob };
+
 export type CronOperatorRow = Pick<CronOperatorJob, "id" | "origin" | "name" | "schedule" | "status" | "nextAtMs">;
 
 /** One bounded page of mapped-chat jobs, plus the chats themselves so one can be named. */
@@ -165,6 +194,7 @@ export interface CronOperator {
   diagnose(jobId: string, selector: number | CronDiagnosticSelector, context: Context): Promise<CronDiagnosticResult>;
   create(origin: string, request: unknown, context: Context): Promise<CronOperatorCreateOutcome>;
   cancel(jobId: string, context: Context): Promise<CronOperatorCancelOutcome>;
+  resume(jobId: string, context: Context): Promise<CronOperatorResumeOutcome>;
 }
 
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -445,6 +475,37 @@ function projectJob(origin: string, view: CronJobView): CronOperatorJob {
     ...(job.disarmedReason === undefined || job.disarmedReason === null
       ? {}
       : { disarmedReason: job.disarmedReason }),
+    ...(job.failureTriage === undefined || job.failureTriage === null
+      ? {}
+      : {
+          failureTriage: {
+            status: job.failureTriage.status,
+            gate: job.failureTriage.gate,
+            failureClass: job.failureTriage.failureClass,
+            ...(typeof job.failureTriage.exitCode === "number" && Number.isSafeInteger(job.failureTriage.exitCode)
+              ? { exitCode: job.failureTriage.exitCode }
+              : {}),
+            error: projectedLine(sanitizedCronFaultError(job.failureTriage.error), CRON_OPERATOR_LIMITS.maxErrorLineChars),
+            scheduledAtMs: typeof job.failureTriage.scheduledAtMs === "number"
+              && Number.isSafeInteger(job.failureTriage.scheduledAtMs)
+              && job.failureTriage.scheduledAtMs >= 0
+              && job.failureTriage.scheduledAtMs <= MAX_DATE_MS
+              ? job.failureTriage.scheduledAtMs
+              : null,
+            failedAtMs: typeof job.failureTriage.failedAtMs === "number"
+              && Number.isSafeInteger(job.failureTriage.failedAtMs)
+              && job.failureTriage.failedAtMs >= 0
+              && job.failureTriage.failedAtMs <= MAX_DATE_MS
+              ? job.failureTriage.failedAtMs
+              : null,
+            settledAtMs: typeof job.failureTriage.settledAtMs === "number"
+              && Number.isSafeInteger(job.failureTriage.settledAtMs)
+              && job.failureTriage.settledAtMs >= 0
+              && job.failureTriage.settledAtMs <= MAX_DATE_MS
+              ? job.failureTriage.settledAtMs
+              : null,
+          },
+        }),
     schedule: projectedLine(cronScheduleText(job.schedule), CRON_OPERATOR_LIMITS.maxMessageLineChars),
     status: view.status,
     nextAtMs: view.nextAtMs,
@@ -621,6 +682,42 @@ export function createCronOperator(options: CronOperatorOptions): CronOperator {
         job: await inspectJob(jobId, context).catch(() => undefined) ?? null,
         withdrawn: result.withdrawn,
         abortError: projectedError(result.abortError),
+      };
+    },
+
+    async resume(jobId, context) {
+      const matches = (await allJobs(context)).filter((job) => job.id === jobId);
+      const [match, ...rest] = matches;
+      if (match === undefined) return { status: "not_found" };
+      if (rest.length > 0) return { status: "ambiguous" };
+      const origin = (await options.origins(context))
+        .find((candidate) => candidate.sessionKey === match.origin);
+      if (origin === undefined) return { status: "not_found" };
+      const result = await options.foundation.resume(
+        options.harness(),
+        origin.conversationId,
+        jobId,
+        cronOwnerFor(origin.sessionKey),
+        context,
+      );
+      if (result.status === "not_found" || result.status === "forbidden") return { status: result.status };
+      if (result.status === "cancelled" || result.status === "retired" || result.status === "not_paused") {
+        return {
+          status: result.status,
+          job: await inspectJob(jobId, context).catch(() => undefined) ?? match,
+        };
+      }
+      if (result.status === "refused") {
+        return {
+          status: "refused",
+          reason: projectedLine(result.reason, CRON_OPERATOR_LIMITS.maxErrorLineChars),
+          job: await inspectJob(jobId, context).catch(() => undefined) ?? match,
+        };
+      }
+      return {
+        status: "resumed",
+        job: await inspectJob(jobId, context).catch(() => undefined) ?? null,
+        nextAtMs: result.nextAtMs,
       };
     },
   };

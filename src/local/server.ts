@@ -414,6 +414,7 @@ class LocalConnection {
       }
     },
     cronCancel: async (raw) => this.cronOperator().cancel(jobIdParam(raw), this.scope.context),
+    cronResume: async (raw) => this.cronOperator().resume(jobIdParam(raw), this.scope.context),
     eventEmit: async (raw) => {
       const params = strictParams(raw, ["event"]);
       // The input's own bounded rules decide the refusal text, so a producer sees its fixed rule and

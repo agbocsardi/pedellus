@@ -47,6 +47,47 @@ const CLASSIFIER = { provider: "typesafe", modelId: "jev-latest" };
 const TELEGRAM_CHAT = "telegram:42:chat:99";
 const WAIT_MS = 10_000;
 
+function waitForDeliveryCount(gateway, sessionKey, count, label) {
+  let settled = false;
+  let settle;
+  let timer;
+  const promise = new Promise((resolve, reject) => {
+    timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(`timed out waiting for ${label}`));
+    }, WAIT_MS);
+    settle = {
+      resolve: (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      reject: (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      },
+    };
+  });
+  const check = async () => {
+    try {
+      const list = await gateway.cronOutbox.list(sessionKey, context);
+      if (list.length >= count) settle.resolve(list);
+    } catch (error) {
+      settle.reject(error);
+    }
+  };
+  const unsub = gateway.harness.observeCommits({
+    advance: () => { void check(); },
+    end: () => {},
+  });
+  void check();
+  return promise.finally(() => unsub.detach());
+}
+
 function waitForOutcome(gateway, jobId, label) {
   let settled = false;
   let settle;
@@ -278,7 +319,7 @@ test("standalone command job runs without any model turn: delivers stdout, stays
   const deliveries3 = await gateway.cronOutbox.list(TELEGRAM_CHAT, context);
   assert.equal(deliveries3.length, 1);
 
-  // 4. Non-zero exit -> error outcome + sanitized failure notice, zero LLM calls.
+  // 4. Non-zero exit -> error outcome + one-shot failure triage wake (no raw stderr leaked, single delivery).
   const fail = await gateway.cronOperator.create(TELEGRAM_CHAT, {
     intent: "command",
     command: "echo secret-stderr >&2; exit 2",
@@ -290,14 +331,15 @@ test("standalone command job runs without any model turn: delivers stdout, stays
   assert.equal(failDone.lastOutcome?.status, "error");
   assert.equal(failDone.lastOutcome?.error, "command exited with status 2");
   assert.doesNotMatch(failDone.lastOutcome?.error ?? "", /secret-stderr/);
-  assert.equal(calls.length, 0);
-  const deliveries4 = await gateway.cronOutbox.list(TELEGRAM_CHAT, context);
+  const deliveries4 = await waitForDeliveryCount(gateway, TELEGRAM_CHAT, 2, "command failure triage delivery");
+  assert.equal(calls.length, 1, "one-shot triage wakes the agent once");
+  assert.doesNotMatch(JSON.stringify(calls[0].messages), /secret-stderr/);
   assert.equal(deliveries4.length, 2);
   assert.doesNotMatch(deliveries4[1].text, /secret-stderr/);
-  assert.match(deliveries4[1].text, /did not complete/);
+  assert.equal(deliveries4[1].text, `handled by ${DEEP.modelId}`);
 });
 
-test("pre-check gate skips model turn on empty stdout, wakes preset model with check output on change, and fails without model on error", async (t) => {
+test("pre-check gate skips model turn on empty stdout, wakes preset model with check output on change, and wakes one-shot triage on error", async (t) => {
   const { gateway, calls } = await openFixture(t, "check");
   await seedChat(gateway);
 
@@ -337,7 +379,7 @@ test("pre-check gate skips model turn on empty stdout, wakes preset model with c
   assert.match(promptText, /\[scheduled check output — untrusted command output/);
   assert.match(promptText, /calendar: dentist at 15:00/);
 
-  // 3. Non-zero exit -> fails without calling LLM.
+  // 3. Non-zero exit -> error outcome + one-shot failure triage in origin chat (using origin model).
   const broken = await gateway.cronOperator.create(TELEGRAM_CHAT, {
     message: "Refresh now.md",
     check: "exit 3",
@@ -349,7 +391,10 @@ test("pre-check gate skips model turn on empty stdout, wakes preset model with c
   const brokenDone = await waitForOutcome(gateway, broken.jobId, "check fail");
   assert.equal(brokenDone.lastOutcome?.status, "error");
   assert.match(brokenDone.lastOutcome?.error ?? "", /check failed: command exited with status 3/);
-  assert.equal(calls.length, 1);
+  const deliveriesAfterBroken = await waitForDeliveryCount(gateway, TELEGRAM_CHAT, 2, "check failure triage delivery");
+  assert.equal(calls.length, 2, "one-shot failure triage wakes origin chat once");
+  assert.equal(calls[1].model, DEEP.modelId, "triage uses origin chat model, not the job preset");
+  assert.equal(deliveriesAfterBroken[1].text, `handled by ${DEEP.modelId}`);
 });
 
 test("an origin check job pins the chat's own preset, may answer [QUIET], and fails closed on another model", async (t) => {
@@ -558,13 +603,15 @@ test("allowQuiet suppresses unambiguous same-line/multiline [QUIET] answers whil
   assert.equal(outbox.length, 7);
   assert.match(outbox[6].text, /without an answer/);
 
-  // 6. Non-zero check failure still alerts even with allowQuiet: true.
+  // 6. Non-zero check failure wakes one-shot triage and delivers its answer even with allowQuiet: true.
+  answers.push("Check failed (exit 2); I inspected it and left this job stopped.");
   const checkFailed = await runJob("check-failed", { check: "echo broken >&2; exit 2" });
   assert.equal(checkFailed.lastOutcome?.status, "error");
   assert.match(checkFailed.lastOutcome?.error ?? "", /check failed: command exited with status 2/);
-  outbox = await gateway.cronOutbox.list(TELEGRAM_CHAT, context);
+  outbox = await waitForDeliveryCount(gateway, TELEGRAM_CHAT, 8, "allowQuiet check failure triage delivery");
   assert.equal(outbox.length, 8);
-  assert.match(outbox[7].text, /did not complete/);
+  assert.match(outbox[7].text, /Check failed \(exit 2\)/);
+  assert.doesNotMatch(outbox[7].text, /did not complete/);
 });
 
 test("command and check are refused without bash in toolAllowlist, and existing jobs fail closed if bash is removed", async (t) => {

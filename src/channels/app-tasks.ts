@@ -58,6 +58,7 @@ const CRON_STATES: Readonly<Record<CronJobStatus, TaskInfo["state"]>> = {
   sleeping: "queued",
   completing: "running",
   scheduled: "scheduled",
+  paused: "failed",
   completed: "done",
   stopped: "done",
   aborted: "cancelled",
@@ -98,6 +99,7 @@ export function cronTask(view: CronJobView): TaskInfo {
   const job = view.job;
   const schedule = scheduleSummary(job.schedule);
   const notes: string[] = [];
+  if (job.disarmedReason === "failure") notes.push("paused after failure");
   if (job.lastOutcome !== null) notes.push(`last run ${job.lastOutcome.status}`);
   if (job.lastSkip !== null) notes.push("last run skipped");
   if (job.lastFault !== null) notes.push("a failure is recorded");

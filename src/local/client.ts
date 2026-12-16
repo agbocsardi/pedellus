@@ -16,6 +16,7 @@ import type {
   CronOperatorCreateOutcome,
   CronOperatorJob,
   CronOperatorListing,
+  CronOperatorResumeOutcome,
 } from "../automation/operator.js";
 import type { CronScheduleInput } from "../automation/cron.js";
 import type { CronDiagnosticResult, CronDiagnosticSelector } from "../automation/cron-diagnostics.js";
@@ -94,6 +95,7 @@ export interface LocalOperatorClient {
   cronDiagnose(id: string, selector: number | CronDiagnosticSelector, context: Context): Promise<CronDiagnosticResult>;
   cronCreate(origin: string, request: CronScheduleInput, context: Context): Promise<CronOperatorCreateOutcome>;
   cronCancel(id: string, context: Context): Promise<CronOperatorCancelOutcome>;
+  cronResume(id: string, context: Context): Promise<CronOperatorResumeOutcome>;
   /**
    * One bounded local push event for this store's armed triggers. No chat is attached, addressed or
    * created: the gateway decides which mapped chats and triggers the event reaches.
@@ -453,6 +455,10 @@ class LocalGatewayConnection implements LocalSessionClient {
 
   cronCancel(id: string, context: Context): Promise<CronOperatorCancelOutcome> {
     return this.call("cronCancel", { id }, context);
+  }
+
+  cronResume(id: string, context: Context): Promise<CronOperatorResumeOutcome> {
+    return this.call("cronResume", { id }, context);
   }
 
   eventEmit(event: LocalEventInput, context: Context): Promise<LocalEventEmitResult> {

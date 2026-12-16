@@ -29,6 +29,7 @@ import {
   type CronOperatorCreateOutcome,
   type CronOperatorJob,
   type CronOperatorListing,
+  type CronOperatorResumeOutcome,
   type CronOperatorRow,
 } from "./operator.js";
 import { commandUsage, findCommandHelp, renderCommandHelp } from "../help/cli.js";
@@ -58,6 +59,7 @@ export type CronCommand =
     }
   | { readonly kind: "diagnose"; readonly jobId: string; readonly selector: CronDiagnosticSelector }
   | { readonly kind: "cancel"; readonly jobId: string }
+  | { readonly kind: "resume"; readonly jobId: string }
   | {
       readonly kind: "create";
       /** Explicit mapped chat; never implicitly creates a conversation. */
@@ -71,7 +73,7 @@ export interface CronInvocation {
   readonly configPath?: string;
 }
 
-const ACTIONS = new Set(["list", "show", "inspect", "diagnose", "cancel", "create"]);
+const ACTIONS = new Set(["list", "show", "inspect", "diagnose", "cancel", "resume", "create"]);
 /** Printable, non-space tokens; the exact length is the host's own limit. */
 const TOKEN = /^[\x21-\x7e]+$/;
 const SECONDS = /^[1-9][0-9]{0,15}$/;
@@ -168,7 +170,7 @@ export function parseCronInvocation(args: readonly string[]): CronInvocation {
     return { command: { kind: "list", ...(rawOffset === undefined ? {} : { offset: Number(rawOffset) }) },
       ...(configPath === undefined ? {} : { configPath }) };
   }
-  if (action === "show" || action === "inspect" || action === "cancel" || action === "diagnose") {
+  if (action === "show" || action === "inspect" || action === "cancel" || action === "resume" || action === "diagnose") {
     const [jobId, ...extra] = positional;
     if (jobId === undefined || extra.length > 0
       || jobId.length > CRON_OPERATOR_LIMITS.maxJobIdChars || !TOKEN.test(jobId)) {
@@ -233,7 +235,11 @@ export function parseCronInvocation(args: readonly string[]): CronInvocation {
         ...(configPath === undefined ? {} : { configPath }) };
     }
     return {
-      command: action === "show" ? { kind: "show", jobId } : { kind: "cancel", jobId },
+      command: action === "show"
+        ? { kind: "show", jobId }
+        : action === "resume"
+          ? { kind: "resume", jobId }
+          : { kind: "cancel", jobId },
       ...(configPath === undefined ? {} : { configPath }),
     };
   }
@@ -361,6 +367,9 @@ export function renderCronJob(job: CronOperatorJob): string {
     ...(job.maxFires === undefined ? [] : [`  fires: ${job.firesCount ?? 0}/${job.maxFires}`]),
     ...(job.expiresAtMs === undefined ? [] : [`  expires: ${iso(job.expiresAtMs)} (${job.onExpire ?? "silent"})`]),
     ...(job.disarmedReason === undefined ? [] : [`  disarmed: ${job.disarmedReason}`]),
+    ...(job.failureTriage === undefined ? [] : [
+      `  failure triage: ${job.failureTriage.status} (${job.failureTriage.gate} ${job.failureTriage.failureClass}: ${job.failureTriage.error})`,
+    ]),
     ...(job.intent === "command" || job.intent === "notify" ? [] : [`  message: ${job.message}`]),
   ];
   if (job.lastOutcome !== null) {
@@ -494,6 +503,9 @@ export function renderCronInspection(result: CronJobInspectReady, json = false):
     ...(job.maxFires === undefined ? [] : [`  fires: ${job.firesCount ?? 0}/${job.maxFires}`]),
     ...(job.expiresAtMs === undefined ? [] : [`  expires: ${iso(job.expiresAtMs)} (${job.onExpire ?? "silent"})`]),
     ...(job.disarmedReason === undefined ? [] : [`  disarmed: ${job.disarmedReason}`]),
+    ...(job.failureTriage === undefined ? [] : [
+      `  failure triage: ${job.failureTriage.status} (${job.failureTriage.gate} ${job.failureTriage.failureClass}: ${safeInlineText(job.failureTriage.error)})`,
+    ]),
   ];
 
   if (result.section !== "all") {
@@ -588,15 +600,22 @@ function definitive(error: unknown): error is LocalRemoteError {
 }
 
 function unknownOutcome(command: CronCommand): CronCommandError {
-  return command.kind === "create"
-    ? refused(
+  if (command.kind === "create") {
+    return refused(
       "the gateway did not answer, so the outcome is unknown: the job may have been created. " +
       "Re-run the identical create command with the same --key; an identical retry dedupes and changes nothing.",
-    )
-    : refused(
-      "the gateway did not answer, so the outcome is unknown: the cancellation may already be recorded. " +
+    );
+  }
+  if (command.kind === "resume") {
+    return refused(
+      "the gateway did not answer, so the outcome is unknown: the job may already have been resumed. " +
       "Run `pedellus cron show <jobId>` before retrying.",
     );
+  }
+  return refused(
+    "the gateway did not answer, so the outcome is unknown: the cancellation may already be recorded. " +
+    "Run `pedellus cron show <jobId>` before retrying.",
+  );
 }
 
 export interface CronCommandOptions {
@@ -651,6 +670,40 @@ export async function runCronCommand(options: CronCommandOptions): Promise<void>
         ? error.message
         : "the gateway did not answer; nothing was read.");
     }
+  }
+
+  if (command.kind === "resume") {
+    let result: CronOperatorResumeOutcome;
+    try {
+      result = await client.cronResume(command.jobId, context);
+    } catch (error) {
+      if (definitive(error)) throw refused(`${error.message.replace(/[.\s]+$/, "")}. Nothing was resumed.`);
+      throw unknownOutcome(command);
+    }
+    if (result.status === "not_found") throw refused(`no scheduled job with id ${command.jobId}.`);
+    if (result.status === "ambiguous") {
+      throw refused(`job ${command.jobId} is recorded under more than one chat; refusing to resume anything.`);
+    }
+    if (result.status === "forbidden") {
+      throw refused(`job ${command.jobId} belongs to another owner; refusing to resume anything.`);
+    }
+    if (result.status === "cancelled") {
+      throw refused(`job ${command.jobId} is cancelled and cannot be resumed; schedule a new job instead.`);
+    }
+    if (result.status === "retired") {
+      throw refused(`job ${command.jobId} already retired (${result.job.disarmedReason ?? "completed"}) and cannot be resumed.`);
+    }
+    if (result.status === "not_paused") {
+      output.write(`Job ${command.jobId} is not paused for failure; nothing was changed.\n\n` +
+        `${renderCronJob(result.job)}\n`);
+      return;
+    }
+    if (result.status === "refused") {
+      throw refused(`could not resume job ${command.jobId}: ${result.reason}.`);
+    }
+    output.write(`Resumed ${command.jobId}; next run ${iso(result.nextAtMs)}.\n`);
+    if (result.job !== null) output.write(`\n${renderCronJob(result.job)}\n`);
+    return;
   }
 
   if (command.kind === "cancel") {

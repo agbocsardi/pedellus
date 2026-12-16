@@ -52,6 +52,103 @@ export const CRON_SHELL_REVOKED =
 export const CRON_MCP_REVOKED =
   "MCP authority for this job was permanently revoked; reschedule explicitly to re-enable";
 
+/** Structured runtime failure classes for shell gates (`command` and `check`). */
+export const CRON_GATE_FAILURE_CLASSES = [
+  "nonzero_exit",
+  "terminated_without_exit_status",
+  "timeout",
+  "aborted",
+  "spawn_error",
+  "shell_unavailable",
+  "mcp_bridge_error",
+  "execution_error",
+] as const;
+export type CronGateFailureClass = typeof CRON_GATE_FAILURE_CLASSES[number];
+
+/** Authority/configuration refusals from shell gates; these fail closed without waking triage. */
+const SHELL_GATE_AUTHORITY_ERRORS: ReadonlySet<string> = new Set([
+  CRON_SHELL_REVOKED,
+  CRON_MCP_REVOKED,
+  "command job is missing its command",
+  "check job is missing its check command",
+  "shell command execution is not available in this host",
+  "shell command execution is not enabled in this host",
+  "shell command execution requires bash in toolAllowlist",
+  "shell command execution is not authorized for this origin chat",
+  "shell command execution is not enabled in this configuration",
+  "MCP authority for this job is no longer configured",
+]);
+
+const RAW_EXIT_STATUS_ERROR = /^command exited with status (-?[0-9]{1,10})$/;
+
+/**
+ * Classify a shell-gate error into a structured runtime failure eligible for one-shot failure
+ * triage, or `undefined` when it is an authority/revocation/configuration refusal that must fail
+ * closed without waking any model turn.
+ */
+export function classifyShellGateFailure(
+  settlement: Extract<CronCommandSettlement, { readonly status: "error" }>,
+): { readonly failureClass: CronGateFailureClass; readonly exitCode?: number } | undefined {
+  if (settlement.failureClass === "authority_refusal") return undefined;
+  if (SHELL_GATE_AUTHORITY_ERRORS.has(settlement.error)) return undefined;
+  if (settlement.failureClass !== undefined) {
+    return {
+      failureClass: settlement.failureClass,
+      ...(typeof settlement.exitCode === "number" && Number.isSafeInteger(settlement.exitCode)
+        ? { exitCode: settlement.exitCode }
+        : {}),
+    };
+  }
+  const exitMatch = settlement.error.match(RAW_EXIT_STATUS_ERROR);
+  if (exitMatch !== null) {
+    const code = Number(exitMatch[1]);
+    return Number.isSafeInteger(code)
+      ? { failureClass: "nonzero_exit", exitCode: code }
+      : { failureClass: "nonzero_exit" };
+  }
+  switch (settlement.error) {
+    case "command terminated without exit status":
+      return { failureClass: "terminated_without_exit_status" };
+    case "command timed out":
+      return { failureClass: "timeout" };
+    case "command was aborted":
+      return { failureClass: "aborted" };
+    case "command was refused or could not be started":
+      return { failureClass: "spawn_error" };
+    case "shell execution is unavailable":
+      return { failureClass: "shell_unavailable" };
+    case "the MCP bridge for this command could not be opened":
+      return { failureClass: "mcp_bridge_error" };
+    default:
+      return { failureClass: "execution_error" };
+  }
+}
+
+const FIXED_OK_OUTCOME_NOTES: ReadonlySet<string> = new Set([
+  "check returned no output; model turn skipped",
+  "run chose to stay quiet",
+  "watch expired",
+]);
+const CLASSIFY_OK_OUTCOME_NOTE =
+  /^classifier chose (?:skip|notify) \([A-Za-z0-9_.:, ()>-]{1,300}\)$/;
+
+/**
+ * Project a prior outcome's note through a strict allowlist before including it in failure-triage
+ * wake context, so raw exceptions or untrusted text from historical records never reach the model.
+ */
+export function sanitizedCronOutcomeNote(
+  status: "ok" | "error" | "unknown",
+  error: unknown,
+): string | null {
+  if (status === "unknown") return "outcome unknown";
+  if (status === "error") return sanitizedCronFaultError(error, "run failed");
+  if (typeof error !== "string" || error === "") return null;
+  if (FIXED_OK_OUTCOME_NOTES.has(error) || CLASSIFY_OK_OUTCOME_NOTE.test(error)) {
+    return sanitizeTerminalText(error) === error ? error : null;
+  }
+  return null;
+}
+
 /** Max characters for one allowlisted host failure reason in diagnostics and retained faults. */
 export const CRON_FAILURE_REASON_MAX_CHARS = 400;
 
@@ -509,7 +606,15 @@ export type ShellGateOutcome =
   | { readonly kind: "fenced" }
   | { readonly kind: "aborted" }
   | { readonly kind: "unknown"; readonly error: string }
-  | { readonly kind: "error"; readonly error: string }
+  | {
+      readonly kind: "error";
+      readonly error: string;
+      /**
+       * Present for real runtime shell failures eligible for one-shot failure triage. Absent for
+       * permanent revocations, missing commands, or live authority refusals, which fail closed.
+       */
+      readonly triage?: { readonly failureClass: CronGateFailureClass; readonly exitCode?: number };
+    }
   | { readonly kind: "empty" }
   | { readonly kind: "output"; readonly stdout: string };
 
@@ -580,14 +685,16 @@ export async function runShellGate(request: ShellGateRequest): Promise<ShellGate
     }, withAbortSignal(runtime.signal, request.context));
   } catch {
     if (runtime.signal.aborted) return { kind: "aborted" };
-    settlement = { status: "error", error: "command execution failed" };
+    settlement = { status: "error", error: "command execution failed", failureClass: "execution_error" };
   }
   if (runtime.signal.aborted) return { kind: "aborted" };
   if (settlement.status === "error") {
+    const triage = classifyShellGateFailure(settlement);
     // A `check` failure names its gate so the occurrence's recorded error says which shell failed.
     return {
       kind: "error",
       error: request.purpose === "check" ? `check failed: ${settlement.error}` : settlement.error,
+      ...(triage === undefined ? {} : { triage }),
     };
   }
   return settlement.stdout.trim() === ""

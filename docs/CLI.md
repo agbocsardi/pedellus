@@ -343,6 +343,7 @@ pedellus cron list
 pedellus cron show <jobId>
 pedellus cron inspect <jobId> [--section all|message|command|check|classify] [--offset <n>] [--limit <n>] [--json]
 pedellus cron diagnose <jobId> (--run <runTaskId> | --at <iso>)
+pedellus cron resume <jobId>
 pedellus cron cancel <jobId>
 pedellus cron create --origin <sessionKey> --key <requestKey> --after 600 --message "Stretch"
 pedellus cron create --key daily-1 --cron "0 9 * * 1-5" --tz Europe/Budapest \
@@ -379,11 +380,13 @@ model preset for a background message job), `--classify-file <path>` (a JSON
 [classifier decision tree](./CRON.md#classifier-decision-trees) routing `--check`
 output) and `--silent`; the shell forms need
 `bash` in `toolAllowlist` — see [cron](./CRON.md#command-intent-and-pre-check-gates).
-`cancel` is exact-ID, refuses an ID recorded under more than one chat, and reports a
-recorded cancellation separately from a post-commit cleanup failure. If the gateway
+`resume` is exact-ID and re-arms one repeating job paused after a shell-gate failure once live
+authority and watch bounds still hold (clearing its failure state; cancelled, retired, revoked, and
+one-shot jobs are refused). `cancel` is exact-ID, refuses an ID recorded under more than one chat,
+and reports a recorded cancellation separately from a post-commit cleanup failure. If the gateway
 stops answering, the command reports an unknown outcome and points at the retry-safe
 or verify-first path instead of claiming a result. There is no bulk, run-now,
-re-arm or schedule-editing command. See [cron](./CRON.md#operator-controls).
+or schedule-editing command. See [cron](./CRON.md#operator-controls).
 
 Two further create forms reach the same trigger-gate-action pipeline:
 

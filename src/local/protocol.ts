@@ -8,7 +8,7 @@
  */
 
 import type { Cursor } from "@earendil-works/pi-durable";
-import type { CronOperatorCancelOutcome, CronOperatorCreateOutcome, CronOperatorJob, CronOperatorListing } from "../automation/operator.js";
+import type { CronOperatorCancelOutcome, CronOperatorCreateOutcome, CronOperatorJob, CronOperatorListing, CronOperatorResumeOutcome } from "../automation/operator.js";
 import { CRON_OPERATOR_LIMITS } from "../automation/operator.js";
 import { CRON_DIAGNOSTIC_LIMITS, CRON_DIAGNOSTIC_REFUSALS, type CronDiagnosticResult, type CronDiagnosticSelector } from "../automation/cron-diagnostics.js";
 import {
@@ -22,7 +22,7 @@ import {
 import type { LocalEventEmitResult, LocalEventInput } from "../automation/events.js";
 import { sanitizeTerminalText } from "../terminal/text.js";
 import { CRON_MAX_FIRES_LIMIT, MAX_DATE_MS, type CronSchedule } from "../automation/cron-schedule.js";
-import type { CronClassifyTree, CronScheduleInput } from "../automation/cron.js";
+import { CRON_GATE_FAILURE_CLASSES, type CronClassifyTree, type CronScheduleInput } from "../automation/cron.js";
 import type { BackgroundStatus } from "../background-status.js";
 import type { AppDeviceListing, AppPairingCreated, AppPairingRefusal } from "../channels/app.js";
 import type { AppShortcutCreated, AppShortcutListing, AppShortcutRefusal } from "../channels/app-shortcuts.js";
@@ -167,6 +167,7 @@ export interface LocalProtocolMethods {
   };
   cronCreate: { params: { readonly origin: string; readonly request: CronScheduleInput }; result: CronOperatorCreateOutcome };
   cronCancel: { params: { readonly id: string }; result: CronOperatorCancelOutcome };
+  cronResume: { params: { readonly id: string }; result: CronOperatorResumeOutcome };
   eventEmit: { params: { readonly event: LocalEventInput }; result: LocalEventEmitResult };
   appPair: {
     params: { readonly label?: string };
@@ -232,7 +233,7 @@ export type LocalResult<M extends LocalMethod> = LocalProtocolMethods[M]["result
 
 /** Requests served on the private socket without an attach; everything else needs one. */
 export const LOCAL_OPERATOR_METHODS = Object.freeze([
-  "cronList", "cronShow", "cronInspect", "cronDiagnose", "cronCreate", "cronCancel", "eventEmit",
+  "cronList", "cronShow", "cronInspect", "cronDiagnose", "cronCreate", "cronCancel", "cronResume", "eventEmit",
   "appPair", "appDevices", "appRevoke", "appShortcutAdd", "appShortcutList", "appShortcutRevoke",
 ] as const satisfies readonly LocalMethod[]);
 
@@ -363,7 +364,7 @@ const CRON_TASK_STATUSES = [
   "pending", "running", "waiting", "sleeping", "completing",
   "completed", "failed", "aborted", "faulted", "orphaned", "parked", "missing",
 ] as const;
-const CRON_JOB_STATUSES = [...CRON_TASK_STATUSES, "scheduled", "queued", "cancelled", "stopped"] as const;
+const CRON_JOB_STATUSES = [...CRON_TASK_STATUSES, "scheduled", "queued", "paused", "cancelled", "stopped"] as const;
 
 /** The producer's own bounds as ready-made field decoders, so every view below reads as a shape. */
 const jobIdText = identifier(CRON_OPERATOR_LIMITS.maxJobIdChars);
@@ -472,6 +473,17 @@ const cronInspectTextSlice = shape({
 
 const trueFlag: Decoder<true | undefined> = (value) => value === true ? true : undefined;
 
+const cronFailureTriageView = shape({
+  status: oneOf(["pending", "running", "completed", "failed"] as const),
+  gate: oneOf(["command", "check"] as const),
+  failureClass: oneOf(CRON_GATE_FAILURE_CLASSES),
+  exitCode: optional(anyInt),
+  error: errorLine,
+  scheduledAtMs: cronTimestamp,
+  failedAtMs: cronTimestamp,
+  settledAtMs: cronTimestamp,
+});
+
 const cronInspectMetadata = shape({
   id: jobIdText,
   origin: sessionKeyText,
@@ -500,7 +512,8 @@ const cronInspectMetadata = shape({
   firesCount: optional(integer(0)),
   expiresAtMs: optional(placedAt),
   onExpire: optional(oneOf(["silent", "notify"] as const)),
-  disarmedReason: optional(oneOf(["max_fires", "expired"] as const)),
+  disarmedReason: optional(oneOf(["max_fires", "expired", "failure"] as const)),
+  failureTriage: optional(cronFailureTriageView),
   classifySummary: optional(shape({
     start: identifier(40),
     nodeCount: integer(1, 16),
@@ -578,7 +591,8 @@ const cronJobView: Decoder<CronOperatorJob> = shape({
   firesCount: optional(integer(0)),
   expiresAtMs: optional(placedAt),
   onExpire: optional(oneOf(["silent", "notify"] as const)),
-  disarmedReason: optional(oneOf(["max_fires", "expired"] as const)),
+  disarmedReason: optional(oneOf(["max_fires", "expired", "failure"] as const)),
+  failureTriage: optional(cronFailureTriageView),
   timeoutSeconds: optional(integer(1, 600)),
   classify: optional(bodyLine),
   allowQuiet,
@@ -632,6 +646,34 @@ const cronCancelledView = shape({
   withdrawn: optional(nullable(oneOf(["aborted", "already_placed", "settled", "not_found"] as const))),
   abortError: optional(nullable(errorLine)),
 });
+
+function cronResumeOutcome(value: unknown, what: string): CronOperatorResumeOutcome {
+  const result = resultObject(value, what);
+  switch (result.status) {
+    case "not_found":
+    case "ambiguous":
+    case "forbidden":
+      return { status: result.status };
+    case "cancelled":
+    case "retired":
+    case "not_paused":
+      return { status: result.status, job: cronJobView(result.job, what) };
+    case "refused":
+      return {
+        status: "refused",
+        reason: errorLine(result.reason, what),
+        job: cronJobView(result.job, what),
+      };
+    case "resumed":
+      return {
+        status: "resumed",
+        job: cronJobOrNull(result.job, what),
+        nextAtMs: placedAt(result.nextAtMs, what),
+      };
+    default:
+      unexpected(what);
+  }
+}
 
 /** The cancel reply's required fields, per outcome. */
 function cronCancelOutcome(value: unknown, what: string): CronOperatorCancelOutcome {
@@ -769,6 +811,7 @@ export const LOCAL_RESULT_CHECKS: { readonly [M in LocalMethod]: (value: unknown
   cronDiagnose: (value: unknown) => cronDiagnostic(value),
   cronCreate: (value: unknown) => cronCreateOutcome(value, "job result"),
   cronCancel: (value: unknown) => cronCancelOutcome(value, "job result"),
+  cronResume: (value: unknown) => cronResumeOutcome(value, "job result"),
   eventEmit: (value: unknown) => eventEmitResult(value),
   appPair: (value: unknown) => {
     const what = "pairing result";
