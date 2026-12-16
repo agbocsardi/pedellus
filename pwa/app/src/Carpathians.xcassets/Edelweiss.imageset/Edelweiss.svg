@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="56" height="68" viewBox="0 0 56 68" stroke-linecap="round" stroke-linejoin="round">
+<defs>
+  <g id="wool">
+    <path fill="#b5bf9e" d="M0 1C-6-4-4-13 0-21Q8-6 0 1"/>
+    <path fill="#fff9df" d="M0 0C-6-7-1-17 0-21Q1-12 0 0"/>
+    <path d="M0-3L0-14" stroke="#dbdcca" stroke-width="1.2"/>
+  </g>
+  <g id="gyopar">
+    <use xlink:href="#wool" transform="rotate(4) scale(1 1.16)"/><use xlink:href="#wool" transform="rotate(41) scale(.83 .8)"/>
+    <use xlink:href="#wool" transform="rotate(78) scale(1.05 1.03)"/><use xlink:href="#wool" transform="rotate(123) scale(.89 .88)"/>
+    <use xlink:href="#wool" transform="rotate(159) scale(1 1.2)"/><use xlink:href="#wool" transform="rotate(207) scale(1.2 .78)"/>
+    <use xlink:href="#wool" transform="rotate(253) scale(1 1.02)"/><use xlink:href="#wool" transform="rotate(295) scale(1.08 1.15)"/>
+    <use xlink:href="#wool" transform="rotate(328) scale(.9 .78)"/>
+    <g fill="#c18d3e" stroke="#f9e3a8" stroke-width="1.6">
+      <circle cy="-4" r="3.6"/><circle cx="4.3" cy="-.5" r="3.2"/><circle cx="2" cy="4" r="3.3"/><circle cx="-3.6" cy="2.4" r="3.6"/><circle cx="-4.2" cy="-2" r="2.6"/>
+    </g><circle r="2.4" fill="#f5ce61"/>
+  </g>
+</defs>
+<path d="M29 68Q22 42 29 24" fill="none" stroke="#607642" stroke-width="3"/>
+<path d="M27 60Q9 55 5 38Q21 42 27 60M26 53Q33 40 52 38Q41 51 26 53" fill="#809567"/>
+<path d="M27 60L9 42M27 53L46 41" fill="none" stroke="#c3cf9b" stroke-width="1.5"/>
+<use xlink:href="#gyopar" transform="translate(28 26) rotate(-17)"/>
+</svg>

@@ -1,0 +1,61 @@
+name: Pedellus
+
+options:
+  bundleIdPrefix: dev.pedellus
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    SUPPORTS_MACCATALYST: "NO"
+    SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: "NO"
+
+packages:
+  PedellusCore:
+    path: Packages/PedellusCore
+
+targets:
+  Pedellus:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      - path: ../pwa/app/src/Carpathians.xcassets
+      - path: Features
+        excludes:
+          - "**/Checks"
+          - "**/HostChecks"
+          - "**/*.md"
+          - "**/*.sh"
+    dependencies:
+      - package: PedellusCore
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Record voice notes and talk to your assistant during calls.
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: Save images you choose from conversations to your photo library.
+        PRODUCT_NAME: Pedellus
+        PRODUCT_BUNDLE_IDENTIFIER: dev.pedellus.companion
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: "3"
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: "YES"
+        INFOPLIST_KEY_CFBundleDisplayName: Kunyho
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: "YES"
+        INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
+        ENABLE_USER_SCRIPT_SANDBOXING: "YES"
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: "NO"
+
+schemes:
+  Pedellus:
+    build:
+      targets:
+        Pedellus: all
+    run:
+      config: Debug

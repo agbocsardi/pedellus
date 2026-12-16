@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="360" height="154" viewBox="0 0 360 154" stroke-linecap="round" stroke-linejoin="round">
+<defs>
+  <!-- Uneven whorls on a narrow crown, with the brighter side toward the sun. -->
+  <g id="spruce">
+    <path d="M-1 0L-1-12L-11-9L-8-13L-13-12L-6-21L-9-20L-5-26L-10-24L-8-27L-11-26L-4-36L-7-35L-4-41L-8-39L-3-48L-5-47L-2-53L-4-52L0-69L3-56L2-57L5-49L3-50L7-42L4-43L8-35L5-36L11-27L6-29L9-23L6-24L13-15L10-16L13-11L2-13L2 0Z"/>
+    <path d="M0-62L-3-51L-1-53L-6-41L-2-45L-4-38L-1-40L-5-31L-8-28L-1-31L-5-21L-2-23L-9-13L-2-17Z" fill="#d2cd79" opacity=".23"/>
+    <path d="M-6-18l2-2M-4-32l2-3M-3-44l1-2M4-30l1 1M-4-27h1" fill="none" stroke="#f8d68b" opacity=".48" stroke-width="1.25"/>
+  </g>
+</defs>
+<!-- A low sun and wind-torn clouds. The surrounding sky belongs to the host. -->
+<circle cx="105" cy="55" r="44" fill="#edb956" opacity=".1"/>
+<circle cx="105" cy="55" r="34" fill="#edb956" opacity=".18"/>
+<path d="M80 55C81 40 90 30 105 30C118 29 131 41 130 56Q127 81 105 80Q81 78 80 55" fill="#efb254"/>
+<path d="M84 48Q90 33 104 33M112 34l4 2M91 58l9-1" fill="none" stroke="#ffe8aa" stroke-width="2"/>
+<path fill="#fbe4ad" d="M37 52Q48 48 59 49L71 46L86 46L80 49L102 49L87 52L63 51ZM210 34L222 30L241 30L246 27L269 28L250 31L245 34Z"/>
+<path d="M56 56h17M117 42h19M223 38h12M268 23l8-1" stroke="#efbc6d" stroke-width="1.5" opacity=".7"/>
+<path d="M20 99L55 83L63 78L68 79L86 68L100 73L131 59L138 61L152 52L161 55L171 61L186 59L202 50L207 51L223 43L242 55L247 54L270 69L284 68L323 96L318 109L62 110Z" fill="#a2af9e"/>
+<path d="M93 80L131 59L138 61L152 52L145 64L136 66L128 74L132 67ZM167 72L202 50L207 51L223 43L213 56L207 56L197 67L199 59L187 68Z" fill="#ece0ba"/>
+<path d="M218 55L223 43L241 55L244 61L232 56L226 51L228 57Z" fill="#788e83"/>
+<path d="M27 93L52 76L63 73L70 68L95 80L113 78L130 83L143 81L156 74L165 75L184 67L198 73L209 72L224 81L263 64L276 63L288 57L350 104L334 113L66 119Z" fill="#728e81"/>
+<path d="M44 97L82 81L102 88L110 87L141 99L202 86L220 85L258 70L267 72L289 60L319 76L344 104L289 121L94 118Z" fill="#4a7263"/>
+<path d="M64 89L82 85L97 91L108 92L118 96M219 89L231 86L238 86L254 79M240 91L260 83" fill="none" stroke="#cad09b" opacity=".5" stroke-width="1.6"/>
+<g fill="#416451">
+  <use xlink:href="#spruce" transform="translate(48 111) scale(.66 .86)"/>
+  <use xlink:href="#spruce" transform="translate(64 113) scale(-.61 .65)"/>
+  <use xlink:href="#spruce" transform="translate(74 110) scale(.35 .45)"/>
+  <use xlink:href="#spruce" transform="translate(263 112) scale(.49 .62)"/>
+  <use xlink:href="#spruce" transform="translate(276 112) scale(.62 .86)"/>
+  <use xlink:href="#spruce" transform="translate(313 114) scale(.69 .89)"/>
+  <use xlink:href="#spruce" transform="translate(327 111) scale(.52 .61)"/>
+</g>
+<path d="M8 104Q32 86 44 89L54 93L62 92Q77 97 89 96L111 103Q166 117 228 100L257 95L272 87L282 89Q317 73 351 104Q329 118 296 122L241 129L112 129Q45 125 8 104" fill="#789052"/>
+<g fill="#274f40">
+  <use xlink:href="#spruce" transform="translate(21 111) scale(-.61 .8)"/>
+  <use xlink:href="#spruce" transform="translate(37 115) scale(-.95 1.29)"/>
+  <use xlink:href="#spruce" transform="translate(54 117) scale(-.58 .73)"/>
+  <use xlink:href="#spruce" transform="translate(289 114) scale(.6 .92)"/>
+  <use xlink:href="#spruce" transform="translate(302 117) scale(1.05 1.48)"/>
+  <use xlink:href="#spruce" transform="translate(323 114) scale(.71 .84)"/>
+  <use xlink:href="#spruce" transform="translate(338 109) scale(.4 .51)"/>
+  <path d="M4 104L18 100L35 103L42 100L57 106L70 105L86 112L114 115L138 123L214 122L243 116L260 114L271 109L283 110L304 100L331 100L339 103L356 101L350 107L353 108L335 111L339 113L315 118L312 121L283 123L271 127L254 127Q186 139 96 128L83 125L74 126L54 120L38 119L41 117L17 113L20 111L9 109Z"/>
+</g>
+<path d="M22 108l7 1M46 111l3 2M54 114h2M58 111l4 1M74 116l5 2M84 120h2M271 116l3-1M291 117l6-2M306 110l3-1M314 111h2M328 106l3-1M104 119l3 1M268 104l6-2M91 102l4 2" stroke="#d4c875" stroke-width="1.6" opacity=".78"/>
+<path d="M46 123l21 3M85 130l30 2M259 130l15-1M305 123l11-2" stroke="#7d9057" opacity=".46" stroke-width="1.5"/>
+<!-- Mossy lip under the observer's boots. -->
+<path fill="#55734a" d="M111 131L128 128L134 123L164 121L176 115L193 119L216 117L236 128L247 135L217 143L188 142L166 149L122 142Z"/>
+<path fill="#324c42" d="M113 136L139 130L171 132L199 127L228 130L247 135L234 140L202 142L172 149L154 148L141 144Z"/>
+<path d="M130 136l5-1M138 137l2 1M201 135l7-1M210 130l3 1M171 143l5-1" stroke="#a9b775" stroke-width="1.7" opacity=".8"/>
+</svg>

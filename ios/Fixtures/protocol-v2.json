@@ -1,0 +1,498 @@
+[
+  {
+    "name": "message-known-fields-only",
+    "raw": {
+      "type": "event",
+      "event": "message",
+      "cursor": 7,
+      "thread": "main",
+      "id": "message_1",
+      "role": "assistant",
+      "text": "Hello 🌱",
+      "at": "2026-12-11T12:00:00.000Z",
+      "privateExtra": "discard me"
+    },
+    "expected": {
+      "type": "event",
+      "event": "message",
+      "cursor": 7,
+      "thread": "main",
+      "id": "message_1",
+      "role": "assistant",
+      "text": "Hello 🌱",
+      "at": "2026-12-11T12:00:00.000Z"
+    }
+  },
+  {
+    "name": "noncontiguous-cursor",
+    "raw": {
+      "type": "event",
+      "event": "message",
+      "cursor": 49,
+      "thread": "main",
+      "id": "message_1",
+      "role": "assistant",
+      "text": "Hello 🌱",
+      "at": "2026-12-11T12:00:00.000Z"
+    },
+    "expected": {
+      "type": "event",
+      "event": "message",
+      "cursor": 49,
+      "thread": "main",
+      "id": "message_1",
+      "role": "assistant",
+      "text": "Hello 🌱",
+      "at": "2026-12-11T12:00:00.000Z"
+    }
+  },
+  {
+    "name": "split-with-files-and-tools",
+    "raw": {
+      "type": "event",
+      "event": "message",
+      "cursor": 7,
+      "thread": "main",
+      "id": "message_1",
+      "role": "assistant",
+      "text": "Hello 🌱",
+      "at": "2026-12-11T12:00:00.000Z",
+      "part": {
+        "i": 0,
+        "n": 2
+      },
+      "key": "send_1",
+      "attachments": [
+        {
+          "id": "f_abcdefghijklmnopqrstuv",
+          "name": "leaf.png",
+          "type": "image/png",
+          "size": 12,
+          "kind": "image",
+          "preview": {
+            "width": 40,
+            "height": 30
+          },
+          "extra": "discard"
+        }
+      ],
+      "steps": [
+        {
+          "id": "step_1",
+          "tool": "read",
+          "state": "done",
+          "startedAt": "2026-12-11T12:00:00.000Z",
+          "endedAt": "2026-12-11T12:00:00.000Z"
+        }
+      ],
+      "omitted": 2
+    },
+    "expected": {
+      "type": "event",
+      "event": "message",
+      "cursor": 7,
+      "thread": "main",
+      "id": "message_1",
+      "role": "assistant",
+      "text": "Hello 🌱",
+      "at": "2026-12-11T12:00:00.000Z",
+      "key": "send_1",
+      "attachments": [
+        {
+          "id": "f_abcdefghijklmnopqrstuv",
+          "name": "leaf.png",
+          "type": "image/png",
+          "size": 12,
+          "kind": "image",
+          "preview": {
+            "width": 40,
+            "height": 30
+          }
+        }
+      ],
+      "steps": [
+        {
+          "id": "step_1",
+          "tool": "read",
+          "state": "done",
+          "startedAt": "2026-12-11T12:00:00.000Z",
+          "endedAt": "2026-12-11T12:00:00.000Z"
+        }
+      ],
+      "omitted": 2,
+      "part": {
+        "i": 0,
+        "n": 2
+      }
+    }
+  },
+  {
+    "name": "invalid-optional-file-dropped",
+    "raw": {
+      "type": "event",
+      "event": "message",
+      "cursor": 7,
+      "thread": "main",
+      "id": "message_1",
+      "role": "assistant",
+      "text": "Hello 🌱",
+      "at": "2026-12-11T12:00:00.000Z",
+      "attachments": [
+        {
+          "id": "bad"
+        }
+      ]
+    },
+    "expected": {
+      "type": "event",
+      "event": "message",
+      "cursor": 7,
+      "thread": "main",
+      "id": "message_1",
+      "role": "assistant",
+      "text": "Hello 🌱",
+      "at": "2026-12-11T12:00:00.000Z"
+    }
+  },
+  {
+    "name": "invalid-tool-date-dropped",
+    "raw": {
+      "type": "event",
+      "event": "message",
+      "cursor": 7,
+      "thread": "main",
+      "id": "message_1",
+      "role": "assistant",
+      "text": "Hello 🌱",
+      "at": "2026-12-11T12:00:00.000Z",
+      "steps": [
+        {
+          "id": "step_1",
+          "tool": "read",
+          "state": "done",
+          "startedAt": "not a date"
+        }
+      ]
+    },
+    "expected": {
+      "type": "event",
+      "event": "message",
+      "cursor": 7,
+      "thread": "main",
+      "id": "message_1",
+      "role": "assistant",
+      "text": "Hello 🌱",
+      "at": "2026-12-11T12:00:00.000Z"
+    }
+  },
+  {
+    "name": "settled-model-failure",
+    "raw": {
+      "type": "event",
+      "event": "settled",
+      "cursor": 8,
+      "thread": "main",
+      "key": "send_1",
+      "outcome": "failed",
+      "reason": "quota"
+    },
+    "expected": {
+      "type": "event",
+      "event": "settled",
+      "cursor": 8,
+      "thread": "main",
+      "key": "send_1",
+      "outcome": "failed",
+      "reason": "quota"
+    }
+  },
+  {
+    "name": "settled-irrelevant-reason-dropped",
+    "raw": {
+      "type": "event",
+      "event": "settled",
+      "cursor": 8,
+      "thread": "main",
+      "key": "send_1",
+      "outcome": "answered",
+      "reason": "quota"
+    },
+    "expected": {
+      "type": "event",
+      "event": "settled",
+      "cursor": 8,
+      "thread": "main",
+      "key": "send_1",
+      "outcome": "answered"
+    }
+  },
+  {
+    "name": "divider",
+    "raw": {
+      "type": "event",
+      "event": "divider",
+      "cursor": 9,
+      "thread": "main",
+      "at": "2026-12-11T12:00:00.000Z",
+      "reason": "new"
+    },
+    "expected": {
+      "type": "event",
+      "event": "divider",
+      "cursor": 9,
+      "thread": "main",
+      "at": "2026-12-11T12:00:00.000Z",
+      "reason": "new"
+    }
+  },
+  {
+    "name": "thread-origin-and-badge",
+    "raw": {
+      "type": "event",
+      "event": "thread",
+      "cursor": 10,
+      "thread": {
+        "id": "t_garden",
+        "title": "Garden",
+        "archived": false,
+        "createdAt": "2026-12-11T12:00:00.000Z",
+        "lastAt": "2026-12-11T12:00:00.000Z",
+        "origin": {
+          "thread": "main",
+          "messageId": "message_1"
+        },
+        "badge": {
+          "emoji": "🌱",
+          "verb": "Plan"
+        }
+      }
+    },
+    "expected": {
+      "type": "event",
+      "event": "thread",
+      "cursor": 10,
+      "thread": {
+        "id": "t_garden",
+        "title": "Garden",
+        "archived": false,
+        "createdAt": "2026-12-11T12:00:00.000Z",
+        "lastAt": "2026-12-11T12:00:00.000Z",
+        "badge": {
+          "emoji": "🌱",
+          "verb": "Plan"
+        },
+        "origin": {
+          "thread": "main",
+          "messageId": "message_1"
+        }
+      }
+    }
+  },
+  {
+    "name": "question",
+    "raw": {
+      "type": "event",
+      "event": "question",
+      "cursor": 11,
+      "thread": "main",
+      "id": "012345abcd",
+      "prompt": "Which one?",
+      "options": [
+        {
+          "id": "a",
+          "label": "Oak",
+          "description": "A tree"
+        },
+        {
+          "id": "b",
+          "label": "Fern"
+        }
+      ],
+      "expiresAt": "2026-12-11T12:00:00.000Z",
+      "state": "open"
+    },
+    "expected": {
+      "type": "event",
+      "event": "question",
+      "cursor": 11,
+      "thread": "main",
+      "id": "012345abcd",
+      "prompt": "Which one?",
+      "options": [
+        {
+          "id": "a",
+          "label": "Oak",
+          "description": "A tree"
+        },
+        {
+          "id": "b",
+          "label": "Fern"
+        }
+      ],
+      "expiresAt": "2026-12-11T12:00:00.000Z",
+      "state": "open"
+    }
+  },
+  {
+    "name": "reaction",
+    "raw": {
+      "type": "event",
+      "event": "reaction",
+      "cursor": 12,
+      "thread": "main",
+      "message": "message_1",
+      "by": "owner",
+      "emoji": "❤️"
+    },
+    "expected": {
+      "type": "event",
+      "event": "reaction",
+      "cursor": 12,
+      "thread": "main",
+      "message": "message_1",
+      "by": "owner",
+      "emoji": "❤️"
+    }
+  },
+  {
+    "name": "reaction-missing-emoji-refused",
+    "raw": {
+      "type": "event",
+      "event": "reaction",
+      "cursor": 13,
+      "thread": "main",
+      "message": "message_1",
+      "by": "owner"
+    },
+    "expected": null
+  },
+  {
+    "name": "reaction-cleared",
+    "raw": {
+      "type": "event",
+      "event": "reaction",
+      "cursor": 13,
+      "thread": "main",
+      "message": "message_1",
+      "by": "owner",
+      "emoji": null
+    },
+    "expected": {
+      "type": "event",
+      "event": "reaction",
+      "cursor": 13,
+      "thread": "main",
+      "message": "message_1",
+      "by": "owner",
+      "emoji": null
+    }
+  },
+  {
+    "name": "read",
+    "raw": {
+      "type": "event",
+      "event": "read",
+      "cursor": 14,
+      "thread": "main",
+      "upTo": 7
+    },
+    "expected": {
+      "type": "event",
+      "event": "read",
+      "cursor": 14,
+      "thread": "main",
+      "upTo": 7
+    }
+  },
+  {
+    "name": "read-cannot-pass-own-cursor",
+    "raw": {
+      "type": "event",
+      "event": "read",
+      "cursor": 14,
+      "thread": "main",
+      "upTo": 14
+    },
+    "expected": null
+  },
+  {
+    "name": "main-cannot-have-badge",
+    "raw": {
+      "type": "event",
+      "event": "thread",
+      "cursor": 15,
+      "thread": {
+        "id": "main",
+        "title": "Garden",
+        "archived": false,
+        "createdAt": "2026-12-11T12:00:00.000Z",
+        "lastAt": "2026-12-11T12:00:00.000Z",
+        "origin": {
+          "thread": "main",
+          "messageId": "message_1"
+        },
+        "badge": {
+          "emoji": "🌱",
+          "verb": "Plan"
+        }
+      }
+    },
+    "expected": null
+  },
+  {
+    "name": "malformed-split-refused",
+    "raw": {
+      "type": "event",
+      "event": "message",
+      "cursor": 7,
+      "thread": "main",
+      "id": "message_1",
+      "role": "assistant",
+      "text": "Hello 🌱",
+      "at": "2026-12-11T12:00:00.000Z",
+      "part": {
+        "i": 2,
+        "n": 2
+      }
+    },
+    "expected": null
+  },
+  {
+    "name": "boolean-is-not-cursor",
+    "raw": {
+      "type": "event",
+      "event": "message",
+      "cursor": true,
+      "thread": "main",
+      "id": "message_1",
+      "role": "assistant",
+      "text": "Hello 🌱",
+      "at": "2026-12-11T12:00:00.000Z"
+    },
+    "expected": null
+  },
+  {
+    "name": "unsafe-cursor-refused",
+    "raw": {
+      "type": "event",
+      "event": "message",
+      "cursor": 9007199254740992,
+      "thread": "main",
+      "id": "message_1",
+      "role": "assistant",
+      "text": "Hello 🌱",
+      "at": "2026-12-11T12:00:00.000Z"
+    },
+    "expected": null
+  },
+  {
+    "name": "unknown-durable-kind",
+    "raw": {
+      "type": "event",
+      "event": "future",
+      "cursor": 16,
+      "thread": "main"
+    },
+    "expected": null
+  }
+]

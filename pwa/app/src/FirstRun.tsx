@@ -1,8 +1,7 @@
-import { useMemo, useState, type FormEvent } from "react";
-import { useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type FormEvent } from "react";
 import type { Connection } from "./conn";
 import type { Store } from "./store";
-import { Avatar } from "./Avatar";
+import { Woodland } from "./Woodland";
 import { LIMITS, normalizePairCode, validDeviceLabel, validPairCode } from "./protocol";
 
 interface StandaloneNavigator extends Navigator {
@@ -38,15 +37,27 @@ export function FirstRun({ store, conn }: { store: Store; conn: Connection }) {
   const [label, setLabel] = useState(defaultLabel());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Keep the flower visible for a quick tap or keyboard submit. The request starts immediately.
+  const [press, setPress] = useState(0);
+  useEffect(() => {
+    if (!press) return;
+    const timer = setTimeout(() => setPress(0), 400);
+    return () => clearTimeout(timer);
+  }, [press]);
   const showHint = useMemo(iosNotStandalone, []);
 
   async function pair(e: FormEvent) {
     e.preventDefault();
     if (busy) return;
+    setPress((value) => value + 1);
     const c = code.trim();
     const l = label.trim();
-    if (!validPairCode(c) || !validDeviceLabel(l)) {
-      setError(`Enter the ${LIMITS.pairCodeChars}-character code and a short device label.`);
+    if (!validPairCode(c)) {
+      setError(`Enter the ${LIMITS.pairCodeChars}-character code from your gateway.`);
+      return;
+    }
+    if (!validDeviceLabel(l)) {
+      setError("Enter a short device label.");
       return;
     }
     setBusy(true);
@@ -64,8 +75,8 @@ export function FirstRun({ store, conn }: { store: Store; conn: Connection }) {
         return;
       }
       if (res.status === 400) setError("That code or label isn’t valid.");
-      else if (res.status === 401) setError("Wrong or expired code. Print a fresh one on the host.");
-      else if (res.status === 429) setError("Too many attempts — wait a minute and try again.");
+      else if (res.status === 401) setError("That code didn’t work. Get a new one from your gateway and try again.");
+      else if (res.status === 429) setError("Too many attempts. Wait a minute and try again.");
       else setError(`Pairing failed (${res.status}).`);
     } catch {
       setError("Can’t reach the gateway. Check your connection.");
@@ -75,7 +86,7 @@ export function FirstRun({ store, conn }: { store: Store; conn: Connection }) {
 
   return (
     <div className="screen center">
-      <form className="card pad pair" onSubmit={pair} onFocus={(e) => {
+      <form className="pair" onSubmit={pair} onFocus={(e) => {
         // Once the keyboard has finished resizing the screen, bring the focused field into view.
         const field = e.target;
         if (!(field instanceof HTMLInputElement)) return;
@@ -87,40 +98,41 @@ export function FirstRun({ store, conn }: { store: Store; conn: Connection }) {
           timer = setTimeout(() => { vv.removeEventListener("resize", settle); reveal(); }, 120);
         });
       }}>
-        <div className="avatar-slot big">
-          <Avatar state={busy ? "thinking" : "idle"} />
-        </div>
-        <h1>Pedellus</h1>
-        <p className="lede">Enter the one-time code from your host to pair this device.</p>
+        <Woodland pairing busy={busy} />
+        <h1>Welcome to Pedellus</h1>
+        <p className="lede">Enter the one-time code from your gateway to pair this device.</p>
         {showHint && <p className="hint">{HINT}</p>}
-        <label htmlFor="pair-code">Pairing code</label>
-        <input
-          id="pair-code"
-          value={code}
-          onChange={(e) => setCode(normalizePairCode(e.target.value))}
-          placeholder="XXXXXXXX"
-          inputMode="text"
-          autoComplete="off"
-          autoCapitalize="characters"
-          autoCorrect="off"
-          spellCheck={false}
-          maxLength={LIMITS.pairCodeChars}
-          disabled={busy}
-        />
-        <label htmlFor="pair-label">Device label</label>
-        <input
-          id="pair-label"
-          value={label}
-          onChange={(e) => setLabel(e.target.value.slice(0, LIMITS.labelMaxChars))}
-          placeholder="iPhone"
-          autoComplete="off"
-          maxLength={LIMITS.labelMaxChars}
-          disabled={busy}
-        />
+        <div className="card pair-fields">
+          <label htmlFor="pair-code">Pairing code</label>
+          <input
+            id="pair-code"
+            value={code}
+            onChange={(e) => setCode(normalizePairCode(e.target.value))}
+            placeholder="XXXXXXXX"
+            inputMode="text"
+            autoComplete="off"
+            autoCapitalize="characters"
+            autoCorrect="off"
+            spellCheck={false}
+            maxLength={LIMITS.pairCodeChars}
+            disabled={busy}
+          />
+          <label htmlFor="pair-label">Device label</label>
+          <input
+            id="pair-label"
+            value={label}
+            onChange={(e) => setLabel(e.target.value.slice(0, LIMITS.labelMaxChars))}
+            placeholder="iPhone"
+            autoComplete="off"
+            maxLength={LIMITS.labelMaxChars}
+            disabled={busy}
+          />
+        </div>
         <button className="primary" type="submit" disabled={busy}>
-          {busy ? "Pairing…" : "Pair this device"}
+          <span className="blossom" aria-hidden="true" data-bloom={press > 0} />
+          <span className="pair-face">{busy ? "Pairing…" : "Pair this device"}</span>
         </button>
-        {error && <p className="error-text" role="alert">{error}</p>}
+        {error && <p className="error-text recovery" role="alert">{error}</p>}
       </form>
     </div>
   );

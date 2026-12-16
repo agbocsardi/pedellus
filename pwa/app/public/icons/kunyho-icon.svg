@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><title>Kunyho • Carpathian forest hut with brass robot on the porch</title>
+<path fill="#1e2d34" d="M0 0h128v128H0z"/>
+<defs>
+ <radialGradient id="kh-win" cx="50%" cy="50%" r="55%"><stop offset="0%" stop-color="#fff9db"/><stop offset="55%" stop-color="#f5c25b"/><stop offset="100%" stop-color="#d48136"/></radialGradient>
+ <radialGradient id="kh-aura" cx="50%" cy="56%" r="50%"><stop offset="0%" stop-color="#f5be5b" stop-opacity=".35"/><stop offset="60%" stop-color="#d48136" stop-opacity=".1"/><stop offset="100%" stop-color="#1e2d34" stop-opacity="0"/></radialGradient>
+</defs>
+<circle cx="58" cy="70" r="56" fill="url(#kh-aura)"/>
+<circle cx="23" cy="22" r="1.6" fill="#f7df9c" opacity=".82"/>
+<circle cx="104" cy="24" r="1.4" fill="#f7df9c" opacity=".72"/>
+<path fill="#152528" d="M10 100 17 72 13 73 20 53 16 54 23 36 30 54 26 53 33 73 29 72 36 100Z"/>
+<path fill="#192e30" d="M88 100 95 70 91 71 98 50 94 51 101 32 108 51 104 50 111 71 107 70 114 100Z"/>
+<path d="M0 101Q36 91 64 95Q94 91 128 101V128H0Z" fill="#2b483a"/>
+<path d="M0 107Q48 98 84 102Q108 100 128 107V128H0Z" fill="#3a5c43"/>
+<rect x="74" y="30" width="10" height="22" rx="2" fill="#8b7d6b" stroke="#18252b" stroke-width="1.6"/>
+<rect x="72.5" y="29" width="13" height="3.8" rx="1.4" fill="#b4a690"/>
+<path d="M79 26C77 19 86 18 88 12" fill="none" stroke="#dce4d8" stroke-width="2.4" stroke-linecap="round" opacity=".62"/>
+<rect x="24" y="56" width="62" height="42" rx="3" fill="#8d5837" stroke="#221914" stroke-width="2"/>
+<path d="M25 65H85M25 74H85M25 83H85M25 91H85" stroke="#633a22" stroke-width="1.5" opacity=".65"/>
+<rect x="25" y="56" width="60" height="6" fill="#4f2d1b" opacity=".55"/>
+<rect x="33" y="66" width="21" height="19" rx="3.2" fill="url(#kh-win)" stroke="#3b2214" stroke-width="2"/>
+<path d="M43.5 66V85M33 75.5H54" stroke="#5c361e" stroke-width="1.8"/>
+<path d="M33 87 54 87 60 101 27 101Z" fill="#f3bd5b" opacity=".2"/>
+<path d="M61 68Q61 65 64 65H74Q77 65 77 68V97H61Z" fill="#482918" stroke="#26160d" stroke-width="1.8"/>
+<path d="M63 68H75V96H63Z" fill="#d78d3c" opacity=".32"/>
+<path d="M13 61 55 24 97 61 91 66 55 34 19 66Z" fill="#4c3123" stroke="#1b1512" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M17 58 55 25 93 58" fill="none" stroke="#d99f52" stroke-width="2.2" stroke-linecap="round" opacity=".75"/>
+<path d="M27 50C32 43 39 40 45 36C47 38 44 43 39 46C35 49 30 52 27 50Z" fill="#6f9050"/>
+<path d="M34 44C37 40 41 38 44 37C43 40 39 43 34 44Z" fill="#9fb96d"/>
+<ellipse cx="91" cy="111" rx="16" ry="3.5" fill="#142921" opacity=".6"/>
+<g transform="translate(62 56) scale(.48)" stroke-linecap="round" stroke-linejoin="round">
+ <path d="M47 93l-5 14M66 93l4 14" stroke="#41574d" stroke-width="9"/>
+ <path d="M33 112q1-12 11-10 11 1 11 11l-20 1ZM62 112q-1-11 10-10 11 0 12 10l-19 1Z" fill="#a4572c"/>
+ <path d="M37 108q3-5 10-3M68 106l6-1" fill="none" stroke="#df943c" stroke-width="3"/>
+ <path d="M38 71q18-7 35-2l3 26q-17 8-40 1Z" fill="#a5592f"/>
+ <path d="M47 76l25-5 2 21-25 2Z" fill="#e69a3c"/>
+ <path d="M53 80l16-1v9l-15 1Z" fill="#314b46"/>
+ <circle cx="59" cy="84" r="2.4" fill="#ffe185"/>
+ <path d="M74 80L92 90L98 83" stroke="#38534a" stroke-width="7.5" fill="none"/>
+ <path d="M98 92L104 68" stroke="#638742" stroke-width="3.5" fill="none"/>
+ <circle cx="105" cy="64" r="5" fill="#fff5d4"/><circle cx="105" cy="64" r="2.4" fill="#e9ad42"/>
+ <circle cx="97" cy="84" r="6" fill="#8b492b"/><circle cx="96" cy="83" r="4.2" fill="#e49339"/>
+ <g transform="translate(0 -18) scale(.86)">
+  <path d="M54 64 45 29" stroke="#405643" stroke-width="4"/>
+  <path fill="#759344" d="M48 42Q21 44 18 22 37 19 48 42 44 19 66 12 70 32 48 42"/>
+  <path d="M18 72Q18 46 52 45l32 2q20 2 23 25l-1 19Q101 107 63 107L32 102Q15 98 18 72Z" fill="#a45b33"/>
+  <path d="M22 70Q23 46 56 46l30 2q19 1 21 24l-4 19-58 5Z" fill="#f0b54c"/>
+  <path d="M41 77q1-19 22-20l28 1q17 1 17 19t-20 21L59 97Q39 94 41 77Z" fill="#f2d594"/>
+  <path d="M47 77q1-14 17-15l27 1q13 2 13 14T88 93L61 92Q46 91 47 77Z" fill="#243f39"/>
+  <circle cx="24" cy="82" r="13" fill="#744332"/><circle cx="26" cy="81" r="10" fill="#de8935"/><circle cx="26" cy="81" r="4" fill="#995331"/>
+  <path d="M30 58l5-3M40 53l2-1M52 37l7-15M42 38l-14-10" stroke="#ffe8a3" stroke-width="2.4" fill="none"/>
+  <ellipse cx="69" cy="76" rx="6" ry="9" fill="#ffeb97"/><ellipse cx="94" cy="76" rx="5" ry="8" fill="#ffeb97"/>
+ </g>
+</g>
+</svg>

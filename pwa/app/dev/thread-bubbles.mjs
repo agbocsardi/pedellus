@@ -55,6 +55,16 @@ try {
     ["🚲", "Bike repair", "🚲 Bike repair"],
     ["🧾", "Compare", "Phone plans"],
   ]);
+  for (const [colorScheme, canvas, card] of [
+    ["dark", "rgb(29, 41, 36)", "rgb(41, 56, 49)"],
+    ["light", "rgb(250, 246, 233)", "rgb(255, 250, 235)"],
+  ]) {
+    await page.emulateMedia({ colorScheme });
+    expect(colorScheme + " header, conversation and composer share one palette",
+      await page.evaluate(() => [".top", ".app", ".composer", ".capsule"].map(
+        (selector) => getComputedStyle(document.querySelector(selector)).backgroundColor,
+      )), [canvas, canvas, canvas, card]);
+  }
   await shoot(page, "phone-main");
 
   await page.getByRole("button", { name: "Tax receipts 2026, Unread" }).click();
@@ -68,6 +78,15 @@ try {
   expect("focused composer hides the row", await page.isVisible(".thread-bubbles"), false);
   await page.evaluate(() => document.activeElement?.blur());
   expect("row is back after blur", await page.isVisible(".thread-bubbles"), true);
+
+  expect("history stays clear of the landscape", await page.isVisible(".woodland"), false);
+  await page.getByRole("button", { name: "🚲 Bike repair" }).click();
+  const scene = page.getByRole("button", { name: "Explore the Carpathians" });
+  await scene.waitFor({ timeout: 5000 });
+  await scene.press("Enter");
+  expect("keyboard reveals the empty thread scene", await scene.getAttribute("aria-pressed"), "true");
+  await page.focus('textarea[aria-label="Message"]');
+  expect("typing hides the scene", await scene.isVisible(), false);
 
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.waitForSelector(".sidebar");

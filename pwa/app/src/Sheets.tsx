@@ -47,6 +47,7 @@ export function SheetHost(props: {
       {sheet.kind === "list" && !props.wide && <ThreadList store={store} conn={conn} online={online}
         onNew={() => props.createThread()} onSelect={props.select} />}
       {sheet.kind === "menu" && <>
+        <h2 className="sheet-heading">{props.title}</h2>
         {writable && <>
           {commands.some((c) => c.name === "new") && <SheetItem icon={PLUS_ICON} title="New context"
             sub="Start fresh; earlier messages stay above a divider" disabled={!online} onClick={() => props.show({ kind: "confirm-new" })} />}

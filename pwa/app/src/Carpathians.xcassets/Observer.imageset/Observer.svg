@@ -1,0 +1,159 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="720" height="240" viewBox="0 0 720 240" stroke-linecap="round" stroke-linejoin="round">
+<!-- Pedellus, adapted from the website’s FieldStudy brass observer. Each 120 square is a pose. Hold above, response below.
+     Idle, queued, thinking, using a tool, error, offline. -->
+<defs>
+  <g id="shell" transform="translate(-7 34)">
+    <path d="M61 30 52-5" stroke="#405643" stroke-width="4"/>
+    <path fill="#759344" d="M55 8Q28 10 25-12 44-15 55 8 51-15 73-22 77-2 55 8"/>
+    <path d="M25 38Q25 12 59 11l32 2q20 2 23 25l-1 19Q108 73 70 73L39 68Q22 64 25 38Z" fill="#a45b33"/>
+    <path d="M29 36Q30 12 63 12l30 2q19 1 21 24l-4 19-58 5Z" fill="#f0b54c"/>
+    <path d="M48 43q1-19 22-20l28 1q17 1 17 19t-20 21L66 63Q46 60 48 43Z" fill="#f2d594"/>
+    <path d="M54 43q1-14 17-15l27 1q13 2 13 14T95 59L68 58Q53 57 54 43Z" fill="#243f39"/>
+    <circle cx="31" cy="48" r="13" fill="#744332"/><circle cx="33" cy="47" r="10" fill="#de8935"/><circle cx="33" cy="47" r="4" fill="#995331"/>
+    <path d="M37 24l5-3M47 19l2-1M59 3l7-15M49 4l-14-10" stroke="#ffe8a3" stroke-width="2.4" fill="none"/>
+  </g>
+  <g id="eyes" fill="#ffeb97">
+    <ellipse cx="67" cy="77" rx="6" ry="9"/><ellipse cx="92" cy="77" rx="5" ry="8"/>
+  </g>
+  <g id="waiting">
+    <use xlink:href="#shell"/><use xlink:href="#eyes" transform="translate(3 -2)"/>
+  </g>
+  <g id="thought">
+    <use xlink:href="#shell"/>
+    <path d="M63 76q4-8 9-5M88 72q6-3 8 4" stroke="#ffeb97" stroke-width="5" fill="none"/>
+  </g>
+  <g id="working">
+    <use xlink:href="#shell"/>
+    <path d="M61 74l11 4M88 78l9-4" stroke="#ffeb97" stroke-width="5.5"/>
+  </g>
+  <g id="alarm">
+    <use xlink:href="#shell"/>
+    <path d="M61 80l11-7M88 73l9 7" stroke="#ff9875" stroke-width="5"/>
+  </g>
+  <g id="sleep">
+    <use xlink:href="#shell"/>
+    <path d="M61 79q5 6 11 0M87 79q5 6 10 0" fill="none" stroke="#bdc7b5" stroke-width="4"/>
+  </g>
+  <g id="open"><use xlink:href="#shell"/><use xlink:href="#eyes"/></g>
+  <g id="smile">
+    <use xlink:href="#shell"/>
+    <path d="M61 78q6-10 11 0M87 78q6-10 10 0" stroke="#ffeb97" stroke-width="5" fill="none"/>
+  </g>
+  <!-- Short boots, small brass chest and articulated arms. -->
+  <g id="boots">
+    <path d="M47 93l-5 14M66 93l4 14" stroke="#41574d" stroke-width="9"/>
+    <path d="M33 112q1-12 11-10 11 1 11 11l-20 1ZM62 112q-1-11 10-10 11 0 12 10l-19 1Z" fill="#a4572c"/>
+    <path d="M37 108q3-5 10-3M68 106l6-1" fill="none" stroke="#df943c" stroke-width="3"/>
+  </g>
+  <g id="chest">
+    <path d="M38 71q18-7 35-2l3 26q-17 8-40 1Z" fill="#a5592f"/>
+    <path d="M47 76l25-5 2 21-25 2Z" fill="#e69a3c"/>
+    <path d="M53 80l16-1v9l-15 1Z" fill="#314b46"/>
+    <circle cx="59" cy="84" r="2.4" fill="#ffe185"/>
+    <path d="M41 88l1-5M52 93h7" stroke="#f4ba64" stroke-width="2"/>
+  </g>
+  <g id="standing"><use xlink:href="#boots"/><use xlink:href="#chest"/></g>
+  <g id="mitt">
+    <circle r="6.8" fill="#8b492b"/><circle cx="-1" cy="-1" r="4.9" fill="#e49339"/>
+  </g>
+  <g id="hip">
+    <path d="M39 78L27 88L37 95" stroke="#38534a" stroke-width="8" fill="none"/>
+    <use xlink:href="#mitt" x="38" y="78"/><use xlink:href="#mitt" x="37" y="94"/>
+  </g>
+  <g id="flower">
+    <path d="M73 80L84 91L98 84" stroke="#38534a" stroke-width="8" fill="none"/>
+    <path d="M99 95Q96 84 105 67" stroke="#55733f" stroke-width="3" fill="none"/>
+    <path d="M100 80q-10-2-10-9 10 1 10 9 7-10 15-7-5 8-15 7" fill="#8da64d"/>
+    <path d="M105 64q-4-7 0-13 5 5 2 12 6-7 11-3-2 6-9 6 8 3 6 8-7 0-10-6-3 7-10 5 0-5 7-8-7 1-9-6 7-1 12 5" fill="#fff9df" stroke="#afb99c" stroke-width="1.5"/>
+    <circle cx="105" cy="65" r="3.6" fill="#e7ad45"/>
+    <use xlink:href="#mitt" x="98" y="85"/>
+  </g>
+  <g id="watch">
+    <path d="M74 81l10 10 10-5" fill="none" stroke="#38534a" stroke-width="8"/>
+    <circle cx="95" cy="84" r="15" fill="#98602d"/><circle cx="95" cy="84" r="11" fill="#ffefba"/>
+    <path d="M95 77v8l6 2" stroke="#38534a" stroke-width="3.5" fill="none"/>
+  </g>
+  <g id="ponder">
+    <path d="M74 84l10 3-5-17" stroke="#38534a" stroke-width="9" fill="none"/>
+    <use xlink:href="#mitt" x="78" y="69"/>
+    <circle cx="89" cy="19" r="4" fill="#edb956"/>
+  </g>
+  <g id="wrench">
+    <path d="M72 81l9 12 17-11" stroke="#38534a" stroke-width="9" fill="none"/>
+    <path d="M89 100l13-34q-9-11 3-20l-1 11 6 2 6-9q6 15-7 19l-12 34Z" fill="#638883" stroke="#334c47" stroke-width="2"/>
+    <path d="M96 94l10-25" stroke="#bdd5c8" stroke-width="2"/>
+    <use xlink:href="#mitt" x="98" y="83"/>
+  </g>
+  <g id="shrug">
+    <path d="M39 80L21 88L11 72M72 81L88 89L104 74" stroke="#38534a" stroke-width="9" fill="none"/>
+    <use xlink:href="#mitt" x="11" y="71"/><use xlink:href="#mitt" x="105" y="73"/>
+    <path d="M95 9v12M95 31v1" stroke="#e96949" stroke-width="8"/>
+  </g>
+  <g id="rest">
+    <use xlink:href="#chest" y="8"/>
+    <path d="M42 96l-12 10M71 99l13 5M37 84l7 11h20l9-10" fill="none" stroke="#38534a" stroke-width="9"/>
+    <use xlink:href="#mitt" x="50" y="94"/><use xlink:href="#mitt" x="60" y="94"/>
+    <path d="M23 104q0-12 10-7l7 12q-8 12-17-5M78 109q2-13 11-12 8 2 2 13l-9 4Z" fill="#b46a34"/>
+    <path d="M86 21h12L86 33h12" stroke="#829985" stroke-width="4" fill="none"/>
+  </g>
+</defs>
+<g transform="translate(0 0)">
+  <use xlink:href="#standing"/><use xlink:href="#hip"/>
+  <use xlink:href="#open" transform="translate(5 -3) scale(.76 .73) rotate(4 60 60)"/>
+  <use xlink:href="#flower"/>
+</g>
+<g transform="translate(120 0)">
+  <use xlink:href="#standing"/><use xlink:href="#hip"/>
+  <use xlink:href="#waiting" transform="translate(5 -3) scale(.76 .73) rotate(9 60 60)"/>
+  <use xlink:href="#watch"/><g fill="#bf853d"><circle cx="79" cy="15" r="4"/><circle cx="91" cy="15" r="4"/><circle cx="103" cy="15" r="4"/></g>
+</g>
+<g transform="translate(240 0)">
+  <use xlink:href="#standing"/><use xlink:href="#hip"/>
+  <use xlink:href="#thought" transform="translate(5 -3) scale(.76 .73) rotate(-8 60 60)"/>
+  <use xlink:href="#ponder"/><circle cx="102" cy="10" r="7" fill="#bf853d"/>
+</g>
+<g transform="translate(360 0)">
+  <use xlink:href="#standing"/><use xlink:href="#hip"/>
+  <use xlink:href="#working" transform="translate(5 -3) scale(.76 .73) rotate(7 60 60)"/>
+  <use xlink:href="#wrench"/>
+</g>
+<g transform="translate(480 0)">
+  <use xlink:href="#standing"/>
+  <use xlink:href="#alarm" transform="translate(5 -3) scale(.76 .73) rotate(-5 60 60)"/>
+  <use xlink:href="#shrug"/>
+</g>
+<g transform="translate(600 0)">
+  <use xlink:href="#rest"/>
+  <use xlink:href="#sleep" transform="translate(5 10) scale(.76 .73) rotate(10 60 60)"/>
+</g>
+<g transform="translate(0 120)">
+  <use xlink:href="#standing"/><use xlink:href="#hip"/>
+  <use xlink:href="#smile" transform="translate(5 -3) scale(.76 .73) rotate(-3 60 60)"/>
+  <use xlink:href="#flower" transform="rotate(-6 80 89)"/>
+</g>
+<g transform="translate(120 120)">
+  <use xlink:href="#standing"/><use xlink:href="#hip"/>
+  <use xlink:href="#waiting" transform="translate(5 -3) scale(.76 .73) rotate(3 60 60)"/>
+  <use xlink:href="#watch" transform="rotate(-10 80 89)"/><circle cx="79" cy="15" r="4" fill="#bf853d"/>
+</g>
+<g transform="translate(240 120)">
+  <use xlink:href="#standing"/><use xlink:href="#hip"/>
+  <use xlink:href="#thought" transform="translate(5 -3) scale(.76 .73) rotate(-13 60 60)"/>
+  <use xlink:href="#ponder"/><path d="M100 2Q101 14 115 16Q102 18 100 31Q97 18 85 16Q98 14 100 2" fill="#edb956"/>
+</g>
+<g transform="translate(360 120)">
+  <use xlink:href="#standing"/><use xlink:href="#hip"/>
+  <use xlink:href="#working" transform="translate(5 -3) scale(.76 .73) rotate(1 60 60)"/>
+  <use xlink:href="#wrench" transform="rotate(-12 98 83)"/><path d="M95 26v9M107 33l-4 6M82 34l4 6" stroke="#edb956" stroke-width="4"/>
+</g>
+<g transform="translate(480 120)">
+  <use xlink:href="#standing"/>
+  <use xlink:href="#alarm" transform="translate(5 -3) scale(.76 .73) rotate(4 60 60)"/>
+  <use xlink:href="#shrug" transform="translate(0 -5)"/>
+</g>
+<g transform="translate(600 120)">
+  <use xlink:href="#rest"/>
+  <use xlink:href="#sleep" transform="translate(5 10) scale(.76 .73) rotate(4 60 60)"/>
+  <path d="M101 6h9l-9 9h9" stroke="#829985" stroke-width="3" fill="none"/>
+</g>
+</svg>

@@ -112,7 +112,7 @@ export function App({ store }: { store: Store }) {
 
   if (!conn && store.storageBlocked) return (
     <div className="screen center">
-      <div className="card pad" role="status">
+      <div className="card pad update" role="status">
         <h1>Close other Pedellus windows</h1>
         <p className="dim">Pedellus will continue after its local storage can be upgraded.</p>
       </div>
@@ -137,7 +137,7 @@ function Splash() {
 function UpdateScreen() {
   return (
     <div className="screen center">
-      <div className="card pad">
+      <div className="card pad update">
         <div className="avatar-slot big">
           <Avatar state="offline" />
         </div>
@@ -145,13 +145,15 @@ function UpdateScreen() {
         <p className="dim">
           The gateway speaks a newer protocol. Reload to pick up the new app.
         </p>
-        <button className="primary" onClick={() =>
-            void navigator.serviceWorker
-              ?.getRegistration()
-              .then((r) => r?.update())
-              .catch(() => {})
-              .finally(() => location.reload())
-          }>
+        <button className="primary" onClick={async () => {
+          try {
+            const registration = await navigator.serviceWorker?.getRegistration();
+            await registration?.update();
+          } catch {
+            // Reload the current shell even if a service worker update failed.
+          }
+          location.reload();
+        }}>
           Reload
         </button>
       </div>

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="136" height="110" viewBox="0 0 136 110" stroke-linecap="round" stroke-linejoin="round">
+<defs>
+  <g id="rokagomba">
+    <path fill="#b85c1c" d="M-39-69Q-30-78-22-77C-16-77-15-86-3-83Q6-80 13-84C20-88 25-79 32-80Q47-80 39-66C30-54 15-49 10-32Q7-21 11-7Q13 1 4 1Q-11 3-10-4C-8-29-7-40-26-52Q-42-61-39-69"/>
+    <path fill="#efa631" d="M-37-65C-25-61-18-71-9-66Q4-59 13-68Q25-72 38-70Q33-60 22-56Q7-48 5-30Q3-19 9-4Q6 1-7-2C-6-37-8-46-24-54Q-35-59-37-65"/>
+    <path fill="#ffce59" d="M-14-57Q0-47-2-29L-5-3L2-2Q-4-31 6-48L16-63Q6-57-14-57"/>
+    <path d="M-32-66Q-8-51-6-37M-19-58L-23-66M-4-24Q0-48-13-64M-5-53L-6-63M2-27Q2-52 10-65M4-46L3-61M7-38Q9-55 27-66M16-57L20-68M20-60L31-62" stroke="#ffe392" stroke-width="2.1" fill="none"/>
+    <path fill="#e58c21" d="M-40-68C-32-80-25-73-18-79C-10-87-1-76 9-81Q18-86 24-80C29-76 43-82 40-74C35-66 26-72 17-68C6-60 3-59-7-64C-19-70-26-57-40-68"/>
+    <path fill="#b3571b" d="M-24-69Q-12-79-2-75C6-70 11-81 24-74Q14-74 5-67C-4-64-9-73-24-69"/>
+    <path fill="none" stroke="#ffda67" stroke-width="3.3" d="M-39-68C-28-57-16-71-7-65Q4-58 14-66C24-75 34-65 41-75"/>
+    <path stroke="#ffedaa" stroke-width="2" d="M-30-72l4-1M-15-78l3-1M27-75h2M-4-17l-1 6"/>
+  </g>
+  <g id="chanterelles">
+    <use xlink:href="#rokagomba" transform="translate(7 -2) rotate(13) scale(1.05)"/>
+    <use xlink:href="#rokagomba" transform="translate(-12 0) rotate(-23) scale(.8)"/>
+    <use xlink:href="#rokagomba" transform="translate(14 2) rotate(30) scale(.54)"/>
+  </g>
+</defs>
+<use xlink:href="#chanterelles" x="68" y="103"/>
+</svg>
