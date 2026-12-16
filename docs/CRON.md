@@ -591,7 +591,10 @@ disarming the job and waking the agent once:
   job's authenticated mapped origin chat (never an automation conversation, so
   automation conversations never gain `cron` tool or foreground authority),
   respecting `ownerSteering` idle waits (`originOccurrencePending` holds owner
-  steers while triage is live). The wake prompt carries only allowlisted,
+  steers while triage is live). Triage submits directly to the origin
+  conversation and never goes through `beforeOwnerInput`, so it never triggers
+  the classifier idle rollover or inserts a `pi.reset` episode boundary (idle
+  rollover remains strictly for owner messages). The wake prompt carries only allowlisted,
   sanitized metadata: job identity, bounded sanitized name, intent/mode/schedule,
   failed gate and failure class, allowlisted reason, timestamps, run task ID,
   allowlisted prior outcome/skip, watch limits, MCP tool names (never server

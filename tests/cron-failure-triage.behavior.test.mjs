@@ -28,13 +28,15 @@ const [
   { CronDeliveriesDoc },
   { CRON_TOOL_NAME },
   { TelegramState },
+  { startGatewayIdleRollover, appendIdleRolloverReset },
   { openFullSyncNodeSqliteStorage },
   { prepareDataDirectory },
   { gatewaySocketPath, serveLocalGateway },
   { connectLocalGateway },
-  { Harness, createRegistry },
+  { Harness, ResetEntry, createRegistry },
   { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall },
   { BACKGROUND_CONTEXT },
+  { typesafeProvider },
 ] = await Promise.all([
   import(new URL("../dist/config.js", import.meta.url).href),
   import(new URL("../dist/runtime.js", import.meta.url).href),
@@ -42,6 +44,7 @@ const [
   import(new URL("../dist/automation/cron-delivery.js", import.meta.url).href),
   import(new URL("../dist/automation/cron-tool.js", import.meta.url).href),
   import(new URL("../dist/channels/telegram.js", import.meta.url).href),
+  import(new URL("../dist/history/idle-rollover.js", import.meta.url).href),
   import(new URL("../dist/storage/sqlite.js", import.meta.url).href),
   import(new URL("../dist/store.js", import.meta.url).href),
   import(new URL("../dist/local/server.js", import.meta.url).href),
@@ -49,6 +52,7 @@ const [
   import(`${modules}/pi-durable/dist/index.js`),
   import(`${modules}/pi-ai/dist/index.js`),
   import(`${modules}/chord/dist/context/index.js`),
+  import(`${modules}/pi-ai/dist/providers/typesafe.js`),
 ]);
 
 const context = BACKGROUND_CONTEXT;
@@ -139,6 +143,17 @@ async function openFixture(t, label, opts = {}) {
   faux.setResponses(opts.responses ?? [defaultResponder]);
   const models = createModels();
   models.setProvider(faux.provider);
+  const classifierCalls = [];
+  if (opts.idleRollover !== undefined) {
+    models.setProvider(typesafeProvider());
+    models.classify = async (_model, input) => {
+      classifierCalls.push(input);
+      return {
+        api: "typesafe-system-one", provider: "typesafe", model: "jev-latest", stopReason: "stop", timestamp: 0,
+        answers: { continues: { type: "bool", probability: 0.01 } },
+      };
+    };
+  }
 
   const configFile = join(directory, "config.json");
   await writeFile(configFile, `${JSON.stringify({
@@ -152,6 +167,10 @@ async function openFixture(t, label, opts = {}) {
     toolAllowlist: opts.toolAllowlist ?? ["bash"],
     episodeSummary: { enabled: false },
     followUpMode: opts.followUpMode ?? "followUp",
+    ...(opts.idleRollover === undefined ? {} : {
+      classifierModel: { provider: "typesafe", modelId: "jev-latest" },
+      idleRollover: opts.idleRollover,
+    }),
     cron: {
       enabled: true,
       ...(opts.routes === undefined ? {} : { routes: opts.routes }),
@@ -173,7 +192,7 @@ async function openFixture(t, label, opts = {}) {
       await rm(directory, { recursive: true, force: true });
     });
   }
-  return { directory, workspace, dataDir, config, configFile, gateway, faux, calls, models };
+  return { directory, workspace, dataDir, config, configFile, gateway, faux, calls, models, classifierCalls };
 }
 
 async function seedTelegramChat(gateway, sessionKey = CHAT) {
@@ -1109,4 +1128,71 @@ test("multi-job outage coalescing: concurrent failures batch into one triage tur
   assert.equal(deliveries.length - deliveriesBeforeFail, 2, "each failed job receives exactly one fallback error notice");
   assert.equal(deliveries.at(-2).status, "error");
   assert.equal(deliveries.at(-1).status, "error");
+});
+
+test("failure triage in origin chat never triggers Jev idle rollover or resets an active episode", async (t) => {
+  const { gateway, models, classifierCalls } = await openFixture(t, "no-idle-rollover", {
+    idleRollover: { afterMinutes: 30 },
+  });
+  const origin = await seedTelegramChat(gateway, CHAT);
+
+  // Establish an ongoing owner conversation in the origin chat.
+  const firstTurn = await origin.submit({ type: "input", content: "Continuing project context OMEGA-42." }, context);
+  assert.equal((await firstTurn.wait(context)).status, "done");
+
+  // Also attach a controlled-clock idle rollover instance (simulating >30 min elapsed before triage)
+  // whose classifier ALWAYS answers `continues: false` (would append pi.reset if ever called).
+  let fakeNow = Date.now();
+  let resetCalls = 0;
+  const rollover = startGatewayIdleRollover({
+    afterMs: 30 * 60_000,
+    now: () => fakeNow,
+    context,
+    harness: gateway.harness,
+    models: () => models,
+    classifier: { provider: "typesafe", modelId: "jev-latest" },
+    sessions: async () => [{ sessionKey: CHAT, conversationId: origin.id }],
+    quiet: async () => true,
+    reset: async (session, reset, ctx) => {
+      resetCalls += 1;
+      const conv = await gateway.harness.conversation(session.conversationId, ctx);
+      await conv?.commit((tx) => appendIdleRolloverReset(tx, session.conversationId, reset, fakeNow), ctx);
+    },
+    report: (error) => { throw error; },
+  });
+  t.after(() => rollover.close());
+
+  // Schedule a failing check job (one-shot fallback case too!).
+  const created = await gateway.cronOperator.create(CHAT, {
+    name: "Ticket drop watcher",
+    message: "Check if tickets dropped and act",
+    check: "exit 2",
+    schedule: { kind: "after", afterMs: 60 },
+    idempotencyKey: "no-rollover-triage-1",
+  }, context);
+  assert.equal(created.status, "scheduled");
+
+  // Advance simulated clock past 30 minutes while triage runs.
+  fakeNow += 35 * 60_000;
+
+  await waitForCondition(
+    gateway.harness,
+    async () => {
+      const items = await gateway.cronOutbox.list(CHAT, context);
+      return items.length >= 1 ? items : null;
+    },
+    "triage delivery without idle rollover",
+  );
+
+  // Neither the gateway's own idle rollover nor the controlled one invoked Jev or inserted pi.reset.
+  assert.equal(classifierCalls.length, 0, "cron failure triage must never call the idle-rollover classifier");
+  assert.equal(resetCalls, 0, "cron failure triage must never commit an idle rollover reset");
+
+  const entries = (await origin.entries({ order: "ascending" }, 100, undefined, context)).items;
+  assert.equal(entries.some((e) => e.kind === ResetEntry.kind), false, "no pi.reset entry in origin chat");
+
+  // Continuing the conversation still has the prior OMEGA-42 context intact alongside the triage turn.
+  const activeContext = JSON.stringify((await origin.context(context)).messages);
+  assert.match(activeContext, /OMEGA-42/, "prior user episode context was not rolled over");
+  assert.match(activeContext, /\[scheduled job failure triage/);
 });
