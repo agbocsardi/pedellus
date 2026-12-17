@@ -4,6 +4,7 @@
  * No workflow engine, no parked task: asking ends the turn, and the answer is a later follow-up.
  */
 export {
+  ASK_ANSWER_ENTRY_KIND,
   ASK_USER_LIMITS,
   ASK_USER_TOOL_NAME,
   AskQuestionsDoc,

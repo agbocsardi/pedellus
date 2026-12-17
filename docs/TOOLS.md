@@ -349,6 +349,12 @@ unauthorized calls are still rejected before spending a classifier request.
   order is `pi.codemode.models.classify` (always exempt to prevent recursion) →
   exact tool name → `mcp__<server>__*` → `mcp__*` → default read-only
   exemption; listing the same entry in both arrays is a config error.
+- **Conversation context**: Alongside the tool name, nested flag, workspace
+  restriction flag, and bounded arguments, the classifier receives a bounded
+  chronological `recentConversation` slice (up to 4 recent text-bearing
+  user/assistant messages — for example `user -> assistant -> last user`,
+  including `ask_user` answers — while omitting raw tool outputs and thinking
+  blocks to keep context tight and reduce indirect prompt injection).
 - **Three-way verdicts**: The classifier returns `allow`, `ask`, or `reject`
   along with a fixed risk category label:
   - `allow`: the call proceeds.

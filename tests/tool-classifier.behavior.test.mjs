@@ -797,3 +797,44 @@ test("includeTools classifies opted-in read calls and excludeTools: [bash] keeps
   assert.match(bashResults.at(-1), /Command blocked by deny pattern filter/);
   assert.equal(existsSync(victim), true, "DEFAULT_SHELL_DENY_PATTERNS stayed active when bash was excluded");
 });
+
+test("classifier receives bounded chronological recentConversation (user -> assistant -> last user) without raw tool outputs", async (t) => {
+  const fx = await createFixture(t, {
+    config: {
+      toolAllowlist: ["read", "bash"],
+    },
+    classify: () => verdictAnswer("allow", "routine"),
+  });
+  await writeFile(join(fx.workspace, "noisy.txt"), "SENSITIVE_TOOL_OUTPUT_MARKER_NEVER_IN_CLASSIFIER");
+
+  const gateway = await fx.open();
+  const chat = await gateway.conversationFor(SESSION, fx.context);
+
+  // Turn 1: user asks -> model reads noisy.txt (tool output must stay out of classifier context) -> assistant replies.
+  fx.chat.setResponses([
+    () => toolCalls(fauxToolCall("read", { path: "noisy.txt" }, { id: "r-noisy" })),
+    () => fauxAssistantMessage("I checked noisy.txt; want me to clean up ./scratch?"),
+  ]);
+  assert.equal((await sendTurn(chat, fx.context, "Check the repo and see if ./scratch can be cleaned")).status, "done");
+  assert.equal(fx.calls.length, 0, "read bypasses classifier");
+
+  // Turn 2: user confirms -> model calls bash -> classifier should see [user1, assistant1, user2] and no tool outputs.
+  fx.chat.setResponses([
+    () => toolCalls(fauxToolCall("bash", { command: "echo cleaned" }, { id: "b-clean" })),
+    () => fauxAssistantMessage("Cleaned"),
+  ]);
+  assert.equal((await sendTurn(chat, fx.context, "Yes, go ahead and clean it")).status, "done");
+  assert.equal(fx.calls.length, 1);
+
+  const recent = fx.calls[0].state.recentConversation;
+  assert.deepEqual(recent, [
+    { role: "user", text: "Check the repo and see if ./scratch can be cleaned" },
+    { role: "assistant", text: "I checked noisy.txt; want me to clean up ./scratch?" },
+    { role: "user", text: "Yes, go ahead and clean it" },
+  ]);
+  assert.equal(
+    JSON.stringify(fx.calls[0].state).includes("SENSITIVE_TOOL_OUTPUT_MARKER_NEVER_IN_CLASSIFIER"),
+    false,
+    "raw tool outputs must not leak into classifier recentConversation",
+  );
+});
