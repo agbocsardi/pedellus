@@ -127,6 +127,113 @@ const ARGUMENT_LIMITS = Object.freeze({
 const clip = (text: string, limit: number): string =>
   text.length <= limit ? text : `${text.slice(0, limit)} […]`;
 
+export interface ToolClassifierToolRules {
+  /** Extra tool names or MCP wildcards (`mcp__*`, `mcp__<server>__*`) to classify even if read-only by default. */
+  readonly includeTools?: readonly string[];
+  /** Tool names or MCP wildcards (`mcp__*`, `mcp__<server>__*`) to skip classification. */
+  readonly excludeTools?: readonly string[];
+}
+
+interface CompiledToolRules {
+  readonly includeExact: ReadonlySet<string>;
+  readonly excludeExact: ReadonlySet<string>;
+  /** Server wildcard prefixes (`mcp__<server>__`), sorted longest-first for specificity matching. */
+  readonly includeServerPrefixes: readonly string[];
+  readonly excludeServerPrefixes: readonly string[];
+  readonly includeAllMcp: boolean;
+  readonly excludeAllMcp: boolean;
+}
+
+function compileToolRules(rules?: ToolClassifierToolRules): CompiledToolRules {
+  const includeExact = new Set<string>();
+  const excludeExact = new Set<string>();
+  const includeServerPrefixes: string[] = [];
+  const excludeServerPrefixes: string[] = [];
+  let includeAllMcp = false;
+  let excludeAllMcp = false;
+
+  const register = (
+    list: readonly string[] | undefined,
+    exact: Set<string>,
+    prefixes: string[],
+    setAllMcp: () => void,
+  ): void => {
+    for (const raw of list ?? []) {
+      if (raw === "mcp__*") {
+        setAllMcp();
+      } else if (raw.startsWith("mcp__") && raw.endsWith("__*")) {
+        prefixes.push(raw.slice(0, -1));
+      } else if (raw !== "") {
+        exact.add(raw);
+      }
+    }
+    prefixes.sort((left, right) => right.length - left.length);
+  };
+
+  register(rules?.includeTools, includeExact, includeServerPrefixes, () => { includeAllMcp = true; });
+  register(rules?.excludeTools, excludeExact, excludeServerPrefixes, () => { excludeAllMcp = true; });
+
+  return {
+    includeExact,
+    excludeExact,
+    includeServerPrefixes,
+    excludeServerPrefixes,
+    includeAllMcp,
+    excludeAllMcp,
+  };
+}
+
+function matchCompiledToolRules(
+  compiled: CompiledToolRules,
+  name: string,
+  args: Readonly<Record<string, unknown>>,
+): boolean {
+  // Never classify the internal Code Mode classifier tool; doing so would recurse indefinitely.
+  if (name === CLASSIFIER_MODEL_TOOL_NAME) return false;
+
+  // 1. Exact tool-name overrides (include wins over exclude if both were passed programmatically).
+  if (compiled.includeExact.has(name)) return true;
+  if (compiled.excludeExact.has(name)) return false;
+
+  // 2. MCP server wildcard (`mcp__<server>__*`), longest prefix wins; ties fail safe (include).
+  if (name.startsWith("mcp__")) {
+    const incPrefix = compiled.includeServerPrefixes.find((prefix) => name.startsWith(prefix));
+    const excPrefix = compiled.excludeServerPrefixes.find((prefix) => name.startsWith(prefix));
+    if (incPrefix !== undefined || excPrefix !== undefined) {
+      const incLen = incPrefix?.length ?? -1;
+      const excLen = excPrefix?.length ?? -1;
+      return incLen >= excLen;
+    }
+    // 3. Broad MCP wildcard (`mcp__*`).
+    if (compiled.includeAllMcp) return true;
+    if (compiled.excludeAllMcp) return false;
+  }
+
+  // 4. Built-in default: classify everything except vetted read-only tools/actions.
+  return !isExemptReadOnlyToolCall(name, args);
+}
+
+/**
+ * Whether one tool call should pass through the safety classifier under optional `includeTools` /
+ * `excludeTools` overrides. Specificity order: `pi.codemode.models.classify` (always exempt) ->
+ * exact tool name -> `mcp__<server>__*` -> `mcp__*` -> built-in read-only exemption default.
+ */
+export function shouldClassifyToolCall(
+  name: string,
+  args: Readonly<Record<string, unknown>>,
+  rules?: ToolClassifierToolRules,
+): boolean {
+  return matchCompiledToolRules(compileToolRules(rules), name, args);
+}
+
+/**
+ * True when the configured tool-classifier rules actually cover `bash` calls. Used to keep
+ * `DEFAULT_SHELL_DENY_PATTERNS` active whenever `bash` is excluded from classification.
+ */
+export function toolClassifierCoversBash(rules?: ToolClassifierToolRules): boolean {
+  return shouldClassifyToolCall("bash", {}, rules);
+}
+
 /**
  * True only for explicitly vetted read-only tools and read-only actions on multi-action tools.
  * Every other tool (`bash`, `write`, `edit`, `codemode`, `mcp__*`, mutating `mcp`/`cron`/`worker`/
@@ -310,7 +417,7 @@ async function readLatestUserMessage(api: HookApi, context: Context): Promise<st
   return undefined;
 }
 
-export interface ToolClassifierExtensionOptions {
+export interface ToolClassifierExtensionOptions extends ToolClassifierToolRules {
   /** The one configured classifier model (`classifierModel`). */
   readonly classifier: ModelReference;
   /** Shared owner-approval broker for `"ask"` verdicts. */
@@ -338,12 +445,13 @@ export function effectiveApprovalTtlMs(
 
 export function createToolClassifierExtension(options: ToolClassifierExtensionOptions): Extension {
   const codeModeTimeoutMs = options.codeModeTimeoutMs ?? CODEMODE_BUDGETS.timeoutMs;
+  const compiledRules = compileToolRules(options);
 
   return defineExtension({
     name: "nanobot-tool-classifier",
     hooks: [hook(ToolTask, {
       async beforeTool(call, api, context) {
-        if (isExemptReadOnlyToolCall(call.name, call.arguments)) return undefined;
+        if (!matchCompiledToolRules(compiledRules, call.name, call.arguments)) return undefined;
 
         const nested = call.parent !== undefined;
         const model = api.models.getModelOfType("classifier", options.classifier.provider, options.classifier.modelId);

@@ -207,6 +207,7 @@ const TRUSTED_CONFIG_FIELDS = new Set([
   "classifierModel", "toolAllowlist", "toolSandbox", "bwrapPath", "toolTimeoutSeconds", "followUpMode",
   "restrictToWorkspace", "thinkingLevel",
   "toolClassifier", "toolClassifier.enabled", "toolClassifier.timeoutSeconds", "toolClassifier.approvalTtlSeconds",
+  "toolClassifier.includeTools", "toolClassifier.excludeTools",
   "workspaceContext", "workspaceContext.memoryFiles", "workspaceContext.memory", "workspaceContext.memoryManifest", "workspaceContext.skills",
   "workspaceContext.skills.builtinSkillsRoot", "workspaceContext.skills.disabledSkills",
   "cron", "cron.enabled", "cron.timeZone", "episodeSummary", "episodeSummary.enabled", "episodeSummary.preset",

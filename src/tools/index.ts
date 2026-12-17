@@ -24,9 +24,12 @@ export {
   formatApprovalPrompt,
   isExemptReadOnlyToolCall,
   selectToolSafetyDecision,
+  shouldClassifyToolCall,
   summarizeToolArguments,
+  toolClassifierCoversBash,
   toolSafetyQuestions,
   type ToolClassifierExtensionOptions,
+  type ToolClassifierToolRules,
   type ToolSafetyDecision,
   type ToolSafetyVerdict,
 } from "./classifier.js";

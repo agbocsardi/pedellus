@@ -69,10 +69,12 @@ described below; Code Mode is not part of this slice.
   disjoint from them.
 - `toolClassifier` is an opt-in classifier-based tool-call safety gate (`false`
   / absent by default). Pass `true` or
-  `{ "enabled": true, "timeoutSeconds": 15, "approvalTtlSeconds": 120 }`
+  `{ "enabled": true, "timeoutSeconds": 15, "approvalTtlSeconds": 120, "includeTools": [...], "excludeTools": [...] }`
   (`timeoutSeconds`: 1–60, default 15; `approvalTtlSeconds`: 5–900, default
-  120). Enabling it requires `classifierModel` (validated at config load,
-  `pedellus doctor`, and `openGateway` startup); changing it requires a restart.
+  120; optional `includeTools` / `excludeTools` arrays of exact tool names or
+  MCP wildcards `mcp__*` / `mcp__<server>__*`). Enabling it requires
+  `classifierModel` (validated at config load, `pedellus doctor`, and
+  `openGateway` startup); changing it requires a restart.
   See [Classifier tool-call safety gate](#classifier-tool-call-safety-gate)
   below.
 - When `workspaceContext.skills` is configured, the gateway also offers one
@@ -334,13 +336,19 @@ When `toolClassifier` is enabled (with a configured `classifierModel`), the
 gateway installs a `beforeTool` hook after every authority and scope hook so
 unauthorized calls are still rejected before spending a classifier request.
 
-- **Scope**: Read-only tools (`read`, `skill`, `memory_search`, `memory_browse`,
-  `memory_read`, `ask_user`, `discord_history`, `pi.codemode.models.classify`,
-  `web_search`, `web_fetch`) and read-only actions on multi-action tools
-  (`mcp` `status`, `cron` `list`/`inspect`, `worker` `list`/`inspect`/`transcript`,
-  `telegram` `targets`) bypass classification. Mutating, shell, edit, script,
-  and external-effect calls (`bash`, `write`, `edit`, `codemode`, `mcp__*`, and
+- **Scope & overrides**: By default, read-only tools (`read`, `skill`,
+  `memory_search`, `memory_browse`, `memory_read`, `ask_user`,
+  `discord_history`, `pi.codemode.models.classify`, `web_search`, `web_fetch`)
+  and read-only actions on multi-action tools (`mcp` `status`, `cron`
+  `list`/`inspect`, `worker` `list`/`inspect`/`transcript`, `telegram`
+  `targets`) bypass classification, while mutating, shell, edit, script, and
+  external-effect calls (`bash`, `write`, `edit`, `codemode`, `mcp__*`, and
   mutating `mcp`/`cron`/`worker`/`telegram`/`app` calls) are classified.
+  Optional `includeTools` / `excludeTools` lists override that default using
+  exact tool names or MCP wildcards (`mcp__*`, `mcp__<server>__*`). Specificity
+  order is `pi.codemode.models.classify` (always exempt to prevent recursion) →
+  exact tool name → `mcp__<server>__*` → `mcp__*` → default read-only
+  exemption; listing the same entry in both arrays is a config error.
 - **Three-way verdicts**: The classifier returns `allow`, `ask`, or `reject`
   along with a fixed risk category label:
   - `allow`: the call proceeds.
@@ -363,12 +371,15 @@ unauthorized calls are still rejected before spending a classifier request.
   (`call.parent !== undefined`) is classified with its concrete arguments, with
   its approval wait TTL bounded against `codemode.timeoutSeconds`.
 - **Shell policy interaction**: Enabling `toolClassifier` disables the blanket
-  `DEFAULT_SHELL_DENY_PATTERNS` regex list in `src/execution/policy.ts` so the
-  classifier can allow or prompt for commands such as bounded `rm -rf`.
-  `protectedRoots` (`dataDir`), `restrictToWorkspace`, `extraAllowedDirs`, the
-  shell environment allowlist, timeout caps, and any explicit `denyPatterns`
-  remain strictly enforced. When disabled (default), `DEFAULT_SHELL_DENY_PATTERNS`
-  and existing behavior are unchanged.
+  `DEFAULT_SHELL_DENY_PATTERNS` regex list in `src/execution/policy.ts` only
+  when `bash` is covered by the classifier (so the classifier can allow or
+  prompt for commands such as bounded `rm -rf`). If `"bash"` is listed in
+  `toolClassifier.excludeTools`, `DEFAULT_SHELL_DENY_PATTERNS` stays active so
+  shell calls are never left unguarded. `protectedRoots` (`dataDir`),
+  `restrictToWorkspace`, `extraAllowedDirs`, the shell environment allowlist,
+  timeout caps, and any explicit `denyPatterns` remain strictly enforced. When
+  disabled (default), `DEFAULT_SHELL_DENY_PATTERNS` and existing behavior are
+  unchanged.
 
 ## Non-claims and remaining gaps
 

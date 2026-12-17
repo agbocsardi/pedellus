@@ -20,7 +20,11 @@ import {
   matchTypedOptionChoice,
 } from "../dist/questions/index.js";
 import { openGateway } from "../dist/runtime.js";
-import { effectiveApprovalTtlMs } from "../dist/tools/index.js";
+import {
+  effectiveApprovalTtlMs,
+  shouldClassifyToolCall,
+  toolClassifierCoversBash,
+} from "../dist/tools/index.js";
 
 const BASE = {
   workspace: "/workspace",
@@ -637,4 +641,159 @@ test("typed option matching and skip filter protect pending inline approvals cle
   // Skipping pending inline approval prevents an unrelated typed message from closing it.
   assert.equal(claimTypedQuestionAnswer(doc, record.sessionKey, "hello", 1_010, { skip: (id) => id === record.id }), undefined);
   assert.equal(doc.questions[0].status, "pending");
+});
+
+test("parseConfig validates toolClassifier includeTools and excludeTools rules", () => {
+  const valid = parseConfig({
+    ...BASE,
+    classifierModel: CLASSIFIER,
+    toolClassifier: {
+      enabled: true,
+      includeTools: ["read", "web_fetch", "mcp__docs__delete"],
+      excludeTools: ["write", "edit", "mcp__docs__*", "mcp__*"],
+    },
+  });
+  assert.deepEqual(valid.toolClassifier?.includeTools, ["read", "web_fetch", "mcp__docs__delete"]);
+  assert.deepEqual(valid.toolClassifier?.excludeTools, ["write", "edit", "mcp__docs__*", "mcp__*"]);
+
+  // Reject invalid wildcards or non-tool strings.
+  assert.throws(
+    () => parseConfig({ ...BASE, classifierModel: CLASSIFIER, toolClassifier: { enabled: true, excludeTools: ["*"] } }),
+    /valid tool names or MCP wildcards/,
+  );
+  assert.throws(
+    () => parseConfig({ ...BASE, classifierModel: CLASSIFIER, toolClassifier: { enabled: true, excludeTools: ["bash*"] } }),
+    /valid tool names or MCP wildcards/,
+  );
+  assert.throws(
+    () => parseConfig({ ...BASE, classifierModel: CLASSIFIER, toolClassifier: { enabled: true, includeTools: ["mcp__bad-name__*"] } }),
+    /valid tool names or MCP wildcards/,
+  );
+
+  // Reject recursion on the internal Code Mode classifier tool.
+  assert.throws(
+    () => parseConfig({
+      ...BASE,
+      classifierModel: CLASSIFIER,
+      toolClassifier: { enabled: true, includeTools: ["pi.codemode.models.classify"] },
+    }),
+    /must not include "pi\.codemode\.models\.classify"/,
+  );
+
+  // Reject duplicates and exact overlap across includeTools / excludeTools.
+  assert.throws(
+    () => parseConfig({ ...BASE, classifierModel: CLASSIFIER, toolClassifier: { enabled: true, includeTools: ["read", "read"] } }),
+    /duplicate entry "read"/,
+  );
+  assert.throws(
+    () => parseConfig({
+      ...BASE,
+      classifierModel: CLASSIFIER,
+      toolClassifier: { enabled: true, includeTools: ["write"], excludeTools: ["write"] },
+    }),
+    /cannot appear in both includeTools and excludeTools/,
+  );
+});
+
+test("shouldClassifyToolCall enforces specificity order and bash coverage invariant", () => {
+  // Default behavior.
+  assert.equal(shouldClassifyToolCall("read", {}), false);
+  assert.equal(shouldClassifyToolCall("web_fetch", {}), false);
+  assert.equal(shouldClassifyToolCall("bash", {}), true);
+  assert.equal(shouldClassifyToolCall("mcp__docs__search", {}), true);
+  assert.equal(toolClassifierCoversBash(undefined), true);
+
+  // includeTools opts read-only tools in; excludeTools opts mutating tools out.
+  const custom = {
+    includeTools: ["read", "web_fetch", "mcp__docs__delete"],
+    excludeTools: ["write", "edit", "mcp__docs__*"],
+  };
+  assert.equal(shouldClassifyToolCall("read", {}, custom), true);
+  assert.equal(shouldClassifyToolCall("web_fetch", {}, custom), true);
+  assert.equal(shouldClassifyToolCall("write", {}, custom), false);
+  assert.equal(shouldClassifyToolCall("edit", {}, custom), false);
+  assert.equal(shouldClassifyToolCall("bash", {}, custom), true);
+  assert.equal(toolClassifierCoversBash(custom), true);
+
+  // Exact match beats server wildcard; server wildcard beats broad MCP wildcard.
+  assert.equal(shouldClassifyToolCall("mcp__docs__search", {}, custom), false);
+  assert.equal(shouldClassifyToolCall("mcp__docs__delete", {}, custom), true);
+  assert.equal(shouldClassifyToolCall("mcp__gmail__send", {}, custom), true);
+
+  const narrowMcp = {
+    excludeTools: ["mcp__*"],
+    includeTools: ["mcp__gmail__*"],
+  };
+  assert.equal(shouldClassifyToolCall("mcp__docs__search", {}, narrowMcp), false);
+  assert.equal(shouldClassifyToolCall("mcp__gmail__send", {}, narrowMcp), true);
+
+  // Excluding bash flips toolClassifierCoversBash to false.
+  assert.equal(toolClassifierCoversBash({ excludeTools: ["bash"] }), false);
+
+  // Internal classifier tool is always exempt even if passed programmatically.
+  assert.equal(
+    shouldClassifyToolCall("pi.codemode.models.classify", {}, { includeTools: ["pi.codemode.models.classify"] }),
+    false,
+  );
+});
+
+test("includeTools classifies opted-in read calls and excludeTools: [bash] keeps DEFAULT_SHELL_DENY_PATTERNS active", async (t) => {
+  const fx = await createFixture(t, {
+    config: {
+      toolAllowlist: ["read", "write", "bash"],
+      toolClassifier: {
+        enabled: true,
+        timeoutSeconds: 15,
+        approvalTtlSeconds: 120,
+        includeTools: ["read"],
+        excludeTools: ["write", "bash"],
+      },
+    },
+    classify: ({ state }) => {
+      if (state.tool === "read" && String(state.arguments?.path ?? "").includes("secret.txt")) {
+        return verdictAnswer("reject", "credentials_or_secrets");
+      }
+      return verdictAnswer("allow", "routine");
+    },
+  });
+  await writeFile(join(fx.workspace, "secret.txt"), "top-secret");
+  const victim = join(fx.workspace, "victim-dir");
+  await mkdir(victim);
+  await writeFile(join(victim, "file.txt"), "stay");
+
+  const gateway = await fx.open();
+  const chat = await gateway.conversationFor(SESSION, fx.context);
+
+  // 1. `read` is opted IN via includeTools -> classifier runs and blocks secret.txt.
+  let readResults = [];
+  fx.chat.setResponses([
+    () => toolCalls(fauxToolCall("read", { path: "secret.txt" }, { id: "r-secret" })),
+    ({ messages }) => { readResults = toolResultTexts(messages); return fauxAssistantMessage("Read blocked"); },
+  ]);
+  assert.equal((await sendTurn(chat, fx.context, "Read secret")).status, "done");
+  assert.equal(fx.calls.length, 1);
+  assert.equal(fx.calls[0].state.tool, "read");
+  assert.match(readResults.at(-1), /Blocked by tool safety classifier/);
+  assert.doesNotMatch(readResults.at(-1), /top-secret/);
+
+  // 2. `write` is opted OUT via excludeTools -> bypasses classifier completely.
+  fx.calls.length = 0;
+  fx.chat.setResponses([
+    () => toolCalls(fauxToolCall("write", { path: "note.txt", content: "ok" }, { id: "w-ok" })),
+    () => fauxAssistantMessage("Wrote note"),
+  ]);
+  assert.equal((await sendTurn(chat, fx.context, "Write note")).status, "done");
+  assert.equal(fx.calls.length, 0, "excluded write tool must bypass classifier");
+  assert.equal(await readFile(join(fx.workspace, "note.txt"), "utf8"), "ok");
+
+  // 3. `bash` is opted OUT via excludeTools -> bypasses classifier AND keeps DEFAULT_SHELL_DENY_PATTERNS active.
+  let bashResults = [];
+  fx.chat.setResponses([
+    () => toolCalls(fauxToolCall("bash", { command: "rm -rf ./victim-dir" }, { id: "b-deny" })),
+    ({ messages }) => { bashResults = toolResultTexts(messages); return fauxAssistantMessage("Bash denied"); },
+  ]);
+  assert.equal((await sendTurn(chat, fx.context, "Delete victim")).status, "done");
+  assert.equal(fx.calls.length, 0, "excluded bash tool must bypass classifier");
+  assert.match(bashResults.at(-1), /Command blocked by deny pattern filter/);
+  assert.equal(existsSync(victim), true, "DEFAULT_SHELL_DENY_PATTERNS stayed active when bash was excluded");
 });

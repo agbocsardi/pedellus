@@ -215,9 +215,19 @@ export interface ToolClassifierConfig {
   readonly timeoutSeconds: number;
   /** How long an `ask` verdict waits for owner approval in seconds (default 120, range 5-900). */
   readonly approvalTtlSeconds: number;
+  /**
+   * Extra tool names or MCP wildcards (`mcp__*`, `mcp__<server>__*`) to classify even when they
+   * would otherwise be exempt by default (for example `read` or `web_fetch` in full-host mode).
+   */
+  readonly includeTools?: readonly string[];
+  /**
+   * Tool names or MCP wildcards (`mcp__*`, `mcp__<server>__*`) to skip classification. Excluding
+   * `bash` keeps `DEFAULT_SHELL_DENY_PATTERNS` active for shell calls.
+   */
+  readonly excludeTools?: readonly string[];
 }
 
-export const TOOL_CLASSIFIER_DEFAULTS: Readonly<Omit<ToolClassifierConfig, "enabled">> = Object.freeze({
+export const TOOL_CLASSIFIER_DEFAULTS: Readonly<Pick<ToolClassifierConfig, "timeoutSeconds" | "approvalTtlSeconds">> = Object.freeze({
   timeoutSeconds: 15,
   approvalTtlSeconds: 120,
 });
@@ -227,6 +237,8 @@ export const TOOL_CLASSIFIER_LIMITS = Object.freeze({
   timeoutSecondsMax: 60,
   approvalTtlSecondsMin: 5,
   approvalTtlSecondsMax: 900,
+  maxRuleEntries: 64,
+  maxRuleChars: 128,
 });
 
 export interface ProactiveMemoryConfig {
@@ -777,12 +789,56 @@ function idleRolloverConfig(value: unknown): IdleRolloverConfig {
   return Object.freeze({ afterMinutes: after });
 }
 
+const TOOL_CLASSIFIER_EXACT_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+const TOOL_CLASSIFIER_MCP_SERVER_WILDCARD = /^mcp__[A-Za-z0-9_]+__\*$/;
+const TOOL_CLASSIFIER_INTERNAL_CLASSIFY_TOOL = "pi.codemode.models.classify";
+
+function isValidToolClassifierRule(entry: string): boolean {
+  if (entry === "" || entry.length > TOOL_CLASSIFIER_LIMITS.maxRuleChars) return false;
+  if (entry === "mcp__*") return true;
+  if (TOOL_CLASSIFIER_MCP_SERVER_WILDCARD.test(entry)) return true;
+  return TOOL_CLASSIFIER_EXACT_NAME.test(entry);
+}
+
+function toolClassifierRuleList(
+  value: unknown,
+  field: "toolClassifier.includeTools" | "toolClassifier.excludeTools",
+  forbidInternalClassifier: boolean,
+): readonly string[] {
+  if (!Array.isArray(value)) throw new Error(`${field} must be an array of tool names or MCP wildcards`);
+  if (value.length > TOOL_CLASSIFIER_LIMITS.maxRuleEntries) {
+    throw new Error(`${field} allows at most ${TOOL_CLASSIFIER_LIMITS.maxRuleEntries} entries`);
+  }
+  const seen = new Set<string>();
+  const entries: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string" || !isValidToolClassifierRule(item)) {
+      throw new Error(
+        `${field} entries must be valid tool names or MCP wildcards ("mcp__*" or "mcp__<server>__*")`,
+      );
+    }
+    if (forbidInternalClassifier && item === TOOL_CLASSIFIER_INTERNAL_CLASSIFY_TOOL) {
+      throw new Error(`${field} must not include "${TOOL_CLASSIFIER_INTERNAL_CLASSIFY_TOOL}"`);
+    }
+    if (seen.has(item)) {
+      throw new Error(`${field} must not contain duplicate entry "${item}"`);
+    }
+    seen.add(item);
+    entries.push(item);
+  }
+  return Object.freeze(entries);
+}
+
 function toolClassifierConfig(value: unknown): ToolClassifierConfig {
   if (typeof value === "boolean") {
     return Object.freeze({ enabled: value, ...TOOL_CLASSIFIER_DEFAULTS });
   }
   const raw = object(value, "toolClassifier");
-  rejectUnknownKeys(raw, ["enabled", "timeoutSeconds", "approvalTtlSeconds"], "toolClassifier");
+  rejectUnknownKeys(
+    raw,
+    ["enabled", "timeoutSeconds", "approvalTtlSeconds", "includeTools", "excludeTools"],
+    "toolClassifier",
+  );
   if (typeof raw.enabled !== "boolean") throw new Error("toolClassifier.enabled must be a boolean");
   let timeoutSeconds = TOOL_CLASSIFIER_DEFAULTS.timeoutSeconds;
   if (raw.timeoutSeconds !== undefined) {
@@ -806,10 +862,26 @@ function toolClassifierConfig(value: unknown): ToolClassifierConfig {
     }
     approvalTtlSeconds = raw.approvalTtlSeconds;
   }
+  const includeTools = raw.includeTools === undefined
+    ? undefined
+    : toolClassifierRuleList(raw.includeTools, "toolClassifier.includeTools", true);
+  const excludeTools = raw.excludeTools === undefined
+    ? undefined
+    : toolClassifierRuleList(raw.excludeTools, "toolClassifier.excludeTools", false);
+  if (includeTools !== undefined && excludeTools !== undefined) {
+    const excluded = new Set(excludeTools);
+    for (const entry of includeTools) {
+      if (excluded.has(entry)) {
+        throw new Error(`toolClassifier entry "${entry}" cannot appear in both includeTools and excludeTools`);
+      }
+    }
+  }
   return Object.freeze({
     enabled: raw.enabled,
     timeoutSeconds,
     approvalTtlSeconds,
+    ...(includeTools === undefined ? {} : { includeTools }),
+    ...(excludeTools === undefined ? {} : { excludeTools }),
   });
 }
 

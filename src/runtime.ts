@@ -108,6 +108,7 @@ import {
   createCodingToolExtension,
   createToolClassifierExtension,
   createToolEnvironments,
+  toolClassifierCoversBash,
   type CodingToolName,
   type ToolEnvironments,
 } from "./tools/index.js";
@@ -337,6 +338,12 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
           ? CODEMODE_BUDGETS.timeoutMs
           : codeModeConfig.timeoutSeconds * 1_000,
         restrictToWorkspace: config.restrictToWorkspace !== false,
+        ...(config.toolClassifier!.includeTools === undefined
+          ? {}
+          : { includeTools: config.toolClassifier!.includeTools }),
+        ...(config.toolClassifier!.excludeTools === undefined
+          ? {}
+          : { excludeTools: config.toolClassifier!.excludeTools }),
       })
     : undefined;
 
@@ -435,9 +442,13 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
     sandbox: config.toolSandbox ?? "host",
     ...(config.bwrapPath === undefined ? {} : { bwrapPath: config.bwrapPath }),
     ...(toolTimeoutSeconds === undefined ? {} : { timeoutSeconds: toolTimeoutSeconds }),
-    // When the tool-call safety classifier is enabled, it replaces the blanket shell deny regexes
-    // while keeping protectedRoots (dataDir), restrictToWorkspace, env allowlist and timeout caps.
-    ...(toolClassifierEnabled ? { disableDefaultShellDenyPatterns: true } : {}),
+    // When the tool-call safety classifier is enabled and actually covers `bash`, it replaces the
+    // blanket shell deny regexes while keeping protectedRoots (dataDir), restrictToWorkspace, env
+    // allowlist and timeout caps. If `bash` is excluded via `toolClassifier.excludeTools`, keep
+    // `DEFAULT_SHELL_DENY_PATTERNS` active so shell calls never become unguarded.
+    ...(toolClassifierEnabled && toolClassifierCoversBash(config.toolClassifier)
+      ? { disableDefaultShellDenyPatterns: true }
+      : {}),
   } as const;
   const toolEnvironments: ToolEnvironments | undefined = toolsEnabled
     ? createToolEnvironments({

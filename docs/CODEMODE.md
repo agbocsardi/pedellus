@@ -151,7 +151,10 @@ before acquiring one of the two shared QuickJS worker slots, and every nested
 mutating or external tool call (`call.parent !== undefined`) is classified
 again with its evaluated concrete arguments, with any `"ask"` approval wait
 bounded against `codemode.timeoutSeconds` (default 60 s). Read-only nested
-tools (including `read` and `pi.codemode.models.classify`) bypass the gate.
+tools (such as `read`) bypass the gate by default unless opted in via
+`toolClassifier.includeTools` (and mutating tools or MCP prefixes can be
+skipped via `toolClassifier.excludeTools`); `pi.codemode.models.classify`
+always stays exempt to prevent classifier recursion.
 Absent `classifierModel`, classifiers are unavailable: the native nested tool is
 not registered, catalog discovery lists no classifier, and a script call fails
 without a model request. Naming a provider in `allowedModels`, `credentials` or
