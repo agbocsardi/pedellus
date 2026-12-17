@@ -200,6 +200,9 @@ export function resolveBackgroundModels(
   if (config.workspaceContext?.memory === "proactive" && startup.classifierGrant === undefined) {
     throw new StartupDiagnosticError("configInvalid", { detail: "workspaceContext.memory requires classifierModel in proactive mode" });
   }
+  if (config.toolClassifier?.enabled === true && startup.classifierGrant === undefined) {
+    throw new StartupDiagnosticError("configInvalid", { detail: "toolClassifier requires classifierModel" });
+  }
   let workerPreset: PinnedModelChoice | undefined;
   if (config.workers?.preset !== undefined) {
     const selected = presetCatalog.get(config.workers.preset);

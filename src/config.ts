@@ -208,6 +208,27 @@ export interface IdleRolloverConfig {
   readonly afterMinutes: number;
 }
 
+export interface ToolClassifierConfig {
+  /** Opt-in classifier-based tool-call safety gate (`allow` / `ask` / `reject`). Requires `classifierModel`. */
+  readonly enabled: boolean;
+  /** Per-call deadline for the classifier model request in seconds (default 15, range 1-60). */
+  readonly timeoutSeconds: number;
+  /** How long an `ask` verdict waits for owner approval in seconds (default 120, range 5-900). */
+  readonly approvalTtlSeconds: number;
+}
+
+export const TOOL_CLASSIFIER_DEFAULTS: Readonly<Omit<ToolClassifierConfig, "enabled">> = Object.freeze({
+  timeoutSeconds: 15,
+  approvalTtlSeconds: 120,
+});
+
+export const TOOL_CLASSIFIER_LIMITS = Object.freeze({
+  timeoutSecondsMin: 1,
+  timeoutSecondsMax: 60,
+  approvalTtlSecondsMin: 5,
+  approvalTtlSecondsMax: 900,
+});
+
 export interface ProactiveMemoryConfig {
   readonly timeoutMs?: number;
   readonly maxTopics?: number;
@@ -420,6 +441,12 @@ export interface PortConfig {
   toolSandbox?: "host" | "bwrap";
   /** Default true. False grants host-wide file/shell paths as the service user, except managed data. */
   restrictToWorkspace?: boolean;
+  /**
+   * Opt-in classifier-based tool-call safety gate (`allow` / `ask` / `reject`). Requires
+   * `classifierModel`. When enabled, replaces the blanket `DEFAULT_SHELL_DENY_PATTERNS` filter
+   * while preserving `protectedRoots` (`dataDir`), `restrictToWorkspace`, env allowlist and timeouts.
+   */
+  toolClassifier?: ToolClassifierConfig;
   /** Internal agent scheduling. Absent or disabled leaves the runtime without cron. */
   cron?: CronConfig;
   /**
@@ -748,6 +775,42 @@ function idleRolloverConfig(value: unknown): IdleRolloverConfig {
     throw new Error("idleRollover.afterMinutes must be an integer from 1 to 10080");
   }
   return Object.freeze({ afterMinutes: after });
+}
+
+function toolClassifierConfig(value: unknown): ToolClassifierConfig {
+  if (typeof value === "boolean") {
+    return Object.freeze({ enabled: value, ...TOOL_CLASSIFIER_DEFAULTS });
+  }
+  const raw = object(value, "toolClassifier");
+  rejectUnknownKeys(raw, ["enabled", "timeoutSeconds", "approvalTtlSeconds"], "toolClassifier");
+  if (typeof raw.enabled !== "boolean") throw new Error("toolClassifier.enabled must be a boolean");
+  let timeoutSeconds = TOOL_CLASSIFIER_DEFAULTS.timeoutSeconds;
+  if (raw.timeoutSeconds !== undefined) {
+    if (typeof raw.timeoutSeconds !== "number" || !Number.isSafeInteger(raw.timeoutSeconds)
+      || raw.timeoutSeconds < TOOL_CLASSIFIER_LIMITS.timeoutSecondsMin
+      || raw.timeoutSeconds > TOOL_CLASSIFIER_LIMITS.timeoutSecondsMax) {
+      throw new Error(
+        `toolClassifier.timeoutSeconds must be an integer from ${TOOL_CLASSIFIER_LIMITS.timeoutSecondsMin} to ${TOOL_CLASSIFIER_LIMITS.timeoutSecondsMax}`,
+      );
+    }
+    timeoutSeconds = raw.timeoutSeconds;
+  }
+  let approvalTtlSeconds = TOOL_CLASSIFIER_DEFAULTS.approvalTtlSeconds;
+  if (raw.approvalTtlSeconds !== undefined) {
+    if (typeof raw.approvalTtlSeconds !== "number" || !Number.isSafeInteger(raw.approvalTtlSeconds)
+      || raw.approvalTtlSeconds < TOOL_CLASSIFIER_LIMITS.approvalTtlSecondsMin
+      || raw.approvalTtlSeconds > TOOL_CLASSIFIER_LIMITS.approvalTtlSecondsMax) {
+      throw new Error(
+        `toolClassifier.approvalTtlSeconds must be an integer from ${TOOL_CLASSIFIER_LIMITS.approvalTtlSecondsMin} to ${TOOL_CLASSIFIER_LIMITS.approvalTtlSecondsMax}`,
+      );
+    }
+    approvalTtlSeconds = raw.approvalTtlSeconds;
+  }
+  return Object.freeze({
+    enabled: raw.enabled,
+    timeoutSeconds,
+    approvalTtlSeconds,
+  });
 }
 
 function proactiveMemoryConfig(value: unknown): Required<ProactiveMemoryConfig> {
@@ -1195,7 +1258,7 @@ function mediaConfig(value: unknown): MediaConfig {
 const TOP_LEVEL_KEYS = [
   "workspace", "dataDir", "followUpMode",
   "model", "allowedModels", "thinkingLevel", "classifierModel", "modelPresets", "modelPreset", "fallbackPreset",
-  "visionHandoff", "toolAllowlist", "toolTimeoutSeconds", "toolSandbox", "restrictToWorkspace", "extraAllowedDirs", "bwrapPath",
+  "visionHandoff", "toolAllowlist", "toolTimeoutSeconds", "toolSandbox", "restrictToWorkspace", "toolClassifier", "extraAllowedDirs", "bwrapPath",
   "workspaceContext", "mcp", "cron", "workers", "codemode", "digest", "media", "episodeSummary", "idleRollover", "proactiveMemory",
   "credentials", "providers", "web", "telegram", "discord", "app",
 ] as const;
@@ -1292,6 +1355,12 @@ export function parseConfig(value: unknown, baseDir = process.cwd()): PortConfig
       throw new Error("restrictToWorkspace: false requires the host shell, not bwrap");
     }
     config.restrictToWorkspace = raw.restrictToWorkspace;
+  }
+  if (raw.toolClassifier !== undefined) {
+    config.toolClassifier = toolClassifierConfig(raw.toolClassifier);
+    if (config.toolClassifier.enabled && classifierModel === undefined) {
+      throw new Error("toolClassifier requires classifierModel");
+    }
   }
   if (raw.workspaceContext !== undefined) {
     config.workspaceContext = workspaceContextConfig(raw.workspaceContext);

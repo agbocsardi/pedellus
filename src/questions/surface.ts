@@ -26,6 +26,19 @@ export interface AskOwnerSurface {
    * an ambiguous external outcome throws AskDeliveryUnknown and is quarantined, never resent.
    */
   deliverQuestion(sessionKey: string, question: AskQuestionView, context: Context): Promise<void>;
+  /**
+   * Whether this surface can resolve an in-flight approval (such as a tool-call safety prompt or
+   * MCP form elicitation) without spawning a redundant follow-up turn. Defaults to `true` when
+   * omitted; text-only surfaces without an inline resolution path (such as the local CLI) set
+   * `false` so in-flight approvals fail closed instead of hanging until TTL expiry.
+   */
+  readonly supportsInlineApproval?: boolean;
+  /**
+   * Optional best-effort hook invoked after an in-flight approval settles without an owner tap
+   * (timeout, abort or shutdown cancellation) so surfaces that project question state (such as
+   * the app channel) can publish the terminal state immediately.
+   */
+  onQuestionSettled?(sessionKey: string, questionId: string, context: Context): Promise<void>;
 }
 
 export interface AskSurfaceRegistry {

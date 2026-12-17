@@ -16,12 +16,14 @@ export {
   markQuestionDelivered,
   markQuestionDeliveryFailed,
   markQuestionDeliveryUnknown,
+  matchTypedOptionChoice,
   normalizeAskInput,
   parseQuestionCallback,
   pendingQuestionViews,
   questionCallbackData,
   questionView,
   renderQuestionText,
+  sanitizeAskText,
   validAskQuestionView,
   validQuestionRecord,
   type AskClaimResult,
@@ -40,3 +42,12 @@ export {
   type AskSurfaceRegistry,
 } from "./surface.js";
 export { createAskUserTool, type AskUserToolOptions } from "./tool.js";
+export {
+  OWNER_APPROVAL_DEFAULT_TTL_SECONDS,
+  createOwnerApprovalBroker,
+  type OwnerApprovalBroker,
+  type OwnerApprovalBrokerOptions,
+  type OwnerApprovalOption,
+  type OwnerApprovalOutcome,
+  type OwnerApprovalRequest,
+} from "./approval.js";

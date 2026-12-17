@@ -20,6 +20,8 @@ export interface ToolEnvironmentOptions {
   readonly sandbox?: "host" | "bwrap";
   /** Absolute trusted Bubblewrap executable used when `sandbox` is "bwrap". */
   readonly bwrapPath?: string;
+  /** Disable `DEFAULT_SHELL_DENY_PATTERNS` when the tool-call safety classifier is enabled. */
+  readonly disableDefaultShellDenyPatterns?: boolean;
 }
 
 export interface ToolEnvironments {
@@ -55,6 +57,7 @@ export function createToolEnvironments(options: ToolEnvironmentOptions): ToolEnv
             restrictToWorkspace: !hostAccess,
             ...(hostAccess ? { environment: { HOME: homedir() } } : {}),
             ...(options.timeoutSeconds === undefined ? {} : { timeoutSeconds: options.timeoutSeconds }),
+            ...(options.disableDefaultShellDenyPatterns === true ? { disableDefaultDenyPatterns: true } : {}),
           },
           ...(shellSandbox === undefined ? {} : { shellSandbox }),
         });

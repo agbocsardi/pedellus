@@ -17,17 +17,11 @@ import type { ConversationId, ToolExecutionApi } from "@earendil-works/pi-durabl
 import {
   ASK_OPTION_IDS,
   ASK_USER_LIMITS,
-  AskQuestionsDoc,
-  admitQuestionRecords,
-  buildQuestionRecords,
-  markQuestionDelivered,
-  markQuestionDeliveryFailed,
-  markQuestionDeliveryUnknown,
-  questionView,
   sanitizeAskText,
   type AskOptionId,
 } from "../questions/ask.js";
-import { AskDeliveryUnknown, type AskSurfaceRegistry } from "../questions/surface.js";
+import { createOwnerApprovalBroker, type OwnerApprovalBroker } from "../questions/approval.js";
+import type { AskSurfaceRegistry } from "../questions/surface.js";
 
 export const MCP_ELICITATION_PROTOCOL_VERSION = "2026-07-28";
 export const MCP_ELICITATION_MAX_ROUNDS = 3;
@@ -74,12 +68,18 @@ export interface McpElicitationBroker {
   close(): void;
 }
 
-export interface McpElicitationBrokerOptions {
-  readonly surfaces: AskSurfaceRegistry;
-  readonly sessionKeyFor: (conversationId: ConversationId) => string | undefined;
-  readonly isAuthorizedChat: (conversationId: ConversationId) => boolean;
-  readonly ttlSeconds?: number;
-}
+export type McpElicitationBrokerOptions =
+  | {
+    /** Shared gateway approval broker; reused with the tool-call classifier. */
+    readonly approval: OwnerApprovalBroker;
+    readonly ttlSeconds?: number;
+  }
+  | {
+    readonly surfaces: AskSurfaceRegistry;
+    readonly sessionKeyFor: (conversationId: ConversationId) => string | undefined;
+    readonly isAuthorizedChat: (conversationId: ConversationId) => boolean;
+    readonly ttlSeconds?: number;
+  };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -247,7 +247,8 @@ function formatElicitationQuestion(prompt: McpFormElicitationPrompt): string {
 }
 
 /**
- * Coordinates in-flight MCP form elicitations with Pedellus's owner-question surfaces.
+ * Coordinates in-flight MCP form elicitations with Pedellus's owner-question surfaces via the
+ * shared {@link OwnerApprovalBroker}.
  *
  * A waiting elicitation renders as a standard question card with buttons on the calling chat's
  * active surface. Tapping a button resolves the waiter in place and tells the channel not to
@@ -255,114 +256,38 @@ function formatElicitationQuestion(prompt: McpFormElicitationPrompt): string {
  */
 export function createMcpElicitationBroker(options: McpElicitationBrokerOptions): McpElicitationBroker {
   const ttlSeconds = options.ttlSeconds ?? MCP_ELICITATION_TTL_SECONDS;
-  const waiters = new Map<string, (optionId: AskOptionId | undefined) => void>();
-  let closed = false;
-
-  const cancelRecord = async (api: ToolExecutionApi, questionId: string, context: Context): Promise<void> => {
-    await api.commit(async (tx) => {
-      const doc = await tx.doc(AskQuestionsDoc, api.conversationId);
-      const record = doc.questions.find((item) => item.id === questionId);
-      if (record !== undefined && record.status === "pending") {
-        record.status = "cancelled";
-      }
-    }, context).catch(() => undefined);
-  };
+  const ownsApproval = !("approval" in options);
+  const approval: OwnerApprovalBroker = "approval" in options
+    ? options.approval
+    : createOwnerApprovalBroker({
+        surfaces: options.surfaces,
+        sessionKeyFor: options.sessionKeyFor,
+        isAuthorizedChat: options.isAuthorizedChat,
+        defaultTtlSeconds: ttlSeconds,
+      });
 
   return {
     isPending(questionId: string): boolean {
-      return waiters.has(questionId);
+      return approval.isPending(questionId);
     },
     resolve(questionId: string, optionId: AskOptionId): boolean {
-      const settle = waiters.get(questionId);
-      if (settle === undefined) return false;
-      waiters.delete(questionId);
-      settle(optionId);
-      return true;
+      return approval.resolve(questionId, optionId);
     },
     close(): void {
-      if (closed) return;
-      closed = true;
-      for (const settle of waiters.values()) settle(undefined);
-      waiters.clear();
+      if (ownsApproval) approval.close();
     },
     async handle(prompt, api, context): Promise<McpElicitationResponse> {
-      if (closed || context.abortSignal?.aborted) return { action: "cancel" };
-      if (!options.isAuthorizedChat(api.conversationId)) return { action: "cancel" };
-      const sessionKey = options.sessionKeyFor(api.conversationId);
-      if (sessionKey === undefined) return { action: "cancel" };
-      const surface = options.surfaces.surfaceFor(sessionKey);
-      if (surface === undefined) return { action: "cancel" };
-
-      const now = api.now();
-      const [record] = buildQuestionRecords({
-        questions: [{
-          question: formatElicitationQuestion(prompt),
-          options: uniqueOptionLabels(prompt.options),
-        }],
-        sessionKey,
+      const outcome = await approval.request({
+        conversationId: api.conversationId,
         taskId: Math.max(1, Number(api.taskId) || 1),
-        nowMs: now,
+        question: formatElicitationQuestion(prompt),
+        options: uniqueOptionLabels(prompt.options),
         ttlSeconds,
-      });
-      if (record === undefined) return { action: "cancel" };
-
-      const admission = await api.commit(async (tx) => {
-        const doc = await tx.doc(AskQuestionsDoc, api.conversationId);
-        return admitQuestionRecords(doc, [record], now);
-      }, context).catch(() => "invalid" as const);
-      if (admission !== "admitted") return { action: "cancel" };
-
-      let resolveTap!: (optionId: AskOptionId | undefined) => void;
-      const tapped = new Promise<AskOptionId | undefined>((resolve) => {
-        resolveTap = resolve;
-      });
-      waiters.set(record.id, resolveTap);
-
-      try {
-        await surface.deliverQuestion(sessionKey, questionView(record), context);
-      } catch (error) {
-        waiters.delete(record.id);
-        await api.commit(async (tx) => {
-          const doc = await tx.doc(AskQuestionsDoc, api.conversationId);
-          if (error instanceof AskDeliveryUnknown) markQuestionDeliveryUnknown(doc, record.id);
-          else markQuestionDeliveryFailed(doc, [record.id]);
-        }, context).catch(() => undefined);
-        return { action: "cancel" };
-      }
-
-      await api.commit(async (tx) => {
-        markQuestionDelivered(await tx.doc(AskQuestionsDoc, api.conversationId), [record.id]);
-      }, context).catch(() => undefined);
-
-      const abortSignal = context.abortSignal;
-      const onAbort = (): void => {
-        const settle = waiters.get(record.id);
-        if (settle === undefined) return;
-        waiters.delete(record.id);
-        settle(undefined);
-      };
-      if (abortSignal?.aborted) {
-        onAbort();
-      } else {
-        abortSignal?.addEventListener("abort", onAbort, { once: true });
-      }
-      const timer = setTimeout(onAbort, ttlSeconds * 1_000);
-      timer.unref?.();
-
-      let chosen: AskOptionId | undefined;
-      try {
-        chosen = await tapped;
-      } finally {
-        clearTimeout(timer);
-        abortSignal?.removeEventListener("abort", onAbort);
-        waiters.delete(record.id);
-      }
-
-      if (chosen === undefined) {
-        await cancelRecord(api, record.id, context);
-        return { action: "cancel" };
-      }
-      const index = ASK_OPTION_IDS.indexOf(chosen);
+        commit: (fn, ctx) => api.commit(fn, ctx),
+        now: () => api.now(),
+      }, context);
+      if (outcome.status !== "answered") return { action: "cancel" };
+      const index = ASK_OPTION_IDS.indexOf(outcome.optionId);
       const selected = index >= 0 ? prompt.options[index] : undefined;
       if (selected === undefined) return { action: "cancel" };
       return {

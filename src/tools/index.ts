@@ -15,3 +15,18 @@ export {
   type ToolEnvironmentOptions,
   type ToolEnvironments,
 } from "./environment.js";
+export {
+  TOOL_CATEGORY_CRITERIA,
+  TOOL_CATEGORY_LABELS,
+  TOOL_VERDICT_CRITERIA,
+  createToolClassifierExtension,
+  effectiveApprovalTtlMs,
+  formatApprovalPrompt,
+  isExemptReadOnlyToolCall,
+  selectToolSafetyDecision,
+  summarizeToolArguments,
+  toolSafetyQuestions,
+  type ToolClassifierExtensionOptions,
+  type ToolSafetyDecision,
+  type ToolSafetyVerdict,
+} from "./classifier.js";

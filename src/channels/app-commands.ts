@@ -551,7 +551,9 @@ export function createAppCommands(options: AppCommandsOptions): AppCommands {
           }
           return;
         }
-        if (gateway.isPendingMcpElicitation?.(questionId) === true) {
+        const isPendingInline = (id: string): boolean =>
+          gateway.isPendingApproval?.(id) === true || gateway.isPendingMcpElicitation?.(id) === true;
+        if (isPendingInline(questionId)) {
           elicitationOption = claim.result.optionId;
           accepted = true;
           return;
@@ -576,7 +578,8 @@ export function createAppCommands(options: AppCommandsOptions): AppCommands {
     }
     if (blocked !== undefined) return sendError(blocked);
     if (elicitationOption !== undefined) {
-      gateway.resolveMcpElicitation?.(questionId, elicitationOption);
+      const resolveInline = gateway.resolveApproval ?? gateway.resolveMcpElicitation;
+      resolveInline?.(questionId, elicitationOption);
     }
     // The reply precedes the state event; the app still treats the card as answered only once the
     // `question` event arrives (protocol v2, "Owner questions").
@@ -805,9 +808,11 @@ export function createAppCommands(options: AppCommandsOptions): AppCommands {
         if (answerConversation !== undefined) {
           const questions = await tx.doc(AskQuestionsDoc, answerConversation.id);
           // The read repairs a delivery mark lost in a crash before the claim, so a live open card
-          // can be answered by typing as well as by tapping.
+          // can be answered by typing as well as by tapping. Leave live inline approvals for taps.
           publishQuestionEvents(doc, questions, thread, atMs);
-          claimTypedQuestionAnswer(questions, sessionForThread(thread), text, atMs);
+          claimTypedQuestionAnswer(questions, sessionForThread(thread), text, atMs, {
+            skip: (id) => gateway.isPendingApproval?.(id) === true || gateway.isPendingMcpElicitation?.(id) === true,
+          });
           publishQuestionEvents(doc, questions, thread, atMs);
         }
       });

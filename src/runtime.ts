@@ -55,7 +55,13 @@ import {
   createAppThreadRuntime,
   snapshotSlotsUsed,
 } from "./channels/app-runtime.js";
-import { ASK_USER_TOOL_NAME, createAskSurfaceRegistry, createAskUserTool } from "./questions/index.js";
+import {
+  ASK_USER_TOOL_NAME,
+  createAskSurfaceRegistry,
+  createAskUserTool,
+  createOwnerApprovalBroker,
+  type OwnerApprovalBroker,
+} from "./questions/index.js";
 import { encodedSessionKey, chatScopeMessage, isChatSessionKey, type HistoryChatSession } from "./history/scope.js";
 import { parseToolTimeoutSeconds, type PortConfig } from "./config.js";
 import { createVisionHandoffExtension } from "./media/vision-hook.js";
@@ -82,6 +88,7 @@ import {
 } from "./mcp/index.js";
 import {
   CLASSIFIER_MODEL_TOOL_NAME,
+  CODEMODE_BUDGETS,
   CODEMODE_TOOL_NAME,
   createCodeModeIntegration,
   type CodeModeIntegration,
@@ -99,6 +106,7 @@ import {
   CODING_TOOL_NAMES,
   ConfigToolCaptureDoc,
   createCodingToolExtension,
+  createToolClassifierExtension,
   createToolEnvironments,
   type CodingToolName,
   type ToolEnvironments,
@@ -305,6 +313,32 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
     return harnessRef.current;
   };
   const sessionKeyFor = (id: ConversationId) => registry.sessionKeyFor(id);
+  // Shared in-flight owner approval broker reused by MCP form elicitation and the tool-call
+  // safety classifier. Uses the open harness for commits because `beforeTool` hooks are read-only.
+  const ownerApproval: OwnerApprovalBroker = createOwnerApprovalBroker({
+    surfaces: askSurfaces,
+    sessionKeyFor,
+    isAuthorizedChat: (id: ConversationId) => registry.isChat(id),
+    commit: async (conversationId, fn, ctx) => {
+      const conversation = await openHarness().conversation(conversationId, ctx);
+      if (conversation === undefined) throw new Error("Conversation not found");
+      return conversation.commit(fn, ctx);
+    },
+    now,
+  });
+  const toolClassifierEnabled = config.toolClassifier?.enabled === true;
+  const toolClassifierExtension: Extension | undefined = toolClassifierEnabled && classifierGrant !== undefined
+    ? createToolClassifierExtension({
+        classifier: classifierGrant,
+        approval: ownerApproval,
+        timeoutMs: options.toolClassifier?.timeoutMs ?? config.toolClassifier!.timeoutSeconds * 1_000,
+        approvalTtlMs: options.toolClassifier?.approvalTtlMs ?? config.toolClassifier!.approvalTtlSeconds * 1_000,
+        codeModeTimeoutMs: codeModeConfig?.timeoutSeconds === undefined
+          ? CODEMODE_BUDGETS.timeoutMs
+          : codeModeConfig.timeoutSeconds * 1_000,
+        restrictToWorkspace: config.restrictToWorkspace !== false,
+      })
+    : undefined;
 
   // Channel capabilities exist only while their channel is configured; each running adapter attaches
   // its live host, and the policy offers each tool only in a mapped chat of that channel.
@@ -401,6 +435,9 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
     sandbox: config.toolSandbox ?? "host",
     ...(config.bwrapPath === undefined ? {} : { bwrapPath: config.bwrapPath }),
     ...(toolTimeoutSeconds === undefined ? {} : { timeoutSeconds: toolTimeoutSeconds }),
+    // When the tool-call safety classifier is enabled, it replaces the blanket shell deny regexes
+    // while keeping protectedRoots (dataDir), restrictToWorkspace, env allowlist and timeout caps.
+    ...(toolClassifierEnabled ? { disableDefaultShellDenyPatterns: true } : {}),
   } as const;
   const toolEnvironments: ToolEnvironments | undefined = toolsEnabled
     ? createToolEnvironments({
@@ -479,6 +516,7 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
       ...(discordHistoryTool === undefined ? {} : { discordHistory: discordHistoryTool }),
       ...(skillTool === undefined ? {} : { skill: skillTool }),
       digestScope: digestScopeExtension,
+      ...(toolClassifierExtension === undefined ? {} : { toolClassifier: toolClassifierExtension }),
       live: {
         mcp: () => mcpRef.current,
         codeMode: () => codeModeRef.current,
@@ -741,6 +779,8 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
     memoryTools,
     askSurfaces,
     askUserTool,
+    ownerApproval,
+    toolClassifierExtension,
     telegramActions,
     telegramTool,
     discordHistory,
@@ -837,8 +877,9 @@ async function teardownRuntime(
       reportFailure(error, "gateway.close.runtime");
     }
   };
-  // An MCP login waiting for its browser callback is stopped first: it must not reach a closed
-  // Harness, and it must not store a grant while this process is tearing down.
+  // Stop waiting owner approvals (tool classifier and MCP elicitation) and MCP logins first:
+  // they must not reach a closed Harness or store a grant while this process is tearing down.
+  await close(() => capabilities.ownerApproval.close());
   await close(() => mcpElicitationRef.current?.close());
   await close(() => mcpAdminRef.current?.close());
   await close(() => runtime.idleRollover?.close());
@@ -880,7 +921,7 @@ async function openAndRestore(
     cronEnabled, mcpConfig, mcpConfigured, mcpSurfaces, codeModeConfig, codeModeEnabled, askSurfaces,
     toolRegistrations, toolEnvironments, environmentFor, cronHost, memoryDigest, digestScopeExtension,
     visionExtension, proactiveMemoryExtension, toolExtension, skillTool, memoryTools, telegramTool,
-    appTool, discordHistoryTool, askUserTool, webTool, workerFoundation, workerTool,
+    appTool, discordHistoryTool, askUserTool, ownerApproval, toolClassifierExtension, webTool, workerFoundation, workerTool,
     extensionsPolicy, toolFilterFor, applyConversationPolicy, refreshMcpConversationPolicy, sessionKeyFor,
     mcpRef, codeModeRef, mcpAdminRef, mcpActivationRef, digestSourceRef, mappedChatsRef, mappedIdRef,
     preparedGenerationModels, harnessRef,
@@ -905,9 +946,7 @@ async function openAndRestore(
   // under the canonical data directory beside the private credential store (see MCP.md).
   const mcpDataDir = startup.credentialStoreDir ?? config.dataDir;
   const mcpElicitation = createMcpElicitationBroker({
-    surfaces: askSurfaces,
-    sessionKeyFor,
-    isAuthorizedChat: (id: ConversationId) => registry.isChat(id),
+    approval: ownerApproval,
   });
   mcpElicitationRef.current = mcpElicitation;
   const mcpIntegration = (next: McpConfig) => createMcpIntegration({
@@ -988,6 +1027,7 @@ async function openAndRestore(
     discordHistoryTool?.extension, webTool?.extension, cronHost?.foundation.extension, cronHost?.tool.extension,
     workerFoundation?.extension, workerTool?.extension, authority.workerCapabilityExtension,
     authority.scheduledRunCapabilityExtension, memoryDigest.extension, digestScopeExtension,
+    toolClassifierExtension,
   ]) {
     if (extension !== undefined) registry_.install(extension);
   }
@@ -1169,11 +1209,11 @@ async function startBackgroundHosts(
   const {
     config, registry, modelHost, contextHost, workerFoundation, cronHost, memoryDigest, cronRoutes,
     toolFilterFor, extensionsPolicy, applyConversationPolicy, classifierGrant, now,
-    telegramActions, discordHistory, appConsole, appActions, askSurfaces,
+    telegramActions, discordHistory, appConsole, appActions, askSurfaces, ownerApproval,
     mcpRef, mcpAdminRef, mcpSurfaces, memoryServiceRef, appMainRef,
   } = capabilities;
   const { visionHandoff } = capabilities.background;
-  const { harness: openedHarness, root, sessions, history, episodeSummaries, mcpElicitation } = opened;
+  const { harness: openedHarness, root, sessions, history, episodeSummaries } = opened;
   const { mappedChatSessions, existingConversationFor, mappedConversationId, chatConversationIdFor } = sessions;
   const appTasks = createAppTaskRuntime({
     harness: openedHarness,
@@ -1237,9 +1277,12 @@ async function startBackgroundHosts(
     beforeOwnerInput: async (sessionKey, conversationId, content, ctx) =>
       runtime.idleRollover?.beforeOwnerInput(sessionKey, conversationId, content, ctx),
     askSurfaces,
-    isPendingMcpElicitation: (questionId: string) => mcpElicitation.isPending(questionId),
+    isPendingApproval: (questionId: string) => ownerApproval.isPending(questionId),
+    resolveApproval: (questionId: string, optionId: "a" | "b" | "c" | "d") =>
+      ownerApproval.resolve(questionId, optionId),
+    isPendingMcpElicitation: (questionId: string) => ownerApproval.isPending(questionId),
     resolveMcpElicitation: (questionId: string, optionId: "a" | "b" | "c" | "d") =>
-      mcpElicitation.resolve(questionId, optionId),
+      ownerApproval.resolve(questionId, optionId),
     get mcp() {
       return mcpRef.current === undefined ? undefined : { servers: mcpRef.current.status };
     },

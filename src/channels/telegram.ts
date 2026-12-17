@@ -450,6 +450,7 @@ export async function runTelegram(
     },
   });
   detachAskSurface = gateway.askSurfaces?.attach({
+    supportsInlineApproval: true,
     owns: (sessionKey) => ingress.ownerChat(sessionKey) !== undefined,
     async deliverQuestion(sessionKey, question) {
       const owner = ingress.ownerChat(sessionKey);

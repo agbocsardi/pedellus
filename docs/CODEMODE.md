@@ -141,9 +141,17 @@ capability:
 ```
 
 The host also uses the same configured model, outside Code Mode and without
-granting any script or tool, for the idle-rollover continuation check (README) and
-[proactive memory hints](./MEMORY_CONTEXT.md#proactive-hints), and for
-[cron classifier decision trees](./CRON.md#classifier-decision-trees).
+granting any script or tool, for the idle-rollover continuation check (README),
+[proactive memory hints](./MEMORY_CONTEXT.md#proactive-hints),
+[cron classifier decision trees](./CRON.md#classifier-decision-trees), and the
+opt-in [tool-call safety gate](./TOOLS.md#classifier-tool-call-safety-gate).
+When `toolClassifier` is enabled, Code Mode runs under two-tier safety
+classification: the outer `codemode` script is classified in `beforeTool`
+before acquiring one of the two shared QuickJS worker slots, and every nested
+mutating or external tool call (`call.parent !== undefined`) is classified
+again with its evaluated concrete arguments, with any `"ask"` approval wait
+bounded against `codemode.timeoutSeconds` (default 60 s). Read-only nested
+tools (including `read` and `pi.codemode.models.classify`) bypass the gate.
 Absent `classifierModel`, classifiers are unavailable: the native nested tool is
 not registered, catalog discovery lists no classifier, and a script call fails
 without a model request. Naming a provider in `allowedModels`, `credentials` or

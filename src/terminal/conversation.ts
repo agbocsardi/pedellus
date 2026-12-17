@@ -353,6 +353,8 @@ export function inProcessTerminalConversation(
     readonly harness: Pick<Harness, "submission"> & Partial<Pick<Harness, "snapshot">>;
     /** Decides a prepared idle rollover just before the owner input is submitted. */
     readonly beforeInput?: (content: TerminalInput, context: Context) => Promise<void>;
+    /** Leave live in-flight approvals untouched when claiming typed `ask_user` answers. */
+    readonly skipQuestionClaim?: (questionId: string) => boolean;
   },
 ): TerminalConversation {
   /** Native submissions this surface admitted, oldest first. */
@@ -393,7 +395,9 @@ export function inProcessTerminalConversation(
       const submission = owner !== undefined && typeof content === "string"
         ? await owner.harness.submission(await conversation.commit(async (tx) => {
             const id = await conversation.submit(tx, draft);
-            claimTypedQuestionAnswer(await tx.doc(AskQuestionsDoc, conversation.id), owner.sessionKey, content, Date.now());
+            claimTypedQuestionAnswer(await tx.doc(AskQuestionsDoc, conversation.id), owner.sessionKey, content, Date.now(), {
+              ...(owner.skipQuestionClaim === undefined ? {} : { skip: owner.skipQuestionClaim }),
+            });
             return id;
           }, context), context)
         : await conversation.submit(draft, context);

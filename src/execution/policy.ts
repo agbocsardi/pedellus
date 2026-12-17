@@ -75,6 +75,12 @@ export interface ShellPolicyOptions {
 	allowPatterns?: readonly string[];
 	/** Extra deny patterns appended to the ported defaults. */
 	denyPatterns?: readonly string[];
+	/**
+	 * Omit `DEFAULT_SHELL_DENY_PATTERNS` when a host tool-call safety classifier gates shell
+	 * execution instead. Explicit `denyPatterns`, `allowPatterns`, `protectedRoots` (`dataDir`),
+	 * `restrictToWorkspace`, the environment allowlist and timeout caps remain strictly enforced.
+	 */
+	disableDefaultDenyPatterns?: boolean;
 	/** Explicit values every backend applies, including a sandbox's fixed HOME/PATH/TMPDIR/LANG. */
 	environment?: Readonly<Record<string, string>>;
 	/** Source for `allowedEnvKeys`; defaults to `process.env`. Resolved by the owning process, not by shell text. */
@@ -320,7 +326,8 @@ export function createExecutionPolicy(options: ExecutionPolicyOptions): Executio
 		if (value !== undefined) allowedEnvironment[key] = value;
 	}
 	const allowPatterns = (shell.allowPatterns ?? []).map(escapePattern);
-	const denyPatterns = [...DEFAULT_SHELL_DENY_PATTERNS, ...(shell.denyPatterns ?? [])].map(
+	const baseDenyPatterns = shell.disableDefaultDenyPatterns === true ? [] : DEFAULT_SHELL_DENY_PATTERNS;
+	const denyPatterns = [...baseDenyPatterns, ...(shell.denyPatterns ?? [])].map(
 		(pattern) => new RegExp(pattern),
 	);
 

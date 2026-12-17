@@ -139,6 +139,14 @@ export interface OpenGatewayOptions {
   readonly memoryDigest?: {
     readonly turnTimeoutMs?: number;
   };
+  /**
+   * Host test seam for the opt-in tool-call safety classifier: overrides the millisecond deadlines
+   * only when `config.toolClassifier.enabled` is true. Never enables the classifier by itself.
+   */
+  readonly toolClassifier?: {
+    readonly timeoutMs?: number;
+    readonly approvalTtlMs?: number;
+  };
 }
 
 /** MCP servers configured for this open, with their connection state at the last read. */
@@ -290,6 +298,10 @@ export interface Gateway {
    * never to another chat or a sibling attachment.
    */
   readonly askSurfaces?: AskSurfaceRegistry;
+  /** True while `questionId` belongs to a live in-flight owner approval (tool classifier or MCP elicitation). */
+  isPendingApproval?(questionId: string): boolean;
+  /** Resolve a live in-flight owner approval from a claimed choice; returns true when consumed. */
+  resolveApproval?(questionId: string, optionId: "a" | "b" | "c" | "d"): boolean;
   /** True while `questionId` belongs to a live in-flight MCP form elicitation waiting for a tap. */
   isPendingMcpElicitation?(questionId: string): boolean;
   /** Resolve a live MCP form elicitation from a claimed question tap; returns true when consumed. */

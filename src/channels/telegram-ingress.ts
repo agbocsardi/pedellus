@@ -587,8 +587,9 @@ export function createTelegramIngress(options: TelegramIngressOptions): Telegram
         sessionKey,
         nowMs: Date.now(),
       }).result;
-      const isElicitation = claim.status === "accepted"
-        && session.gateway.isPendingMcpElicitation?.(parsed.questionId) === true;
+      const isPendingInline = (id: string): boolean =>
+        session.gateway.isPendingApproval?.(id) === true || session.gateway.isPendingMcpElicitation?.(id) === true;
+      const isElicitation = claim.status === "accepted" && isPendingInline(parsed.questionId);
       if (claim.status === "accepted" && !isElicitation && !doc.pending.some((entry) => entry.updateId === update.update_id)) {
         if (doc.pending.length >= MAX_ADMITTED) throw new Error("Telegram durable output queue is full");
         doc.pending.push({
@@ -604,7 +605,8 @@ export function createTelegramIngress(options: TelegramIngressOptions): Telegram
       return { claim, isElicitation };
     }, session.context);
     if (committed.isElicitation && committed.claim.status === "accepted") {
-      session.gateway.resolveMcpElicitation?.(parsed.questionId, committed.claim.optionId);
+      const resolveInline = session.gateway.resolveApproval ?? session.gateway.resolveMcpElicitation;
+      resolveInline?.(parsed.questionId, committed.claim.optionId);
     }
     await acknowledgeCallback(query, claimOutcomeText(committed.claim));
     if (committed.claim.status !== "invalid" && committed.claim.status !== "stale") {
@@ -749,7 +751,9 @@ export function createTelegramIngress(options: TelegramIngressOptions): Telegram
         // Reactions and a typed question answer settle with this exact durable admission.
         const reactions = takeReactionContextText(doc.reactionContext, message.chat.id, observedAtMs);
         if (answerConversation !== undefined) {
-          claimTypedQuestionAnswer(await tx.doc(AskQuestionsDoc, answerConversation.id), sessionKey, message.text!, observedAtMs);
+          claimTypedQuestionAnswer(await tx.doc(AskQuestionsDoc, answerConversation.id), sessionKey, message.text!, observedAtMs, {
+            skip: (id) => session.gateway.isPendingApproval?.(id) === true || session.gateway.isPendingMcpElicitation?.(id) === true,
+          });
         }
         doc.pending.push({
           updateId: update.update_id,

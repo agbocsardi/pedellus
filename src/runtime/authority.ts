@@ -281,6 +281,8 @@ export interface AuthorityCapabilities {
   readonly discordHistory?: { readonly extension: Extension };
   readonly skill?: { readonly extension: Extension };
   readonly digestScope: Extension;
+  /** Optional classifier-based tool-call safety gate; always selected last so authority hooks run first. */
+  readonly toolClassifier?: Extension;
   /** Late-bound: created after this policy, or replaced by a live MCP change. */
   readonly live: {
     readonly mcp: () => McpIntegration | undefined;
@@ -521,6 +523,9 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
     if (cron !== undefined && chat && registry.cronOwner(id) !== undefined) selected.push(cron.foundation, cron.tool.extension);
     const worker = live.worker();
     if (worker !== undefined && chat && registry.isWorkerSpawner(id)) selected.push(worker.extension);
+    // Tool-call safety classification always runs last, after every authority and scope hook,
+    // so unauthorized tool calls are rejected before spending a classifier request.
+    if (caps.toolClassifier !== undefined) selected.push(caps.toolClassifier);
     return { extensions: selected };
   };
 

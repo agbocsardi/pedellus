@@ -1475,6 +1475,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
   // so the append is definite and needs none of Telegram's external-send fencing. Only a mapped,
   // open thread is owned; an archived thread has no surface, and the tool then admits nothing.
   const detachAskSurface = gateway.askSurfaces?.attach({
+    supportsInlineApproval: true,
     owns(sessionKey) {
       const target = threadForSession(sessionKey);
       return target !== undefined && openThread(state, target);
@@ -1502,6 +1503,11 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       } catch {
         // A closed socket is replaced by its own reconnect and replay.
       }
+    },
+    async onQuestionSettled(sessionKey) {
+      const target = threadForSession(sessionKey);
+      if (target === undefined || !openThread(state, target)) return;
+      await reconcileThreadQuestions(target);
     },
   });
   // The MCP login owner surface for this adapter's open app threads. The one-time URL leaves as a

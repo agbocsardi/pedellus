@@ -3,6 +3,8 @@ export {
   parseConfig,
   CUSTOM_PROVIDER_APIS,
   FOLLOW_UP_MODES,
+  TOOL_CLASSIFIER_DEFAULTS,
+  TOOL_CLASSIFIER_LIMITS,
   type CredentialProvider,
   type CustomModelConfig,
   type CustomProviderApi,
@@ -10,6 +12,7 @@ export {
   type FollowUpMode,
   type ModelReference,
   type PortConfig,
+  type ToolClassifierConfig,
   type WorkspaceSkillsConfig,
 } from "./config.js";
 export {
@@ -66,6 +69,7 @@ export {
   claimQuestionAnswer,
   createAskSurfaceRegistry,
   createAskUserTool,
+  createOwnerApprovalBroker,
   parseQuestionCallback,
   pendingQuestionViews,
   questionCallbackData,
@@ -74,6 +78,9 @@ export {
   type AskQuestionRecord,
   type AskQuestionView,
   type AskSurfaceRegistry,
+  type OwnerApprovalBroker,
+  type OwnerApprovalOutcome,
+  type OwnerApprovalRequest,
 } from "./questions/index.js";
 export {
   openGateway,

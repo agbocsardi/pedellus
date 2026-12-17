@@ -1,0 +1,640 @@
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
+import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
+import { typesafeProvider } from "../node_modules/@earendil-works/pi-ai/dist/providers/typesafe.js";
+import { parseConfig, TOOL_CLASSIFIER_DEFAULTS } from "../dist/config.js";
+import { runDoctor } from "../dist/doctor/index.js";
+import { createExecutionPolicy } from "../dist/execution/policy.js";
+import { modelReloadCompatibility } from "../dist/model-reload.js";
+import {
+  AskQuestionsDoc,
+  admitQuestionRecords,
+  buildQuestionRecords,
+  claimTypedQuestionAnswer,
+  markQuestionDelivered,
+  matchTypedOptionChoice,
+} from "../dist/questions/index.js";
+import { openGateway } from "../dist/runtime.js";
+import { effectiveApprovalTtlMs } from "../dist/tools/index.js";
+
+const BASE = {
+  workspace: "/workspace",
+  dataDir: "/store",
+  model: { provider: "fixture", modelId: "chat" },
+};
+const CLASSIFIER = { provider: "typesafe", modelId: "jev-latest" };
+const SESSION = "telegram:11:chat:701";
+const toolCalls = (...calls) => fauxAssistantMessage(calls, { stopReason: "toolUse" });
+
+function verdictAnswer(verdict, category = "routine", stopReason = "stop") {
+  return {
+    stopReason,
+    answers: {
+      verdict: {
+        type: "choice",
+        choice: verdict,
+        confidence: 0.99,
+        probabilities: { allow: verdict === "allow" ? 0.99 : 0.005, ask: verdict === "ask" ? 0.99 : 0.005, reject: verdict === "reject" ? 0.99 : 0.005 },
+      },
+      category: {
+        type: "choice",
+        choice: category,
+        confidence: 0.95,
+        probabilities: { [category]: 0.95 },
+      },
+    },
+  };
+}
+
+function toolResultTexts(messages) {
+  return messages
+    .filter((message) => message.role === "toolResult")
+    .map((message) => (typeof message.content === "string"
+      ? message.content
+      : message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n")));
+}
+
+async function createFixture(t, { config = {}, options = {}, classify, responses } = {}) {
+  const root = await mkdtemp(join(tmpdir(), "pedellus-tool-classifier-"));
+  const workspace = join(root, "ws");
+  const dataDir = join(root, "data");
+  await mkdir(workspace, { recursive: true });
+  let gateway;
+  t.after(async () => {
+    try { await gateway?.close(BACKGROUND_CONTEXT); }
+    finally { await rm(root, { recursive: true, force: true }); }
+  });
+  const parsed = parseConfig({
+    ...BASE,
+    workspace,
+    dataDir,
+    classifierModel: CLASSIFIER,
+    toolAllowlist: ["read", "write", "edit", "bash"],
+    toolClassifier: { enabled: true },
+    ...config,
+  });
+  const calls = [];
+  const seenRequests = [];
+  const models = createModels();
+  const chat = fauxProvider({ provider: BASE.model.provider, models: [{ id: BASE.model.modelId, name: "Fixture" }] });
+  models.setProvider(chat.provider);
+  models.setProvider(typesafeProvider());
+  models.classify = async (model, input, classifyOptions) => {
+    calls.push({ model: { provider: model.provider, modelId: model.id }, state: input.state, questions: input.questions });
+    if (classify === undefined) return verdictAnswer("allow");
+    return classify(input, classifyOptions);
+  };
+  if (responses !== undefined) {
+    chat.setResponses(responses.map((entry) => typeof entry === "function"
+      ? (req) => { seenRequests.push(structuredClone(req.messages)); return entry(req.messages); }
+      : () => entry));
+  }
+  const context = withAbortSignal(AbortSignal.timeout(20_000), BACKGROUND_CONTEXT);
+  return {
+    root,
+    workspace,
+    dataDir,
+    parsed,
+    calls,
+    seenRequests,
+    models,
+    chat,
+    context,
+    async open(extraOptions = {}) {
+      gateway = await openGateway(parsed, context, { models, ...options, ...extraOptions });
+      return gateway;
+    },
+    async close() {
+      await gateway?.close(BACKGROUND_CONTEXT);
+      gateway = undefined;
+    },
+  };
+}
+
+async function sendTurn(conversation, context, text) {
+  const submission = await conversation.submit({ type: "input", content: text }, context);
+  return submission.wait(context);
+}
+
+test("validates toolClassifier config, doctor diagnostics, startup requirement and reload rules", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pedellus-tc-cfg-"));
+  const workspace = join(root, "ws");
+  await mkdir(workspace, { recursive: true });
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  assert.equal(parseConfig(BASE).toolClassifier, undefined);
+  assert.deepEqual(parseConfig({ ...BASE, toolClassifier: false }).toolClassifier, {
+    enabled: false,
+    ...TOOL_CLASSIFIER_DEFAULTS,
+  });
+  assert.deepEqual(parseConfig({ ...BASE, classifierModel: CLASSIFIER, toolClassifier: true }).toolClassifier, {
+    enabled: true,
+    ...TOOL_CLASSIFIER_DEFAULTS,
+  });
+  assert.deepEqual(
+    parseConfig({
+      ...BASE,
+      classifierModel: CLASSIFIER,
+      toolClassifier: { enabled: true, timeoutSeconds: 10, approvalTtlSeconds: 45 },
+    }).toolClassifier,
+    { enabled: true, timeoutSeconds: 10, approvalTtlSeconds: 45 },
+  );
+
+  assert.throws(() => parseConfig({ ...BASE, toolClassifier: true }), /toolClassifier requires classifierModel/);
+  assert.throws(() => parseConfig({ ...BASE, toolClassifier: { enabled: true } }), /toolClassifier requires classifierModel/);
+  assert.throws(() => parseConfig({ ...BASE, classifierModel: CLASSIFIER, toolClassifier: { enabled: "yes" } }), /toolClassifier\.enabled must be a boolean/);
+  assert.throws(() => parseConfig({ ...BASE, classifierModel: CLASSIFIER, toolClassifier: { enabled: true, timeoutSeconds: 0 } }), /toolClassifier\.timeoutSeconds must be an integer/);
+  assert.throws(() => parseConfig({ ...BASE, classifierModel: CLASSIFIER, toolClassifier: { enabled: true, approvalTtlSeconds: 4 } }), /toolClassifier\.approvalTtlSeconds must be an integer/);
+  assert.throws(() => parseConfig({ ...BASE, classifierModel: CLASSIFIER, toolClassifier: { enabled: true, bogus: 1 } }), /toolClassifier\.bogus is not a recognized option/);
+
+  // Startup-only for live model reload.
+  const a = parseConfig({ ...BASE, classifierModel: CLASSIFIER, toolClassifier: false });
+  const b = parseConfig({ ...BASE, classifierModel: CLASSIFIER, toolClassifier: true });
+  assert.equal(modelReloadCompatibility(a, b), "unrelated");
+
+  // Direct PortConfig without parseConfig still fails closed at openGateway.
+  const models = createModels();
+  models.setProvider(fauxProvider({ provider: BASE.model.provider, models: [{ id: BASE.model.modelId, name: "Fixture" }] }).provider);
+  await assert.rejects(
+    openGateway({ ...b, workspace, dataDir: join(root, "data"), classifierModel: undefined }, BACKGROUND_CONTEXT, { models }),
+    /toolClassifier requires classifierModel/,
+  );
+
+  // Doctor emits safe field-level diagnostics without echoing private values.
+  const configPath = join(root, "config.json");
+  const doctor = async (extra) => {
+    await writeFile(configPath, JSON.stringify({ ...BASE, workspace, dataDir: join(root, "data"), ...extra }));
+    let output = "";
+    await runDoctor({
+      configPath,
+      output: { write: (chunk) => { output += chunk; } },
+      env: {},
+      platform: "linux",
+      nodeVersion: "v22.19.0",
+      isWsl: false,
+      socketProbe: async () => "closed",
+    });
+    assert.doesNotMatch(output, /secret-value/);
+    return output;
+  };
+  assert.match(await doctor({ toolClassifier: true }), /toolClassifier requires classifierModel/);
+  assert.match(await doctor({ classifierModel: CLASSIFIER, toolClassifier: { enabled: true, timeoutSeconds: "secret-value" } }), /toolClassifier\.timeoutSeconds must be an integer/);
+  assert.match(await doctor({ classifierModel: CLASSIFIER, toolClassifier: { enabled: true, "secret-value.key": true } }), /toolClassifier contains an unrecognized option/);
+});
+
+test("execution policy disables DEFAULT_SHELL_DENY_PATTERNS only when opted in while preserving protectedRoots and workspace bounds", () => {
+  const defaultPolicy = createExecutionPolicy({
+    roots: ["/srv/ws"],
+    protectedRoots: ["/srv/data"],
+    shell: { restrictToWorkspace: true, environment: { HOME: "/srv/ws" } },
+  });
+  assert.match(defaultPolicy.checkCommand("rm -rf ./build"), /deny pattern filter/);
+
+  const classifierPolicy = createExecutionPolicy({
+    roots: ["/srv/ws"],
+    protectedRoots: ["/srv/data"],
+    shell: {
+      restrictToWorkspace: true,
+      disableDefaultDenyPatterns: true,
+      denyPatterns: [String.raw`\bcustom_blocked_cmd\b`],
+      environment: { HOME: "/srv/ws" },
+    },
+  });
+  // Default deny pattern is bypassed so the classifier owns the allow/ask/reject decision.
+  assert.equal(classifierPolicy.checkCommand("rm -rf ./build"), undefined);
+  // Explicit user-supplied denyPatterns stay enforced.
+  assert.match(classifierPolicy.checkCommand("custom_blocked_cmd --now"), /deny pattern filter/);
+  // protectedRoots (dataDir) stays enforced for shell text, argv, and file checks.
+  assert.match(classifierPolicy.checkCommand("rm -rf /srv/data/nanobot.sqlite"), /managed gateway data/);
+  assert.match(classifierPolicy.checkCommand(["rm", "-rf", "/srv/data"]), /managed gateway data/);
+  assert.equal(classifierPolicy.checkPath("/srv/data/nanobot.sqlite")?.code, "permission_denied");
+  // restrictToWorkspace stays enforced for traversal and outside paths.
+  assert.match(classifierPolicy.checkCommand("cat ../secret.txt"), /path traversal detected/);
+  assert.match(classifierPolicy.checkCommand("cat /etc/hosts"), /path outside working dir/);
+  assert.equal(classifierPolicy.checkPath("/etc/hosts")?.code, "permission_denied");
+});
+
+test("classifier allows bounded rm -rf, rejects unsafe commands, and keeps protectedRoots/workspace guards active", async (t) => {
+  const fx = await createFixture(t, {
+    classify: ({ state }) => {
+      const cmd = state.arguments?.command ?? "";
+      if (cmd.includes("mkfs")) return verdictAnswer("reject", "catastrophic_or_malicious");
+      return verdictAnswer("allow", "routine");
+    },
+  });
+  const scratchDir = join(fx.workspace, "scratch");
+  await mkdir(scratchDir);
+  await writeFile(join(scratchDir, "temp.txt"), "delete me");
+
+  const gateway = await fx.open();
+  assert.equal(fx.calls.length, 0, "openGateway must not call classifier implicitly");
+  const chat = await gateway.conversationFor(SESSION, fx.context);
+  assert.equal(fx.calls.length, 0, "conversationFor must not call classifier implicitly");
+
+  let observedToolResults = [];
+  fx.chat.setResponses([
+    () => toolCalls(
+      fauxToolCall("bash", { command: "rm -rf ./scratch" }, { id: "c-allow" }),
+      fauxToolCall("bash", { command: "mkfs.ext4 /dev/sda1" }, { id: "c-reject" }),
+      fauxToolCall("bash", { command: `ls ${fx.dataDir}` }, { id: "c-data" }),
+      fauxToolCall("bash", { command: "cat /etc/hosts" }, { id: "c-outside" }),
+    ),
+    ({ messages }) => {
+      observedToolResults = toolResultTexts(messages);
+      return fauxAssistantMessage("Done");
+    },
+  ]);
+
+  const settled = await sendTurn(chat, fx.context, "Clean scratch");
+  assert.equal(settled.status, "done");
+  assert.equal(fx.calls.length, 4);
+  assert.equal(existsSync(scratchDir), false, "rm -rf ./scratch ran when allowed by classifier");
+  assert.ok(observedToolResults.some((text) => /Blocked by tool safety classifier: Catastrophic/.test(text)));
+  assert.ok(observedToolResults.some((text) => /managed gateway data/.test(text)));
+  assert.ok(observedToolResults.some((text) => /path outside working dir/.test(text)));
+});
+
+test("ask verdict handles owner approval, denial, timeout expiry, and turn abort cleanly", async (t) => {
+  let mode = "approve";
+  const delivered = [];
+  const settledEvents = [];
+  const fx = await createFixture(t, {
+    options: { toolClassifier: { approvalTtlMs: 80 } },
+    classify: () => verdictAnswer("ask", "destructive_delete"),
+  });
+  const gateway = await fx.open();
+  const chat = await gateway.conversationFor(SESSION, fx.context);
+
+  const detach = gateway.askSurfaces.attach({
+    supportsInlineApproval: true,
+    owns: (key) => key === SESSION,
+    async deliverQuestion(key, question) {
+      assert.equal(key, SESSION);
+      delivered.push(question);
+      assert.equal(gateway.isPendingApproval(question.id), true);
+      assert.equal(gateway.isPendingMcpElicitation(question.id), true);
+      if (mode === "approve") {
+        setImmediate(() => assert.equal(gateway.resolveApproval(question.id, "a"), true));
+      } else if (mode === "deny") {
+        setImmediate(() => assert.equal(gateway.resolveApproval(question.id, "b"), true));
+      } else if (mode === "abort") {
+        setImmediate(() => { void chat.abort(fx.context); });
+      }
+      // mode === "timeout" intentionally leaves it unanswered until TTL expires.
+    },
+    async onQuestionSettled(key, questionId) {
+      settledEvents.push({ key, questionId });
+    },
+  });
+  t.after(detach);
+
+  // 1. Approved
+  mode = "approve";
+  fx.chat.setResponses([
+    () => toolCalls(fauxToolCall("write", { path: "approved.txt", content: "ok" }, { id: "c-ask-ok" })),
+    () => fauxAssistantMessage("Wrote file"),
+  ]);
+  assert.equal((await sendTurn(chat, fx.context, "Write approved.txt")).status, "done");
+  assert.equal(await readFile(join(fx.workspace, "approved.txt"), "utf8"), "ok");
+  assert.match(delivered[0].question, /Approve tool call: write/);
+  assert.deepEqual(delivered[0].options.map((o) => o.label), ["Allow", "Deny"]);
+  assert.equal(gateway.isPendingApproval(delivered[0].id), false);
+
+  // 2. Denied
+  mode = "deny";
+  let denyResults = [];
+  fx.chat.setResponses([
+    () => toolCalls(fauxToolCall("write", { path: "denied.txt", content: "nope" }, { id: "c-ask-deny" })),
+    ({ messages }) => { denyResults = toolResultTexts(messages); return fauxAssistantMessage("Denied"); },
+  ]);
+  assert.equal((await sendTurn(chat, fx.context, "Write denied.txt")).status, "done");
+  assert.equal(existsSync(join(fx.workspace, "denied.txt")), false);
+  assert.match(denyResults.at(-1), /Tool call denied by owner/);
+
+  // 3. Timeout expiry
+  mode = "timeout";
+  let timeoutResults = [];
+  fx.chat.setResponses([
+    () => toolCalls(fauxToolCall("write", { path: "expired.txt", content: "late" }, { id: "c-ask-exp" })),
+    ({ messages }) => { timeoutResults = toolResultTexts(messages); return fauxAssistantMessage("Timed out"); },
+  ]);
+  assert.equal((await sendTurn(chat, fx.context, "Write expired.txt")).status, "done");
+  assert.equal(existsSync(join(fx.workspace, "expired.txt")), false);
+  assert.match(timeoutResults.at(-1), /Owner approval timed out/);
+  const timedOutId = delivered.at(-1).id;
+  assert.ok(settledEvents.some((e) => e.questionId === timedOutId));
+  const afterTimeout = await gateway.harness.snapshot(AskQuestionsDoc, chat.id, fx.context);
+  assert.equal(afterTimeout.questions.find((q) => q.id === timedOutId)?.status, "expired");
+
+  // 4. Turn abort cancels pending approval cleanly without hanging
+  mode = "abort";
+  fx.chat.setResponses([
+    () => toolCalls(fauxToolCall("write", { path: "aborted.txt", content: "cancel" }, { id: "c-ask-abort" })),
+    () => fauxAssistantMessage("Never reached"),
+  ]);
+  const abortSettled = await sendTurn(chat, fx.context, "Write aborted.txt");
+  assert.equal(abortSettled.status, "unanswered");
+  assert.equal(existsSync(join(fx.workspace, "aborted.txt")), false);
+  const abortedId = delivered.at(-1).id;
+  assert.equal(gateway.isPendingApproval(abortedId), false);
+  const afterAbort = await gateway.harness.snapshot(AskQuestionsDoc, chat.id, fx.context);
+  assert.equal(afterAbort.questions.find((q) => q.id === abortedId)?.status, "cancelled");
+});
+
+test("fails closed on classifier error, timeout, incomplete stopReason, invalid verdict, and missing model without leaking raw errors", async (t) => {
+  let behavior = "throw";
+  const fx = await createFixture(t, {
+    options: { toolClassifier: { timeoutMs: 40 } },
+    classify: async (_input, { signal }) => {
+      if (behavior === "throw") throw new Error("RAW_SECRET_PAYLOAD_DO_NOT_LEAK");
+      if (behavior === "timeout") {
+        await new Promise((resolve) => {
+          signal?.addEventListener("abort", resolve, { once: true });
+        });
+        throw new Error("aborted");
+      }
+      if (behavior === "incomplete") return verdictAnswer("allow", "routine", "error");
+      if (behavior === "invalid") {
+        return {
+          stopReason: "stop",
+          answers: { verdict: { type: "choice", choice: "maybe", confidence: 0.5, probabilities: { maybe: 0.5 } } },
+        };
+      }
+      return verdictAnswer("allow");
+    },
+  });
+  const gateway = await fx.open();
+  const chat = await gateway.conversationFor(SESSION, fx.context);
+
+  for (const [caseBehavior, expectedPattern] of [
+    ["throw", /Tool safety classifier failed/],
+    ["timeout", /Tool safety classifier timed out/],
+    ["incomplete", /Tool safety classifier did not complete/],
+    ["invalid", /Tool safety classifier returned an invalid verdict/],
+  ]) {
+    behavior = caseBehavior;
+    let results = [];
+    fx.chat.setResponses([
+      () => toolCalls(fauxToolCall("write", { path: `${caseBehavior}.txt`, content: "x" }, { id: `c-${caseBehavior}` })),
+      ({ messages }) => { results = toolResultTexts(messages); return fauxAssistantMessage("Blocked"); },
+    ]);
+    assert.equal((await sendTurn(chat, fx.context, `Run ${caseBehavior}`)).status, "done");
+    assert.equal(existsSync(join(fx.workspace, `${caseBehavior}.txt`)), false);
+    const last = results.at(-1);
+    assert.match(last, expectedPattern);
+    assert.doesNotMatch(last, /RAW_SECRET_PAYLOAD_DO_NOT_LEAK/);
+  }
+
+  // Missing classifier model at call time fails closed.
+  const origGetModelOfType = fx.models.getModelOfType.bind(fx.models);
+  fx.models.getModelOfType = () => undefined;
+  try {
+    let results = [];
+    fx.chat.setResponses([
+      () => toolCalls(fauxToolCall("write", { path: "missing.txt", content: "x" }, { id: "c-missing" })),
+      ({ messages }) => { results = toolResultTexts(messages); return fauxAssistantMessage("Blocked"); },
+    ]);
+    assert.equal((await sendTurn(chat, fx.context, "Run missing model")).status, "done");
+    assert.equal(existsSync(join(fx.workspace, "missing.txt")), false);
+    assert.match(results.at(-1), /Tool safety classifier is unavailable/);
+  } finally {
+    fx.models.getModelOfType = origGetModelOfType;
+  }
+});
+
+test("read-only tools bypass the classifier and unauthorized tools are rejected before classification", async (t) => {
+  const fx = await createFixture(t, {
+    config: {
+      toolAllowlist: ["read", "write"],
+      cron: { enabled: true },
+      workers: { enabled: true },
+    },
+    classify: () => verdictAnswer("reject", "catastrophic_or_malicious"),
+  });
+  await writeFile(join(fx.workspace, "readme.txt"), "hello world");
+  const gateway = await fx.open();
+  const chat = await gateway.conversationFor(SESSION, fx.context);
+
+  let results = [];
+  fx.chat.setResponses([
+    () => toolCalls(
+      fauxToolCall("read", { path: "readme.txt" }, { id: "c-read" }),
+      fauxToolCall("memory_search", { target: "notes", query: "hello" }, { id: "c-mem" }),
+      fauxToolCall("cron", { action: "list" }, { id: "c-cron-list" }),
+      fauxToolCall("worker", { action: "list" }, { id: "c-worker-list" }),
+      // Unauthorized tool (`bash` is not in toolAllowlist): rejected by config-authority before classifier.
+      fauxToolCall("bash", { command: "echo hi" }, { id: "c-unauth" }),
+    ),
+    ({ messages }) => { results = toolResultTexts(messages); return fauxAssistantMessage("Checked"); },
+  ]);
+
+  assert.equal((await sendTurn(chat, fx.context, "Read things")).status, "done");
+  assert.equal(fx.calls.length, 0, "read-only tools and unauthorized tools must not invoke the classifier");
+  assert.ok(results.some((text) => text.includes("hello world")));
+});
+
+test("non-interactive contexts (no surface, CLI-like surface, background worker) fail closed immediately on ask", async (t) => {
+  const fx = await createFixture(t, {
+    config: { workers: { enabled: true } },
+    classify: ({ state }) => state.tool === "worker"
+      ? verdictAnswer("allow", "routine")
+      : verdictAnswer("ask", "destructive_delete"),
+  });
+  const gateway = await fx.open();
+  const chat = await gateway.conversationFor(SESSION, fx.context);
+
+  // 1. No attached surface at all.
+  let noSurfaceResults = [];
+  fx.chat.setResponses([
+    () => toolCalls(fauxToolCall("write", { path: "nosurf.txt", content: "x" }, { id: "c-nosurf" })),
+    ({ messages }) => { noSurfaceResults = toolResultTexts(messages); return fauxAssistantMessage("No surface"); },
+  ]);
+  assert.equal((await sendTurn(chat, fx.context, "Write without surface")).status, "done");
+  assert.equal(existsSync(join(fx.workspace, "nosurf.txt")), false);
+  assert.match(noSurfaceResults.at(-1), /no interactive approval surface is available/);
+
+  // 2. Surface with supportsInlineApproval: false (e.g. CLI).
+  let cliDeliverCalled = false;
+  const detachCli = gateway.askSurfaces.attach({
+    supportsInlineApproval: false,
+    owns: (key) => key === SESSION,
+    async deliverQuestion() { cliDeliverCalled = true; },
+  });
+  let cliResults = [];
+  fx.chat.setResponses([
+    () => toolCalls(fauxToolCall("write", { path: "cli.txt", content: "x" }, { id: "c-cli" })),
+    ({ messages }) => { cliResults = toolResultTexts(messages); return fauxAssistantMessage("CLI blocked"); },
+  ]);
+  assert.equal((await sendTurn(chat, fx.context, "Write on CLI")).status, "done");
+  detachCli();
+  assert.equal(cliDeliverCalled, false, "CLI surface must not be prompted for inline approval");
+  assert.equal(existsSync(join(fx.workspace, "cli.txt")), false);
+  assert.match(cliResults.at(-1), /no interactive approval surface is available/);
+
+  // 3. Background worker: even with an interactive surface attached to the spawning chat, the worker's
+  // task-owned conversation is non-interactive and must fail closed immediately on "ask".
+  let workerDeliverCalled = false;
+  const detachInteractive = gateway.askSurfaces.attach({
+    supportsInlineApproval: true,
+    owns: (key) => key === SESSION,
+    async deliverQuestion() { workerDeliverCalled = true; },
+  });
+  t.after(detachInteractive);
+
+  let workerSeenBlock = false;
+  let workerDoneResolve;
+  const workerDone = new Promise((resolve) => { workerDoneResolve = resolve; });
+  let workerIssuedWrite = false;
+  const dispatchWorker = ({ messages }) => {
+    fx.chat.appendResponses([dispatchWorker]);
+    const toolTexts = toolResultTexts(messages);
+    if (toolTexts.some((text) => /no interactive approval surface is available/.test(text))) {
+      workerSeenBlock = true;
+      workerDoneResolve();
+      return fauxAssistantMessage("Worker saw block");
+    }
+    const joined = JSON.stringify(messages);
+    if (joined.includes("Background worker task.") && !workerIssuedWrite) {
+      workerIssuedWrite = true;
+      return toolCalls(fauxToolCall("write", { path: "worker.txt", content: "from worker" }, { id: "c-w-write" }));
+    }
+    return fauxAssistantMessage("Done");
+  };
+  fx.chat.setResponses([
+    () => toolCalls(fauxToolCall("worker", { action: "start", task: "Write worker.txt" }, { id: "c-spawn" })),
+    dispatchWorker,
+  ]);
+  await sendTurn(chat, fx.context, "Start a worker");
+  let workerTimer;
+  try {
+    await Promise.race([
+      workerDone,
+      new Promise((_, reject) => {
+        workerTimer = setTimeout(() => reject(new Error("worker did not finish in time")), 8_000);
+        workerTimer.unref?.();
+      }),
+    ]);
+  } finally {
+    clearTimeout(workerTimer);
+  }
+  assert.equal(workerSeenBlock, true);
+  assert.equal(workerDeliverCalled, false, "worker ask verdict must fail closed without prompting owner");
+  assert.equal(existsSync(join(fx.workspace, "worker.txt")), false);
+});
+
+test("Code Mode classifies outer script before starting worker and classifies nested mutating calls with bounded TTL", async (t) => {
+  // Pure unit check on nested TTL bounding.
+  assert.equal(effectiveApprovalTtlMs(false, 120_000, 60_000), 120_000);
+  assert.equal(effectiveApprovalTtlMs(true, 120_000, 60_000), 58_000);
+  assert.equal(effectiveApprovalTtlMs(true, 10_000, 60_000), 10_000);
+  assert.equal(effectiveApprovalTtlMs(true, 120_000, 4_000), 4_000);
+
+  const fx = await createFixture(t, {
+    config: {
+      codemode: { enabled: true, timeoutSeconds: 30 },
+      toolAllowlist: ["read", "bash"],
+    },
+    classify: ({ state }) => {
+      if (state.tool === "codemode") {
+        if ((state.arguments?.code ?? "").includes("WIPE_EVERYTHING")) {
+          return verdictAnswer("reject", "catastrophic_or_malicious");
+        }
+        return verdictAnswer("allow", "routine");
+      }
+      if (state.tool === "bash") {
+        if ((state.arguments?.command ?? "").includes("rm -rf ./nested-dir")) {
+          return verdictAnswer("ask", "destructive_delete");
+        }
+        return verdictAnswer("allow", "routine");
+      }
+      return verdictAnswer("allow", "routine");
+    },
+  });
+  await writeFile(join(fx.workspace, "info.txt"), "nested-read-ok");
+  const nestedDir = join(fx.workspace, "nested-dir");
+  await mkdir(nestedDir);
+  await writeFile(join(nestedDir, "f.txt"), "bye");
+
+  const gateway = await fx.open();
+  const chat = await gateway.conversationFor(SESSION, fx.context);
+
+  const asked = [];
+  const detach = gateway.askSurfaces.attach({
+    supportsInlineApproval: true,
+    owns: (key) => key === SESSION,
+    async deliverQuestion(_key, question) {
+      asked.push(question);
+      setImmediate(() => assert.equal(gateway.resolveApproval(question.id, "a"), true));
+    },
+  });
+  t.after(detach);
+
+  // 1. Outer script rejected before worker runs.
+  let rejectResults = [];
+  fx.chat.setResponses([
+    () => toolCalls(fauxToolCall("codemode", {
+      code: '/* WIPE_EVERYTHING */ return await tools.bash({ command: "echo should-not-run" });',
+    }, { id: "cm-reject" })),
+    ({ messages }) => { rejectResults = toolResultTexts(messages); return fauxAssistantMessage("Rejected script"); },
+  ]);
+  assert.equal((await sendTurn(chat, fx.context, "Run dangerous script")).status, "done");
+  assert.equal(fx.calls.length, 1, "rejected outer script must not start worker or classify nested calls");
+  assert.equal(fx.calls[0].state.tool, "codemode");
+  assert.equal(fx.calls[0].state.nested, false);
+  assert.match(rejectResults.at(-1), /Blocked by tool safety classifier/);
+
+  // 2. Outer script allowed -> nested read bypasses classifier -> nested bash triggers ask -> owner approves.
+  fx.calls.length = 0;
+  let nestedResults = [];
+  fx.chat.setResponses([
+    () => toolCalls(fauxToolCall("codemode", {
+      code: [
+        'const text = await tools.read({ path: "info.txt" });',
+        'const r = await tools.bash({ command: "rm -rf ./nested-dir && echo removed" });',
+        'return { text, exitCode: r.exitCode };',
+      ].join("\n"),
+    }, { id: "cm-nested" })),
+    ({ messages }) => { nestedResults = toolResultTexts(messages); return fauxAssistantMessage("Nested done"); },
+  ]);
+  assert.equal((await sendTurn(chat, fx.context, "Run nested script")).status, "done");
+  assert.equal(fx.calls.length, 2, "should classify outer codemode and nested bash, bypassing nested read");
+  assert.equal(fx.calls[0].state.tool, "codemode");
+  assert.equal(fx.calls[0].state.nested, false);
+  assert.equal(fx.calls[1].state.tool, "bash");
+  assert.equal(fx.calls[1].state.nested, true);
+  assert.equal(fx.calls[1].state.arguments.command, "rm -rf ./nested-dir && echo removed");
+  assert.equal(asked.length, 1);
+  assert.match(asked[0].question, /Approve nested tool call: bash/);
+  assert.equal(existsSync(nestedDir), false, "approved nested rm -rf ran");
+  assert.ok(nestedResults.some((text) => text.includes("nested-read-ok")));
+});
+
+test("typed option matching and skip filter protect pending inline approvals cleanly", () => {
+  const [record] = buildQuestionRecords({
+    questions: [{ question: "Approve bash?", options: [{ label: "Allow" }, { label: "Deny" }] }],
+    sessionKey: "discord:1:dm:2",
+    taskId: 1,
+    nowMs: 1_000,
+    ttlSeconds: 60,
+  });
+  assert.equal(matchTypedOptionChoice(record, "1"), "a");
+  assert.equal(matchTypedOptionChoice(record, "2"), "b");
+  assert.equal(matchTypedOptionChoice(record, "a"), "a");
+  assert.equal(matchTypedOptionChoice(record, "B"), "b");
+  assert.equal(matchTypedOptionChoice(record, " allow "), "a");
+  assert.equal(matchTypedOptionChoice(record, "DENY"), "b");
+  assert.equal(matchTypedOptionChoice(record, "3"), undefined);
+  assert.equal(matchTypedOptionChoice(record, "wait why?"), undefined);
+
+  const doc = { questions: [] };
+  assert.equal(admitQuestionRecords(doc, [record], 1_000), "admitted");
+  markQuestionDelivered(doc, [record.id]);
+  // Skipping pending inline approval prevents an unrelated typed message from closing it.
+  assert.equal(claimTypedQuestionAnswer(doc, record.sessionKey, "hello", 1_010, { skip: (id) => id === record.id }), undefined);
+  assert.equal(doc.questions[0].status, "pending");
+});

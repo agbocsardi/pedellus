@@ -115,11 +115,28 @@ descriptions, session keys and admitted answer text are bounded (500/60/200/200/
 characters). No host path, credential, transcript entry or other chat's text is
 stored in the question document.
 
+## Shared in-flight owner approvals
+
+The same `AskQuestionsDoc` + `AskSurfaceRegistry` cards are reused by the
+shared in-flight owner-approval broker (`src/questions/approval.ts`) for MCP
+stateless form elicitation and the opt-in tool-call safety classifier's `ask`
+verdict ([`TOOLS.md`](./TOOLS.md#classifier-tool-call-safety-gate)). Unlike
+model-called `ask_user` (which ends the turn), an in-flight approval pauses the
+calling tool or `beforeTool` hook in place, waits with a bounded TTL plus abort
+and shutdown cancellation, and resolves the waiter directly without admitting a
+redundant follow-up turn. App/PWA and Telegram resolve via button taps; Discord
+resolves when the owner replies with a matching option number, letter or label;
+the local CLI sets `supportsInlineApproval: false` and fails closed instead of
+hanging.
+
 ## Known limitations
 
-- Discord has no question surface yet. The tool is offered in a mapped Discord chat
-  like any other mapped chat, and refuses with fixed text because no surface owns
-  that session.
+- Discord renders questions as numbered plain text (no button protocol);
+  ordinary `ask_user` answers arrive as follow-up turns, and in-flight
+  approvals resolve when the owner replies with a matching option number, letter
+  or label.
+- The local CLI has no inline approval protocol (and one-off runs close stdin
+  immediately), so in-flight approvals fail closed on CLI attachments.
 - A surface that disappears permanently (for example a CLI that never reattaches)
   leaves its questions to expire lazily; no background timer retracts a rendered
   message.

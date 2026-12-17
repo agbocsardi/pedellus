@@ -528,6 +528,7 @@ export async function runDiscord(
    * admission. An ambiguous send is reported unknown, so the question is quarantined, never resent.
    */
   detachAskSurface = gateway.askSurfaces?.attach({
+    supportsInlineApproval: true,
     owns: (sessionKey) => adapterActive() && ownerChannelFor(sessionKey) !== undefined,
     async deliverQuestion(sessionKey, question) {
       if (!adapterActive()) throw new Error("the Discord adapter is stopping");

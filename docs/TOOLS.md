@@ -25,7 +25,9 @@ described below; Code Mode is not part of this slice.
   "toolTimeoutSeconds": 60,
   "toolSandbox": "host",
   "restrictToWorkspace": true,
-  "bwrapPath": "/usr/bin/bwrap"
+  "bwrapPath": "/usr/bin/bwrap",
+  "classifierModel": { "provider": "typesafe", "modelId": "jev-latest" },
+  "toolClassifier": { "enabled": true, "timeoutSeconds": 15, "approvalTtlSeconds": 120 }
 }
 ```
 
@@ -65,6 +67,14 @@ described below; Code Mode is not part of this slice.
 - `extraAllowedDirs` remains an explicit list of additional canonical
   filesystem roots. They are not created, and the data directory must stay
   disjoint from them.
+- `toolClassifier` is an opt-in classifier-based tool-call safety gate (`false`
+  / absent by default). Pass `true` or
+  `{ "enabled": true, "timeoutSeconds": 15, "approvalTtlSeconds": 120 }`
+  (`timeoutSeconds`: 1–60, default 15; `approvalTtlSeconds`: 5–900, default
+  120). Enabling it requires `classifierModel` (validated at config load,
+  `pedellus doctor`, and `openGateway` startup); changing it requires a restart.
+  See [Classifier tool-call safety gate](#classifier-tool-call-safety-gate)
+  below.
 - When `workspaceContext.skills` is configured, the gateway also offers one
   read-only `skill` tool that lists discovered skills and returns one skill body
   from the conversation's context snapshot. It is not one of the four coding
@@ -318,11 +328,58 @@ built by `createHostExecutionEnv`:
   the host default fires; execution, output and spill are untouched. With
   `toolTimeoutSeconds: 0` no default is declared or applied.
 
+## Classifier tool-call safety gate
+
+When `toolClassifier` is enabled (with a configured `classifierModel`), the
+gateway installs a `beforeTool` hook after every authority and scope hook so
+unauthorized calls are still rejected before spending a classifier request.
+
+- **Scope**: Read-only tools (`read`, `skill`, `memory_search`, `memory_browse`,
+  `memory_read`, `ask_user`, `discord_history`, `pi.codemode.models.classify`,
+  `web_search`, `web_fetch`) and read-only actions on multi-action tools
+  (`mcp` `status`, `cron` `list`/`inspect`, `worker` `list`/`inspect`/`transcript`,
+  `telegram` `targets`) bypass classification. Mutating, shell, edit, script,
+  and external-effect calls (`bash`, `write`, `edit`, `codemode`, `mcp__*`, and
+  mutating `mcp`/`cron`/`worker`/`telegram`/`app` calls) are classified.
+- **Three-way verdicts**: The classifier returns `allow`, `ask`, or `reject`
+  along with a fixed risk category label:
+  - `allow`: the call proceeds.
+  - `ask`: pauses in place and renders an Allow / Deny approval card on the
+    calling chat's live surface via the shared owner-approval broker
+    (`AskQuestionsDoc` + `AskSurfaceRegistry`), resolving without spawning a
+    follow-up turn. App/PWA and Telegram resolve via button taps; Discord
+    resolves via a matching typed option reply (`1`/`2`, `a`/`b`, or `Allow`/
+    `Deny`). The local CLI has no inline approval protocol and fails closed on
+    `ask` rather than hanging.
+  - `reject`: the call is blocked immediately with a bounded reason.
+- **Fail-closed**: Any classifier failure, timeout, missing model, non-`stop`
+  result, or invalid verdict blocks the call with fixed safe wording; raw
+  exceptions and provider payloads never reach model-facing text or logs.
+- **Non-interactive contexts**: Workers, background scheduled runs, memory
+  digests, forks, and chats with no live inline-approval surface fail closed
+  immediately on `ask` without waiting for a tap.
+- **Code Mode**: Two-tier — the outer `codemode` script is classified before
+  starting a QuickJS worker slot, and each nested mutating call
+  (`call.parent !== undefined`) is classified with its concrete arguments, with
+  its approval wait TTL bounded against `codemode.timeoutSeconds`.
+- **Shell policy interaction**: Enabling `toolClassifier` disables the blanket
+  `DEFAULT_SHELL_DENY_PATTERNS` regex list in `src/execution/policy.ts` so the
+  classifier can allow or prompt for commands such as bounded `rm -rf`.
+  `protectedRoots` (`dataDir`), `restrictToWorkspace`, `extraAllowedDirs`, the
+  shell environment allowlist, timeout caps, and any explicit `denyPatterns`
+  remain strictly enforced. When disabled (default), `DEFAULT_SHELL_DENY_PATTERNS`
+  and existing behavior are unchanged.
+
 ## Non-claims and remaining gaps
 
-- Host shell execution is not confinement. Deny patterns, the environment
-  allowlist and the path guard reduce accidental damage; a permitted program can
-  still read host files, including credentials, and reach the network.
+- Host shell execution is not confinement. Deny patterns, the optional
+  tool-call classifier, the environment allowlist and the path guard reduce
+  accidental damage; a permitted program can still read host files, including
+  credentials, and reach the network. The tool-call classifier is
+  accidental-damage protection, not prompt-injection-proof confinement: an
+  adversarial prompt or crafted tool input can still attempt to influence
+  classification, and any tool call that receives `allow` (or owner approval)
+  executes with the host/sandbox permissions of that tool.
 - Hard links inside a root to an outside inode are indistinguishable by path;
   writing or removing through one affects the outside inode. A descendant that
   creates a new process group (`setsid`) escapes process-group teardown.

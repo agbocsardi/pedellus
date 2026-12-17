@@ -625,6 +625,8 @@ class LocalConnection {
     this.surface = inProcessTerminalConversation(conversation, this.options.followUpMode ?? "followUp", {
       sessionKey, harness: this.options.gateway.harness,
       beforeInput: (content, ctx) => this.options.gateway.beforeOwnerInput(sessionKey, conversation.id, content, ctx),
+      skipQuestionClaim: (id) => this.options.gateway.isPendingApproval?.(id) === true
+        || this.options.gateway.isPendingMcpElicitation?.(id) === true,
     });
     this.detachMcpSurface = this.options.gateway.mcpSurfaces?.attach({
       owns: (candidate) => candidate === sessionKey,
@@ -640,7 +642,10 @@ class LocalConnection {
       },
     });
     // The model's `ask_user` reaches this exact attachment or no one, and never a sibling terminal.
+    // The local terminal has no inline approval protocol (and one-off runs close stdin immediately),
+    // so in-flight approvals fail closed rather than hanging until TTL expiry.
     this.detachAskSurface = this.options.gateway.askSurfaces?.attach({
+      supportsInlineApproval: false,
       owns: (candidate) => candidate === sessionKey,
       deliverQuestion: async (target, question) => {
         if (target !== sessionKey) throw new Error("question belongs to another session");

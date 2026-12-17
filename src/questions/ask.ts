@@ -421,18 +421,50 @@ export function markQuestionDeliveryUnknown(doc: Draft<AskQuestionsDocument>, id
 
 /** The next ordinary text input answers the oldest delivered question in this exact session.
  * Hosts call this inside the same commit as admitting that input; no answer text is duplicated here.
+ * Pass `options.skip` to leave live in-flight approvals (resolved by button tap or explicit option
+ * reply) untouched by unrelated ordinary messages.
  */
 export function claimTypedQuestionAnswer(
-  doc: Draft<AskQuestionsDocument>, sessionKey: string, text: string, nowMs: number,
+  doc: Draft<AskQuestionsDocument>,
+  sessionKey: string,
+  text: string,
+  nowMs: number,
+  options?: { readonly skip?: (questionId: string) => boolean },
 ): string | undefined {
   if (!Array.isArray(doc.questions) || text.trim() === "") return undefined;
   expireQuestions(doc.questions, nowMs);
+  const skip = options?.skip;
   const record = doc.questions.find((question) => validQuestionRecord(question)
-    && question.sessionKey === sessionKey && question.status === "pending" && question.delivery === "delivered");
+    && question.sessionKey === sessionKey
+    && question.status === "pending"
+    && question.delivery === "delivered"
+    && (skip === undefined || !skip(question.id)));
   if (record === undefined) return undefined;
   record.status = "answered";
   record.answeredAtMs = nowMs;
   return record.id;
+}
+
+/**
+ * Match a short typed reply on a text-only surface (such as Discord) against a pending approval
+ * question's options: 1-based option number (`"1"`..`"4"`), option id (`"a"`..`"d"`), or exact
+ * case-insensitive option label (for example `"Allow"` or `"Deny"`). Returns `undefined` for any
+ * other message so unrelated text is never misinterpreted as an approval decision.
+ */
+export function matchTypedOptionChoice(
+  record: Pick<AskQuestionRecord, "options">,
+  text: string,
+): AskOptionId | undefined {
+  const normalized = text.trim().toLowerCase();
+  if (normalized === "") return undefined;
+  if (/^[1-4]$/.test(normalized)) {
+    const index = Number(normalized) - 1;
+    return record.options[index]?.id;
+  }
+  if (OPTION_IDS.has(normalized)) {
+    return record.options.find((option) => option.id === normalized)?.id;
+  }
+  return record.options.find((option) => option.label.trim().toLowerCase() === normalized)?.id;
 }
 
 /** Pending question views for one attach or call, expiring overdue records in place. */

@@ -19,7 +19,11 @@ import { looksLikeOAuthCallback } from "../mcp/surface.js";
 import { journalEvent, observeOperation } from "../observability.js";
 import {
   AskQuestionsDoc,
+  claimQuestionAnswer,
   claimTypedQuestionAnswer,
+  matchTypedOptionChoice,
+  validQuestionRecord,
+  type AskOptionId,
 } from "../questions/index.js";
 import { handleOAuthCallback } from "./controls.js";
 import type {
@@ -289,15 +293,40 @@ export function createDiscordIngress(
     const answerConversation = session.gateway.askSurfaces !== undefined && claimsQuestion(commandText)
       ? await session.gateway.conversationFor(sessionKey, session.adapterContext).catch(() => undefined)
       : undefined;
+    let resolvedApproval: { readonly questionId: string; readonly optionId: AskOptionId } | undefined;
+    const isPendingInline = (id: string): boolean =>
+      session.gateway.isPendingApproval?.(id) === true || session.gateway.isPendingMcpElicitation?.(id) === true;
     await session.state.transact(async (tx, doc) => {
       if (doc.admitted.includes(key)) return;
+      if (answerConversation !== undefined) {
+        const questions = await tx.doc(AskQuestionsDoc, answerConversation.id);
+        const pendingInline = Array.isArray(questions.questions)
+          ? questions.questions.find((question) => validQuestionRecord(question)
+            && question.sessionKey === sessionKey
+            && question.status === "pending"
+            && question.delivery === "delivered"
+            && isPendingInline(question.id))
+          : undefined;
+        if (pendingInline !== undefined) {
+          const matchedOption = matchTypedOptionChoice(pendingInline, commandText);
+          if (matchedOption !== undefined) {
+            const claim = claimQuestionAnswer(questions, {
+              questionId: pendingInline.id,
+              optionId: matchedOption,
+              sessionKey,
+              nowMs: admittedAtMs,
+            }).result;
+            if (claim.status === "accepted") {
+              pushAdmitted(doc, key);
+              resolvedApproval = { questionId: pendingInline.id, optionId: claim.optionId };
+              return;
+            }
+          }
+        }
+        claimTypedQuestionAnswer(questions, sessionKey, commandText, admittedAtMs, { skip: isPendingInline });
+      }
       if (doc.pending.length >= MAX_PENDING) {
         throw new Error("Discord durable output queue is full");
-      }
-      if (answerConversation !== undefined) {
-        claimTypedQuestionAnswer(
-          await tx.doc(AskQuestionsDoc, answerConversation.id), sessionKey, commandText, admittedAtMs,
-        );
       }
       doc.pending.push({
         key,
@@ -313,6 +342,11 @@ export function createDiscordIngress(
       });
       pushAdmitted(doc, key);
     }, session.adapterContext);
+    if (resolvedApproval !== undefined) {
+      const resolveInline = session.gateway.resolveApproval ?? session.gateway.resolveMcpElicitation;
+      resolveInline?.(resolvedApproval.questionId, resolvedApproval.optionId);
+      return;
+    }
     // The exact input and its identity are durable before any model submission, so a crash cannot
     // lose or duplicate it.
     journalEvent("discord.admitted", {
