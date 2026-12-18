@@ -18,6 +18,8 @@ import type {
 import type { AssistantMessage, ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { AssistantEntry } from "@earendil-works/pi-durable";
 import { observeOperation } from "../observability.js";
+import { prepareModelImage } from "../media/model-images.js";
+import { recoverMediaRejection } from "../runtime/context-repair.js";
 import {
   createPreviewWatcher,
   isLiveGeneratingFor,
@@ -139,11 +141,10 @@ export function createDiscordDelivery(
       if (attachment.status !== "stored" || attachment.kind !== "photo" || attachment.relativePath === undefined) continue;
       try {
         const bytes = await store.read(attachment.relativePath);
-        images.push({
-          type: "image",
-          data: bytes.toString("base64"),
-          mimeType: attachment.contentType ?? "image/png",
+        const prepared = await prepareModelImage(bytes, attachment.contentType ?? "image/png", {
+          ...(session.adapterContext.abortSignal === undefined ? {} : { signal: session.adapterContext.abortSignal }),
         });
+        if (prepared.ok) images.push(prepared.image);
       } catch {
         // The locator still names the stored original; a removed file is not re-fetched.
       }
@@ -257,10 +258,20 @@ export function createDiscordDelivery(
       // The current watch value may already hold this run's generation; later frames cover the rest.
       syncTyping(watcher.value.docs["pi.live"] as Parameters<typeof isLiveGeneratingFor>[0]);
       trace.setAttributes({ "submission.id": submission.id });
-      const settled = await observeOperation("gateway.discord.settlement", { "submission.id": submission.id },
+      let settled = await observeOperation("gateway.discord.settlement", { "submission.id": submission.id },
         () => submission.wait(session.adapterContext), trace);
+      if (settled.status === "unanswered" && settled.reason === "model_error") {
+        const recovered = await recoverMediaRejection(conversation, settled, withTelemetry(trace, session.adapterContext), {
+          onContinueSubmission: (continueId) => {
+            submissionId = continueId;
+            watcher.setSubmission(continueId);
+            syncTyping(watcher.value.docs["pi.live"] as Parameters<typeof isLiveGeneratingFor>[0]);
+          },
+        });
+        if (recovered !== undefined) settled = recovered;
+      }
       trace.setAttributes({ status: settled.status });
-      if (settled.status !== "done" || settled.type !== "input") {
+      if (settled.status !== "done" || (settled.type !== "input" && settled.type !== "continue")) {
         // A native abort or a queued reset deliberately ends the turn: it is not a delivery failure.
         const intentional = settled.status === "unanswered" &&
           (settled.reason === "aborted" || settled.reason === "reset");

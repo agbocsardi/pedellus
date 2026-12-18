@@ -27,6 +27,28 @@ private struct PhotoTransfer: Transferable {
 /// presentation (`photosPicker`, `.fileImporter`, a clipboard button).
 @MainActor
 public enum MediaPickers {
+    private static let modelSupportedImageTypes: Set<String> = [
+        "image/jpeg", "image/png", "image/webp", "image/gif",
+    ]
+
+    /// Transcode iOS-native photo formats (such as HEIC/HEIF) to JPEG before staging so
+    /// downstream model providers and previews receive a universally supported format.
+    private static func normalizePickedImage(
+        data: Data,
+        mimeType: String,
+        stem: String,
+        limit: Int
+    ) -> PickedMedia? {
+        let lower = mimeType.lowercased()
+        guard !modelSupportedImageTypes.contains(lower),
+              let image = UIImage(data: data),
+              let jpeg = image.jpegData(compressionQuality: 0.9),
+              !jpeg.isEmpty,
+              jpeg.count <= limit
+        else { return nil }
+        return PickedMedia(name: "\(stem).jpg", mimeType: "image/jpeg", data: jpeg)
+    }
+
     /// Load one `PhotosPickerItem` result. Never requests library permission itself: the
     /// system picker hands over only what the owner chose.
     public static func photo(
@@ -45,6 +67,9 @@ public enum MediaPickers {
         guard data.count <= limit else { throw MediaError.fileTooLarge(limit: limit) }
         let type = transfer.type ?? item.supportedContentTypes.first
         let mimeType = type?.preferredMIMEType ?? "application/octet-stream"
+        if let normalized = normalizePickedImage(data: data, mimeType: mimeType, stem: "Photo", limit: limit) {
+            return normalized
+        }
         let ext = type?.preferredFilenameExtension ?? MediaName.fileExtension(for: mimeType)
         let name = "Photo.\(ext)"
         return PickedMedia(name: name, mimeType: mimeType, data: data)
@@ -118,6 +143,9 @@ public enum MediaPickers {
         for (type, mimeType) in candidates {
             guard let data = pasteboard.data(forPasteboardType: type.identifier), !data.isEmpty else { continue }
             guard data.count <= limits.uploadBytes else { throw MediaError.fileTooLarge(limit: limits.uploadBytes) }
+            if let normalized = normalizePickedImage(data: data, mimeType: mimeType, stem: "Pasted Image", limit: limits.uploadBytes) {
+                return normalized
+            }
             let name = "Pasted Image.\(MediaName.fileExtension(for: mimeType))"
             return PickedMedia(name: name, mimeType: mimeType, data: data)
         }

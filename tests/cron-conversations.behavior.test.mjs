@@ -1883,13 +1883,13 @@ test("cronFoundation.finalize strips extensions consistently with vision off and
           assert.equal(typeof automationId, "number");
 
           // Inspect immediately after finalize (no reopen): extensions must be stripped to
-          // `[visionExtension]` when vision is enabled, or `[]` when vision is off.
+          // `[requestGuard, visionExtension]` when vision is enabled, or `[requestGuard]` when off.
           const agent = await gateway.harness.snapshot(AgentDoc, automationId, context);
           assert.deepEqual(agent?.tools ?? [], [], "finalized cron target keeps no tools");
           assert.deepEqual(agent?.modelTools ?? [], [], "finalized cron target keeps no modelTools");
           assert.deepEqual(
             extensionNames(agent),
-            withVision ? ["nanobot-vision-handoff"] : [],
+            withVision ? ["nanobot-request-guard", "nanobot-vision-handoff"] : ["nanobot-request-guard"],
             `finalized cron target extensions must be stripped (withVision=${withVision})`,
           );
         } finally {

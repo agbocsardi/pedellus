@@ -170,6 +170,8 @@ export type MediaAttachmentView = {
   readonly relativePath?: string;
   readonly bytes?: number;
   readonly note?: string;
+  /** Set when a stored photo was deliberately not attached inline as model image content. */
+  readonly imageOmitted?: string;
 };
 
 export interface AttachmentSpeech {
@@ -207,10 +209,18 @@ export function attachmentContextText(
     lines.push(`The file could not be stored (${attachment.note ?? "reason unavailable"}).`);
   }
   if (attachment.kind === "photo" && attachment.status === "stored") {
-    lines.push(
-      "This photo is also attached as image content in this message. The stored file is the authoritative original; " +
-      "read it with the configured tools if you need the exact bytes or another look.",
-    );
+    if (attachment.imageOmitted !== undefined) {
+      lines.push(
+        `This photo was not attached as image content (${attachment.imageOmitted}). ` +
+        "You have not seen this image; do not guess its contents or claim to have seen it. " +
+        "The stored file is the original on disk; convert or inspect it with the configured tools if its contents matter.",
+      );
+    } else {
+      lines.push(
+        "This photo is also attached as image content in this message. The stored file is the authoritative original; " +
+        "read it with the configured tools if you need the exact bytes or another look.",
+      );
+    }
   }
   if (attachment.kind === "audio") {
     if (speech.transcript !== undefined) {
@@ -244,6 +254,10 @@ const IMAGE_EXTENSIONS: Readonly<Record<string, string>> = Object.freeze({
   "image/png": ".png",
   "image/webp": ".webp",
   "image/gif": ".gif",
+  "image/heic": ".heic",
+  "image/heif": ".heif",
+  "image/avif": ".avif",
+  "image/bmp": ".bmp",
 });
 
 const AUDIO_EXTENSIONS: Readonly<Record<string, string>> = Object.freeze({

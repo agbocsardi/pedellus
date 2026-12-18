@@ -1,5 +1,5 @@
 import type { Update } from "grammy/types";
-import type { AttachmentSpeech, MediaKind } from "../media/attachments.js";
+import type { AttachmentSpeech, MediaAttachmentView, MediaKind } from "../media/attachments.js";
 import { attachmentContextText as mediaAttachmentContextText, MediaRejected, sanitizeOriginalName } from "../media/attachments.js";
 
 export type { AttachmentSpeech };
@@ -205,7 +205,7 @@ export async function* boundedFileBody(
  * failed transcription never implies understanding.
  */
 export function attachmentContextText(
-  attachment: TelegramPendingAttachment,
+  attachment: MediaAttachmentView,
   speech: AttachmentSpeech = {},
 ): string {
   return mediaAttachmentContextText("Telegram", attachment, speech);

@@ -369,11 +369,17 @@ upload is the fixed `400 unsupported`, and a send naming ids (which cannot exist
   first part only when the message is split.
 - **What the agent sees** is exactly Telegram's media handling: the send text, then one labeled
   block per attachment with the bounded untrusted metadata and the workspace-relative locator;
-  images are additionally submitted as native image content (base64 + announced type, no vision
-  call and no preprocessing); audio is transcribed locally when transcription is configured, and
-  says so truthfully when it is disabled, fails or times out; documents are never extracted, and
-  their block says so instead of implying the file was read. A missing stored file is reported as
-  such rather than described.
+  supported photos (PNG, JPEG, WebP, GIF; HEIC/HEIF transcoded to JPEG when `ffmpeg` is available,
+  and oversized photos bounded via Photon) are additionally submitted as native image content with
+  their verified MIME type, while unsupported or undecodable photos are omitted from inline image
+  content with an explicit note rather than poisoning the transcript; audio is transcribed locally
+  when transcription is configured, and says so truthfully when it is disabled, fails or times out;
+  documents are never extracted, and their block says so instead of implying the file was read. A
+  missing stored file is reported as such rather than described. Additionally, the non-authoritative
+  `nanobot-request-guard` hook sanitizes inline images on the model-bound copy of every request
+  (including older transcripts), and if a provider still rejects active context media with a
+  `model_error`, bounded reactive recovery writes a non-destructive `nanobot.context-repair`
+  `ContextEdit` replacing the rejected image blocks and replays once via `{ type: "continue" }`.
 - **Download.** `GET /v1/files/<id>` is cookie-authenticated, and any paired device may fetch a file
   a durable message references. Headers are fixed: the stored type,
   `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`,

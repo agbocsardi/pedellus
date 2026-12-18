@@ -65,6 +65,7 @@ import {
 import { encodedSessionKey, chatScopeMessage, isChatSessionKey, type HistoryChatSession } from "./history/scope.js";
 import { parseToolTimeoutSeconds, type PortConfig } from "./config.js";
 import { createVisionHandoffExtension } from "./media/vision-hook.js";
+import { createRequestGuardExtension } from "./media/request-guard.js";
 import type { ModelReference } from "./config.js";
 import { startGatewayIdleRollover, appendIdleRolloverReset, type IdleRollover } from "./history/idle-rollover.js";
 import { recoverStartupInterruptions } from "./recovery/startup.js";
@@ -279,6 +280,11 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
   // and prepared checkpoints untouched. The map pins the model of a live prepared dispatch so
   // recovery cannot silently apply the reset configured preset.
   const preparedGenerationModels = new Map<number, ModelReference>();
+  const requestGuardExtension = createRequestGuardExtension({
+    ...(config.media?.transcription?.hex?.ffmpeg === undefined
+      ? {}
+      : { imageOptions: { ffmpegPath: config.media.transcription.hex.ffmpeg } }),
+  });
   const visionExtension: Extension | undefined = visionHandoff === undefined ? undefined : createVisionHandoffExtension({
     handoff: visionHandoff,
     // Read at each request so a host model reload updates the fallback without rebuilding the hook.
@@ -516,6 +522,7 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
     classifierGrantKey,
     toolRegistrations,
     capabilities: {
+      requestGuard: requestGuardExtension,
       ...(visionExtension === undefined ? {} : { vision: visionExtension }),
       ...(proactiveMemoryExtension === undefined ? {} : { proactiveMemory: proactiveMemoryExtension }),
       ...(toolExtension === undefined ? {} : { coding: toolExtension }),
@@ -799,6 +806,7 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
     appConsole,
     appActions,
     appTool,
+    requestGuardExtension,
     visionExtension,
     proactiveMemoryExtension,
     // Tool sandboxes and the derived background work that captures them.
@@ -931,7 +939,7 @@ async function openAndRestore(
     toolAllowlist, historyEnabled, digestLimits, classifierGrant, classifierGrantKey,
     cronEnabled, mcpConfig, mcpConfigured, mcpSurfaces, codeModeConfig, codeModeEnabled, askSurfaces,
     toolRegistrations, toolEnvironments, environmentFor, cronHost, memoryDigest, digestScopeExtension,
-    visionExtension, proactiveMemoryExtension, toolExtension, skillTool, memoryTools, telegramTool,
+    requestGuardExtension, visionExtension, proactiveMemoryExtension, toolExtension, skillTool, memoryTools, telegramTool,
     appTool, discordHistoryTool, askUserTool, ownerApproval, toolClassifierExtension, webTool, workerFoundation, workerTool,
     extensionsPolicy, toolFilterFor, applyConversationPolicy, refreshMcpConversationPolicy, sessionKeyFor,
     mcpRef, codeModeRef, mcpAdminRef, mcpActivationRef, digestSourceRef, mappedChatsRef, mappedIdRef,
@@ -1032,7 +1040,7 @@ async function openAndRestore(
   }
   const registry_ = createRegistry();
   for (const extension of [
-    episodeSummaries?.extension, proactiveMemoryExtension, visionExtension, toolExtension, mcpRef.current?.extension,
+    episodeSummaries?.extension, proactiveMemoryExtension, requestGuardExtension, visionExtension, toolExtension, mcpRef.current?.extension,
     mcpAdminRef.current?.extension, ...(codeModeRef.current?.extensions ?? []), skillTool?.extension,
     memoryTools?.extension, telegramTool?.extension, appTool?.extension, askUserTool.extension,
     discordHistoryTool?.extension, webTool?.extension, cronHost?.foundation.extension, cronHost?.tool.extension,

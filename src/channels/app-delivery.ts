@@ -20,6 +20,7 @@ import { AssistantEntry, InboxDoc, LiveDoc } from "@earendil-works/pi-durable";
 import type { Conversation, ConversationId, EntryId, Submission } from "@earendil-works/pi-durable";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { journalEvent, observeOperation } from "../observability.js";
+import { recoverMediaRejection } from "../runtime/context-repair.js";
 import { activityForWire, absorbActivity, emptyActivity, type ActivityTally } from "./app-activity.js";
 import { CALL_NOTES_PER_THREAD } from "./app-call-handback.js";
 import { APP_LIMITS, APP_MAIN_THREAD, type AppActivityStep, type AppPendingInput } from "./app-protocol.js";
@@ -343,11 +344,21 @@ export function createAppDelivery(session: AppSession): AppDelivery {
       watcher.setSubmission(submission.id);
       syncStatus(watcher.value);
       trace.setAttributes({ "submission.id": submission.id });
-      const settled = await observeOperation("gateway.app.settlement", { "submission.id": submission.id },
+      let settled = await observeOperation("gateway.app.settlement", { "submission.id": submission.id },
         () => submission.wait(adapterContext), trace);
+      if (settled.status === "unanswered" && settled.reason === "model_error") {
+        const recovered = await recoverMediaRejection(conversation, settled, withTelemetry(trace, adapterContext), {
+          onContinueSubmission: (continueId) => {
+            submissionId = continueId;
+            watcher.setSubmission(continueId);
+            syncStatus(watcher.value);
+          },
+        });
+        if (recovered !== undefined) settled = recovered;
+      }
       trace.setAttributes({ status: settled.status });
       await stopPreviewWatch();
-      if (settled.status !== "done" || settled.type !== "input") {
+      if (settled.status !== "done" || (settled.type !== "input" && settled.type !== "continue")) {
         // A native abort or a queued reset deliberately ends the turn; it is not a failure to report.
         const intentional = settled.status === "unanswered" &&
           (settled.reason === "aborted" || settled.reason === "reset");

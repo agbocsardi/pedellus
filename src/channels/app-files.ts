@@ -35,6 +35,7 @@ import {
   type TranscriberOptions,
 } from "../media/transcription.js";
 import { createImagePreviewer } from "../media/image-preview.js";
+import { prepareModelImage } from "../media/model-images.js";
 import { APP_LIMITS, type AppImagePreview, type AppUploadRecord } from "./app-protocol.js";
 // The listener owns the transport bounds and the host contract they hand over; this module
 // implements that contract for the app adapter.
@@ -446,11 +447,19 @@ export function createAppFiles(options: {
             bytes: found.bytes,
           };
           if (record.kind === "image") {
-            // Read the bytes before the block claims image content is attached.
+            // Read and validate/transcode the bytes before claiming image content is attached.
             try {
               const bytes = await store.read(record.path);
-              images.push({ type: "image", data: bytes.toString("base64"), mimeType: record.type });
-            } catch {
+              const prepared = await prepareModelImage(bytes, record.type, {
+                ...(signal === undefined ? {} : { signal }),
+              });
+              if (prepared.ok) {
+                images.push(prepared.image);
+              } else {
+                view = { ...view, imageOmitted: prepared.reason };
+              }
+            } catch (error) {
+              if (signal?.aborted) throw error;
               view = { ...view, status: "failed", note: "the stored image could not be read" };
             }
           }

@@ -14,6 +14,7 @@ import { AssistantEntry, type Conversation, type SubmissionId } from "@earendil-
 import { withTelemetry } from "@earendil-works/chord/context";
 import type { Message } from "grammy/types";
 import { journalEvent, observeOperation } from "../observability.js";
+import { recoverMediaRejection } from "../runtime/context-repair.js";
 import { PLAIN_TEXT_LIMIT, RICH_TEXT_LIMIT, disableRichMessages, escapeTelegramLiteral, isRichCapabilityRejection, isRichFormatRejection, richMessagesEnabled, splitRichText } from "./telegram-rich.js";
 import { TELEGRAM_COALESCE_LIMITS, coalescedInputText, type TelegramInputPart } from "./telegram-interactions.js";
 import { DeliveryTracker, MAX_DELIVERY_FAILURES } from "./session-runtime.js";
@@ -698,10 +699,20 @@ export function createTelegramDelivery(options: TelegramDeliveryOptions): Telegr
       // covers the case where it starts later.
       syncTyping(watcher.value.docs["pi.live"] as LiveView);
       trace.setAttributes({ "submission.id": submission.id });
-      const settled = await observeOperation("gateway.telegram.settlement", { "submission.id": submission.id },
+      let settled = await observeOperation("gateway.telegram.settlement", { "submission.id": submission.id },
         () => submission.wait(session.context), trace);
+      if (settled.status === "unanswered" && settled.reason === "model_error") {
+        const recovered = await recoverMediaRejection(conversation, settled, withTelemetry(trace, session.context), {
+          onContinueSubmission: (continueId) => {
+            submissionId = continueId;
+            watcher.setSubmission(continueId);
+            syncTyping(watcher.value.docs["pi.live"] as LiveView);
+          },
+        });
+        if (recovered !== undefined) settled = recovered;
+      }
       trace.setAttributes({ status: settled.status });
-      if (settled.status !== "done" || settled.type !== "input") {
+      if (settled.status !== "done" || (settled.type !== "input" && settled.type !== "continue")) {
         // A native abort or a queued reset deliberately ends the turn: it is not a delivery failure to report.
         const intentional = settled.status === "unanswered" &&
           (settled.reason === "aborted" || settled.reason === "reset");

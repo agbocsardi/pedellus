@@ -270,6 +270,7 @@ export function createCommitEffects(report: (error: unknown) => void): CommitEff
 
 /** Extensions and tools this open may offer, each `undefined` when its capability is off. */
 export interface AuthorityCapabilities {
+  readonly requestGuard: Extension;
   readonly vision?: Extension;
   readonly proactiveMemory?: Extension;
   readonly coding?: Extension;
@@ -478,6 +479,9 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
     const codeMode = live.codeMode();
     // Rank the owner's original text before vision can insert image descriptions.
     if (chat && caps.proactiveMemory) selected.push(caps.proactiveMemory);
+    // Request-level media sanitization carries no tool or workspace authority; running before
+    // vision keeps both direct vision models and vision-handoff describers safe from bad media.
+    selected.push(caps.requestGuard);
     // The vision hook carries no tool or workspace authority; selecting it everywhere keeps
     // image bounding independent of tool allowlists and channel scope.
     if (caps.vision) selected.push(caps.vision);
@@ -678,11 +682,11 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
     return withContext([]);
   };
 
-  /** No tool, no capture and only the non-authoritative vision hook. */
+  /** No tool, no capture and only the non-authoritative request-guard and vision hooks. */
   const deniedPolicy = (): Pick<AgentChange, "tools" | "modelTools" | "extensions"> => ({
     tools: [],
     modelTools: [],
-    extensions: caps.vision === undefined ? [] : [caps.vision],
+    extensions: [caps.requestGuard, ...(caps.vision === undefined ? [] : [caps.vision])],
   });
 
   /** Retire a capture and deny the conversation in the same commit; used for every terminal path. */

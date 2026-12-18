@@ -18,6 +18,7 @@ import {
   type StoredMedia,
 } from "../media/attachments.js";
 import { WorkGate } from "../media/outbound.js";
+import { prepareModelImage } from "../media/model-images.js";
 import {
   TRANSCRIPTION_FAILURE_TEXT,
   createTranscriber,
@@ -279,15 +280,22 @@ export function createTelegramAttachments(session: TelegramSession): TelegramAtt
           speech = await observeOperation("gateway.telegram.transcribe", {},
             () => transcribeAttachment(item, stored), telemetry);
         }
-        blocks.push(attachmentContextText(stored, speech));
+        let imageOmitted: string | undefined;
         if (stored.kind === "photo" && stored.status === "stored" && stored.relativePath !== undefined) {
           const bytes = await ingress.store.read(stored.relativePath);
-          images.push({
-            type: "image",
-            data: bytes.toString("base64"),
-            mimeType: stored.mimeType ?? "image/jpeg",
+          const prepared = await prepareModelImage(bytes, stored.mimeType ?? "image/jpeg", {
+            ...(session.context.abortSignal === undefined ? {} : { signal: session.context.abortSignal }),
           });
+          if (prepared.ok) {
+            images.push(prepared.image);
+          } else {
+            imageOmitted = prepared.reason;
+          }
         }
+        blocks.push(attachmentContextText(
+          imageOmitted === undefined ? stored : { ...stored, imageOmitted },
+          speech,
+        ));
       }
       const text = [item.text, ...blocks].filter((part) => part.trim() !== "").join("\n\n");
       if (images.length === 0) return text;
