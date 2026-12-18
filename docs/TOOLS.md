@@ -338,17 +338,18 @@ unauthorized calls are still rejected before spending a classifier request.
 
 - **Scope & overrides**: By default, read-only tools (`read`, `skill`,
   `memory_search`, `memory_browse`, `memory_read`, `ask_user`,
-  `discord_history`, `pi.codemode.models.classify`, `web_search`, `web_fetch`)
-  and read-only actions on multi-action tools (`mcp` `status`, `cron`
-  `list`/`inspect`, `worker` `list`/`inspect`/`transcript`, `telegram`
-  `targets`) bypass classification, while mutating, shell, edit, script, and
-  external-effect calls (`bash`, `write`, `edit`, `codemode`, `mcp__*`, and
-  mutating `mcp`/`cron`/`worker`/`telegram`/`app` calls) are classified.
+  `discord_history`, `pi.codemode.models.classify`, `web_search`, `web_fetch`),
+  owner-chat-only delivery tools (`app`, `telegram`), `worker` delegation
+  (whose inner mutating tool calls still hit the classifier), `mcp` `status`,
+  and prompt-only `cron` calls (without a host shell `command` or `check`)
+  bypass classification. Mutating, shell, edit, script, and external-effect
+  calls (`bash`, `write`, `edit`, `codemode`, `mcp__*`, shell `cron`
+  `command`/`check`, and mutating `mcp` calls) are classified.
   Optional `includeTools` / `excludeTools` lists override that default using
   exact tool names or MCP wildcards (`mcp__*`, `mcp__<server>__*`). Specificity
   order is `pi.codemode.models.classify` (always exempt to prevent recursion) →
-  exact tool name → `mcp__<server>__*` → `mcp__*` → default read-only
-  exemption; listing the same entry in both arrays is a config error.
+  exact tool name → `mcp__<server>__*` → `mcp__*` → default exemptions;
+  listing the same entry in both arrays is a config error.
 - **Conversation context**: Alongside the tool name, nested flag, workspace
   restriction flag, and bounded arguments, the classifier receives a bounded
   chronological `recentConversation` slice (up to 4 recent text-bearing

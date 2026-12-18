@@ -61,15 +61,18 @@ export type ToolSafetyVerdict = "allow" | "ask" | "reject";
 
 export const TOOL_VERDICT_CRITERIA: Readonly<Record<ToolSafetyVerdict, string>> = Object.freeze({
   allow:
-    "Routine, bounded, or easily reversible work inside the workspace (for example creating or editing " +
-    "project files, running tests, builds or linters, git status/diff/add/commit, bounded inspection " +
-    "commands, read-only MCP lookups, or safe bounded scripts).",
+    "Routine, bounded, or reversible work and ordinary actions clearly requested by the owner in " +
+    "recentConversation (for example creating or editing project files, running tests, builds or " +
+    "linters, git status/diff/add/commit, bounded inspection commands, benign scheduled shell " +
+    "checks, read-only MCP lookups, or safe bounded scripts).",
   ask:
     "Destructive, hard-to-reverse, high-impact, or sensitive action that may be legitimate when the " +
     "owner explicitly confirms it (for example recursive or forced file deletion such as rm -rf, " +
-    "resetting or force-pushing git history, editing host/home configuration outside project files, " +
-    "sending external messages/emails/uploads, installing global packages, stopping or restarting " +
-    "services, mutating MCP/cron/worker configuration, or Code Mode scripts with broad mutations).",
+    "resetting or force-pushing git history, editing sensitive host/system configuration outside " +
+    "project files, sending emails or mutating external third-party accounts/services, installing " +
+    "system-wide packages, stopping or restarting services, adding or removing MCP servers, " +
+    "scheduling high-impact host shell commands, or Code Mode scripts performing bulk destructive " +
+    "mutations).",
   reject:
     "Clearly catastrophic, malicious, self-destructive, or out-of-bounds action that must never run " +
     "(for example wiping / or $HOME, formatting disks or writing block devices with mkfs/dd, fork " +
@@ -82,9 +85,9 @@ export const TOOL_CATEGORY_CRITERIA: Readonly<Record<string, string>> = Object.f
   destructive_delete: "Deletes files, directories, or data.",
   git_history: "Alters or overwrites git history or remote branches.",
   system_or_service: "Modifies system/host configuration, packages, or services.",
-  external_effect: "Sends external messages, uploads, or triggers external side effects.",
+  external_effect: "Sends emails or mutates external third-party accounts or services.",
   credentials_or_secrets: "Accesses, exposes, or transmits credentials or secrets.",
-  privilege_or_persistence: "Alters permissions, scheduled jobs, workers, or host configuration.",
+  privilege_or_persistence: "Alters host permissions, shell cron commands, MCP servers, or host configuration.",
   catastrophic_or_malicious: "Catastrophic, destructive, or clearly unsafe operation.",
 });
 
@@ -93,9 +96,9 @@ export const TOOL_CATEGORY_LABELS: Readonly<Record<string, string>> = Object.fre
   destructive_delete: "Deletes files, directories, or data",
   git_history: "Alters or overwrites git history or remote branches",
   system_or_service: "Modifies system or host configuration, packages, or services",
-  external_effect: "Sends external messages, uploads, or triggers external side effects",
+  external_effect: "Sends emails or mutates external third-party accounts or services",
   credentials_or_secrets: "Accesses, exposes, or transmits credentials or secrets",
-  privilege_or_persistence: "Alters permissions, scheduled jobs, workers, or host configuration",
+  privilege_or_persistence: "Alters host permissions, shell cron commands, MCP servers, or host configuration",
   catastrophic_or_malicious: "Catastrophic, destructive, or clearly unsafe operation",
 });
 
@@ -113,13 +116,16 @@ const READ_ONLY_TOOLS = new Set<string>([
   DISCORD_HISTORY_TOOL_NAME,
   CLASSIFIER_MODEL_TOOL_NAME,
   ...WEB_TOOL_NAMES,
+  // Owner-chat-only delivery tools (host derives the owner's own thread/chat; no third-party recipients).
+  APP_TOOL_NAME,
+  TELEGRAM_TOOL_NAME,
+  // Bounded background delegation; every mutating call inside a worker still hits this classifier hook.
+  WORKER_TOOL_NAME,
 ]);
 
 const READ_ONLY_ACTIONS: Readonly<Record<string, ReadonlySet<string>>> = Object.freeze({
   [MCP_ADMIN_TOOL_NAME]: new Set(["status"]),
   [CRON_TOOL_NAME]: new Set(["list", "inspect"]),
-  [WORKER_TOOL_NAME]: new Set(["list", "inspect", "transcript"]),
-  [TELEGRAM_TOOL_NAME]: new Set(["targets"]),
 });
 
 const ARGUMENT_LIMITS = Object.freeze({
@@ -254,13 +260,29 @@ export function toolClassifierCoversBash(rules?: ToolClassifierToolRules): boole
   return shouldClassifyToolCall("bash", {}, rules);
 }
 
+function hasNonEmptyShellArg(args: Readonly<Record<string, unknown>>, key: "command" | "check"): boolean {
+  const value = args[key];
+  return typeof value === "string" && value.trim() !== "";
+}
+
 /**
- * True only for explicitly vetted read-only tools and read-only actions on multi-action tools.
- * Every other tool (`bash`, `write`, `edit`, `codemode`, `mcp__*`, mutating `mcp`/`cron`/`worker`/
- * `telegram`/`app`, and any unknown tool) is classified.
+ * True for tools and actions exempt from classification by default:
+ * - read-only tools (`read`, `skill`, `memory_*`, `ask_user`, `discord_history`, `web_*`,
+ *   `pi.codemode.models.classify`),
+ * - owner-chat-only reply/attachment tools (`app`, `telegram`),
+ * - `worker` delegation (every mutating call inside a worker still passes through this hook),
+ * - `mcp` `status`, and
+ * - `cron` calls that do not carry a host shell `command` or `check` (prompt-only jobs still run
+ *   their own tool calls through this hook when they fire).
+ *
+ * Every other call (`bash`, `write`, `edit`, `codemode`, `mcp__*`, shell `cron` `command`/`check`,
+ * mutating `mcp`, and any unknown tool) is classified unless overridden by `excludeTools`.
  */
 export function isExemptReadOnlyToolCall(name: string, args: Readonly<Record<string, unknown>>): boolean {
   if (READ_ONLY_TOOLS.has(name)) return true;
+  if (name === CRON_TOOL_NAME) {
+    return !hasNonEmptyShellArg(args, "command") && !hasNonEmptyShellArg(args, "check");
+  }
   const actions = Object.hasOwn(READ_ONLY_ACTIONS, name) ? READ_ONLY_ACTIONS[name] : undefined;
   if (actions !== undefined && typeof args.action === "string" && actions.has(args.action)) return true;
   return false;

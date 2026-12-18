@@ -699,9 +699,20 @@ test("shouldClassifyToolCall enforces specificity order and bash coverage invari
   // Default behavior.
   assert.equal(shouldClassifyToolCall("read", {}), false);
   assert.equal(shouldClassifyToolCall("web_fetch", {}), false);
+  assert.equal(shouldClassifyToolCall("app", { action: "artifact", path: "chart.html" }), false);
+  assert.equal(shouldClassifyToolCall("telegram", { action: "send", path: "report.pdf" }), false);
+  assert.equal(shouldClassifyToolCall("worker", { action: "start", task: "Check tests" }), false);
+  assert.equal(shouldClassifyToolCall("cron", { action: "add", message: "Remind me at 3pm" }), false);
+  assert.equal(shouldClassifyToolCall("cron", { action: "remove", id: "job-1" }), false);
+  assert.equal(shouldClassifyToolCall("cron", { action: "add", command: "rm -rf /tmp/x" }), true);
+  assert.equal(shouldClassifyToolCall("cron", { action: "add", message: "Check", check: "git status" }), true);
   assert.equal(shouldClassifyToolCall("bash", {}), true);
   assert.equal(shouldClassifyToolCall("mcp__docs__search", {}), true);
   assert.equal(toolClassifierCoversBash(undefined), true);
+
+  // includeTools can opt owner-chat/cron tools back in if desired.
+  assert.equal(shouldClassifyToolCall("app", { action: "send", path: "a.txt" }, { includeTools: ["app"] }), true);
+  assert.equal(shouldClassifyToolCall("cron", { action: "add", message: "Remind" }, { includeTools: ["cron"] }), true);
 
   // includeTools opts read-only tools in; excludeTools opts mutating tools out.
   const custom = {
