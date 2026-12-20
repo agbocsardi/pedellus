@@ -174,3 +174,49 @@ test("verifyDkim bounds signature inspection and DNS lookups against hostile hea
   assert.equal(res.ok, false);
   assert.ok(lookups <= 5, `expected bounded DNS lookups, got ${lookups}`);
 });
+
+test("verifyDkim rejects duplicate Subject headers, weak RSA keys, t=s subdomain, and handles folded b= and DNS timeout", async () => {
+  const rsa = rsaFixture();
+  const resolveTxt = async () => [[rsa.txt]];
+
+  // Duplicate Subject header smuggling.
+  const dupSubject = signMessage({
+    privateKey: rsa.privateKey,
+    extraHeaders: ["Subject: Spoofed title"],
+  });
+  assert.deepEqual(await verifyDkim(dupSubject, { resolveTxt }), { ok: false, reason: "duplicate-subject" });
+
+  // Folded DKIM-Signature with space before CRLF preceding `b=`.
+  const validBuf = signMessage({ privateKey: rsa.privateKey });
+  const foldedRaw = validBuf.toString("latin1").replace("; b=", "; \r\n\tb=");
+  // Re-sign the folded header via simple/relaxed by signing with relaxed header canonicalization.
+  const foldedSigned = (() => {
+    const raw = signMessage({ privateKey: rsa.privateKey, canon: "relaxed/relaxed" }).toString("latin1");
+    return Buffer.from(raw.replace("; b=", "; \r\n\tb="), "latin1");
+  })();
+  const foldedRes = await verifyDkim(foldedSigned, { resolveTxt });
+  assert.equal(foldedRes.ok, true, `expected folded DKIM-Signature to verify, got ${JSON.stringify(foldedRes)}`);
+  assert.ok(foldedRaw.includes("; \r\n\tb="));
+
+  // Weak 512-bit RSA key rejected per RFC 8301.
+  const weak = generateKeyPairSync("rsa", { modulusLength: 512 });
+  const weakDer = weak.publicKey.export({ format: "der", type: "spki" }).toString("base64");
+  const weakMail = signMessage({ privateKey: weak.privateKey });
+  assert.deepEqual(
+    await verifyDkim(weakMail, { resolveTxt: async () => [[`v=DKIM1; k=rsa; p=${weakDer}`]] }),
+    { ok: false, reason: "invalid-public-key" },
+  );
+
+  // DNS TXT `t=s` enforces exact domain match (subdomain rejected).
+  const subMail = signMessage({ privateKey: rsa.privateKey, from: "owner@sub.example.org", domain: "example.org" });
+  const strictTxt = `${rsa.txt}; t=s`;
+  assert.deepEqual(
+    await verifyDkim(subMail, { resolveTxt: async () => [[strictTxt]] }),
+    { ok: false, reason: "misaligned-domain" },
+  );
+
+  // DNS timeout returns deferrable `dns-error`.
+  const slowResolve = () => new Promise(() => {});
+  const timeoutRes = await verifyDkim(validBuf, { resolveTxt: slowResolve, dnsTimeoutMs: 25 });
+  assert.deepEqual(timeoutRes, { ok: false, reason: "dns-error" });
+});

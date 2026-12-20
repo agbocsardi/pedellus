@@ -43,7 +43,7 @@ test("renderOutboundEmail strips frontmatter, escapes HTML, supports compact mod
     "",
     "# Daily Report",
     "",
-    "Status: **green** with <script>alert(1)</script> and [link](https://example.org).",
+    "Status: **green** with <script>alert(1)</script> and [link](https://example.org/__init__/a_b_c).",
     "",
     "- Item one",
     "- Item two",
@@ -55,7 +55,7 @@ test("renderOutboundEmail strips frontmatter, escapes HTML, supports compact mod
   assert.match(normal.html, /<strong>green<\/strong>/);
   assert.equal(normal.html.includes("<script>"), false);
   assert.match(normal.html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
-  assert.match(normal.html, /href="https:\/\/example\.org\/"/);
+  assert.match(normal.html, /href="https:\/\/example\.org\/__init__\/a_b_c"/);
 
   const compact = renderOutboundEmail({ subject: "Report", body: md, format: "markdown", compact: true });
   assert.match(compact.html, /max-width:520px/);
@@ -69,7 +69,11 @@ test("SMTP outcome helpers distinguish pre-DATA failure, rejected recipient, and
   assert.deepEqual(classifySmtpInfo("owner@example.org", { accepted: ["owner@example.org"], rejected: [] }), { status: "delivered" });
   assert.deepEqual(classifySmtpInfo("owner@example.org", { accepted: [], rejected: ["owner@example.org"] }), { status: "rejected", rejectedCount: 1 });
   assert.deepEqual(classifySmtpError({ code: "EAUTH", responseCode: 535 }), { status: "failed", responseCode: 535 });
-  assert.deepEqual(classifySmtpError({ command: "RCPT", responseCode: 550 }), { status: "failed", responseCode: 550 });
+  assert.deepEqual(classifySmtpError({ command: "MAIL FROM", responseCode: 550 }), { status: "failed", responseCode: 550 });
+  assert.deepEqual(classifySmtpError({ command: "RCPT TO", responseCode: 550 }), { status: "failed", responseCode: 550 });
+  assert.deepEqual(classifySmtpError({ command: "AUTH LOGIN", responseCode: 535 }), { status: "failed", responseCode: 535 });
+  assert.deepEqual(classifySmtpError({ code: "EMESSAGE", command: "DATA", responseCode: 552 }), { status: "failed", responseCode: 552 });
+  assert.deepEqual(classifySmtpError({ code: "EMESSAGE", command: "DATA" }), { status: "unknown" });
   assert.deepEqual(classifySmtpError({ code: "ECONNRESET" }), { status: "unknown" });
   assert.deepEqual(classifySmtpError({ code: "ETIMEDOUT" }), { status: "unknown" });
 });

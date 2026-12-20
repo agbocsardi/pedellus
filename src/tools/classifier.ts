@@ -515,6 +515,17 @@ async function readRecentConversation(api: HookApi, context: Context): Promise<J
       const isUserKind = CONVERSATION_USER_ENTRY_KINDS.has(entry.kind);
       const isAssistantKind = entry.kind === AssistantEntry.kind;
       if (!isUserKind && !isAssistantKind) continue;
+      if (entry.kind === EMAIL_INBOUND_ENTRY_KIND) {
+        // Fail closed for inbound email entries: never fall through to `entry.model` even when
+        // `entry.data.emailInbound` is absent or malformed.
+        const emailMeta = readEmailInboundOwnerNote(entry.data);
+        if (!emailMeta.isInboundEmail || emailMeta.ownerNote === undefined) continue;
+        const budget = Math.min(ARGUMENT_LIMITS.recentMessageChars, remainingChars);
+        const bounded = clip(emailMeta.ownerNote, budget);
+        collected.push({ role: "user", text: bounded });
+        remainingChars -= bounded.length;
+        continue;
+      }
       if (isUserKind) {
         const emailMeta = readEmailInboundOwnerNote(entry.data);
         if (emailMeta.isInboundEmail) {

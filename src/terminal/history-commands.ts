@@ -2,6 +2,7 @@ import type { Context } from "@earendil-works/chord";
 import { AssistantEntry, ToolResultEntry, UserEntry } from "@earendil-works/pi-durable";
 import type { Cursor, EntryId } from "@earendil-works/pi-durable";
 import { CRON_INPUT_ENTRY_KIND } from "../automation/cron.js";
+import { EMAIL_INBOUND_ENTRY_KIND } from "../channels/email-message.js";
 import { conversationCommandUsage } from "../help/commands.js";
 import type { HistoryEpisode, HistoryEpisodePage, HistoryEpisodeQuery } from "../history/episodes.js";
 import {
@@ -670,9 +671,14 @@ function formatBrowsedEntry(entry: TerminalEntry, selected: boolean): string | u
 function browsedEntryBody(entry: TerminalEntry): { readonly label: string; readonly text: string } | undefined {
   const message = entry.messages[0];
   if (message === undefined) return undefined;
-  if (entry.kind === UserEntry.kind || entry.kind === CRON_INPUT_ENTRY_KIND) {
+  if (entry.kind === UserEntry.kind || entry.kind === CRON_INPUT_ENTRY_KIND || entry.kind === EMAIL_INBOUND_ENTRY_KIND) {
     if (message.role !== "user") return undefined;
-    return message.text.trim() ? { label: entry.kind === CRON_INPUT_ENTRY_KIND ? "user (cron)" : "user", text: message.text } : undefined;
+    const label = entry.kind === CRON_INPUT_ENTRY_KIND
+      ? "user (cron)"
+      : entry.kind === EMAIL_INBOUND_ENTRY_KIND
+        ? "user (inbound email)"
+        : "user";
+    return message.text.trim() ? { label, text: message.text } : undefined;
   }
   if (entry.kind === AssistantEntry.kind) {
     if (message.role !== "assistant") return undefined;

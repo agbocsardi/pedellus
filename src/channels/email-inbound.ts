@@ -14,6 +14,8 @@
  *   never issues unconditional `EXPUNGE`.
  */
 import { randomBytes } from "node:crypto";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Context } from "@earendil-works/chord";
 import type { Conversation } from "@earendil-works/pi-durable";
@@ -117,6 +119,7 @@ export function createEmailAttachmentWriter(media: {
         size: saved.bytes,
       };
     } catch {
+      journalEvent("email.inbound.attachment_store_failed", {});
       return undefined;
     }
   };
@@ -247,6 +250,14 @@ export async function pollEmailInboundOnce(
         continue;
       }
 
+      // 1b. Require live App adapter BEFORE fetching full bodies or writing attachments.
+      const appHost = options.appInboundEmail.current();
+      if (appHost === undefined) {
+        deferredCapacity = true;
+        journalEvent("email.inbound.deferred", { reason: "app-unavailable" });
+        break;
+      }
+
       // 2. Fetch raw RFC 822 source with BODY.PEEK[] (never marks \Seen before admission).
       const raw = await client.source(uid);
       if (raw === undefined) {
@@ -264,9 +275,15 @@ export async function pollEmailInboundOnce(
       // 3. Cryptographic DKIM verification + strict single-From allowlist check.
       const dkim = await verifyDkim(raw, {
         ...(options.resolveTxt === undefined ? {} : { resolveTxt: options.resolveTxt }),
+        ...(signal === undefined ? {} : { signal }),
         now,
       });
       if (!dkim.ok) {
+        if (dkim.reason === "dns-error") {
+          // Transient DNS lookup failure/timeout: defer without advancing watermark so next poll retries.
+          journalEvent("email.inbound.deferred", { reason: "dns-error" });
+          break;
+        }
         await advanceWatermark(uid, dedupeKey);
         skipped += 1;
         journalEvent("email.inbound.skipped", { reason: `dkim:${dkim.reason}` });
@@ -280,35 +297,62 @@ export async function pollEmailInboundOnce(
       }
 
       // 4. Parse MIME, split optional owner note vs forwarded block, save allowed attachments.
+      const writtenAttachmentPaths: string[] = [];
+      const trackedWriter = attachmentWriter === undefined
+        ? undefined
+        : async (attachment: EmailParsedAttachment): Promise<EmailStoredAttachment | undefined> => {
+            const saved = await attachmentWriter(attachment);
+            if (saved !== undefined) writtenAttachmentPaths.push(saved.path);
+            return saved;
+          };
+      const cleanupWrittenAttachments = async (): Promise<void> => {
+        if (options.media === undefined || writtenAttachmentPaths.length === 0) return;
+        for (const relPath of writtenAttachmentPaths) {
+          await rm(join(options.media.workspace, relPath), { force: true }).catch(() => undefined);
+        }
+      };
+
       const parsed = await parseAndFrameInboundEmail({
         raw,
         verifiedFrom: dkim.from,
         maxBodyChars: config.maxBodyChars,
         ...(config.attachments === undefined ? {} : { attachments: config.attachments }),
-        ...(attachmentWriter === undefined ? {} : { storeAttachment: attachmentWriter }),
+        ...(trackedWriter === undefined ? {} : { storeAttachment: trackedWriter }),
       });
 
-      // 5. Require live App adapter before admitting.
-      const appHost = options.appInboundEmail.current();
-      if (appHost === undefined) {
-        // App adapter not attached yet; stop without advancing watermark so next poll retries.
+      // 5. Admit into a fresh App side-thread; clean up saved attachments on deferral/error.
+      const liveAppHost = options.appInboundEmail.current();
+      if (liveAppHost === undefined) {
+        await cleanupWrittenAttachments();
         deferredCapacity = true;
+        journalEvent("email.inbound.deferred", { reason: "app-unavailable" });
         break;
       }
 
-      const admission = await appHost.admitInboundEmail({
-        dedupeKey,
-        subject: parsed.subject,
-        text: parsed.promptText,
-        ...(parsed.ownerNote === undefined ? {} : { ownerNote: parsed.ownerNote }),
-        atMs: now(),
-      });
+      let admission: InboundEmailAdmission;
+      try {
+        admission = await liveAppHost.admitInboundEmail({
+          dedupeKey,
+          subject: parsed.subject,
+          text: parsed.promptText,
+          ...(parsed.ownerNote === undefined ? {} : { ownerNote: parsed.ownerNote }),
+          atMs: now(),
+        });
+      } catch (error) {
+        await cleanupWrittenAttachments();
+        throw error;
+      }
 
       if (admission.status === "capacity" || admission.status === "stopped") {
-        // Fail closed: do NOT advance watermark and do NOT mark \Seen.
+        // Fail closed: remove any newly written attachments, do NOT advance watermark, do NOT mark \Seen.
+        await cleanupWrittenAttachments();
         deferredCapacity = admission.status === "capacity";
         journalEvent("email.inbound.deferred", { reason: admission.status });
         break;
+      }
+      if (admission.duplicate) {
+        // Duplicate admission did not reference these freshly written files; remove them to avoid leaks.
+        await cleanupWrittenAttachments();
       }
 
       // 6. Durable admission succeeded: commit dedupe/watermark BEFORE best-effort postAction.
@@ -341,21 +385,28 @@ export async function pollEmailInboundOnce(
   return { seeded: false, admitted, skipped, duplicates, deferredCapacity };
 }
 
-/** Run the inbound IMAP poller until `context.abortSignal` fires. */
+const MAX_POLL_BACKOFF_MS = 5 * 60_000;
+
+/** Run the inbound IMAP poller until `context.abortSignal` fires, with capped backoff on errors. */
 export async function runEmailInbound(options: EmailInboundOptions, context: Context): Promise<void> {
   const signal = context.abortSignal;
   const intervalMs = options.pollIntervalMs ?? options.config.pollIntervalSeconds * 1_000;
-  // Wait briefly for the App adapter to attach if it starts concurrently.
+  let consecutiveFailures = 0;
   while (!signal?.aborted) {
     try {
       await pollEmailInboundOnce(options, context);
+      consecutiveFailures = 0;
     } catch (error) {
       if (signal?.aborted) break;
+      consecutiveFailures += 1;
       reportFailure(error, "gateway.email.inbound");
     }
     if (signal?.aborted) break;
+    const waitMs = consecutiveFailures === 0
+      ? intervalMs
+      : Math.min(Math.max(intervalMs, MAX_POLL_BACKOFF_MS), intervalMs * (2 ** Math.min(consecutiveFailures - 1, 4)));
     try {
-      await delay(intervalMs, undefined, { signal });
+      await delay(waitMs, undefined, { signal });
     } catch {
       break;
     }

@@ -67,12 +67,16 @@ function renderInlineMarkdown(source: string): string {
       return `<code style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.9em;background:#f3f4f6;padding:1px 4px;border-radius:3px;">${escapeHtml(part.slice(1, -1))}</code>`;
     }
     let html = escapeHtml(part);
-    // Links: [label](url) — allow only safe http/https/mailto schemes.
+    // Links: [label](url) — stash rendered anchors before emphasis regexes so `_`/`*`/`~` inside
+    // URLs cannot be mangled into HTML tags.
+    const linkPlaceholders: string[] = [];
     html = html.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_match, label: string, url: string) => {
       const unescapedUrl = url.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
       const safe = safeLinkUrl(unescapedUrl);
       if (safe === undefined) return label;
-      return `<a href="${escapeHtml(safe)}" style="color:#1d4ed8;text-decoration:underline;">${label}</a>`;
+      const idx = linkPlaceholders.length;
+      linkPlaceholders.push(`<a href="${escapeHtml(safe)}" style="color:#1d4ed8;text-decoration:underline;">${label}</a>`);
+      return `\u0000LINK${idx}\u0000`;
     });
     // Strong, emphasis, strikethrough.
     html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
@@ -80,6 +84,9 @@ function renderInlineMarkdown(source: string): string {
     html = html.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
     html = html.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
     html = html.replace(/(^|[^A-Za-z0-9])_([^_\n]+)_(?=[^A-Za-z0-9]|$)/g, "$1<em>$2</em>");
+    if (linkPlaceholders.length > 0) {
+      html = html.replace(/\u0000LINK(\d+)\u0000/g, (_match, rawIdx: string) => linkPlaceholders[Number(rawIdx)] ?? "");
+    }
     return html;
   }).join("");
 }
@@ -280,7 +287,7 @@ export function renderOutboundEmail(input: {
   };
 }
 
-const SKIP_TAGS = new Set(["script", "style", "head", "noscript", "svg", "template"]);
+const SKIP_TAGS = new Set(["script", "style", "head", "noscript", "svg", "template", "title", "iframe", "object", "math"]);
 const BLOCK_TAGS = new Set([
   "p", "div", "section", "article", "header", "footer", "main", "aside",
   "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "tr", "hr",

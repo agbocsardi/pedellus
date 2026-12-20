@@ -885,6 +885,7 @@ test("classifier strips untrusted cron payloads and keeps only emailInbound.owne
   const chat = await gateway.conversationFor(SESSION, fx.context);
   const { UserEntry } = await import("@earendil-works/pi-durable");
   const { CRON_INPUT_ENTRY_KIND } = await import("../dist/automation/cron.js");
+  const { EMAIL_INBOUND_ENTRY_KIND } = await import("../dist/channels/email-message.js");
 
   await chat.commit(async (tx) => {
     await tx.appendEntry(chat.id, {
@@ -896,7 +897,7 @@ test("classifier strips untrusted cron payloads and keeps only emailInbound.owne
       }],
     });
     await tx.appendEntry(chat.id, {
-      kind: UserEntry.kind,
+      kind: EMAIL_INBOUND_ENTRY_KIND,
       data: { emailInbound: { ownerNote: "Owner top note only" } },
       model: [{
         role: "user",
@@ -905,8 +906,8 @@ test("classifier strips untrusted cron payloads and keeps only emailInbound.owne
       }],
     });
     await tx.appendEntry(chat.id, {
-      kind: UserEntry.kind,
-      data: { emailInbound: {} },
+      kind: EMAIL_INBOUND_ENTRY_KIND,
+      // Missing data.emailInbound must STILL fail closed and omit raw model content.
       model: [{
         role: "user",
         timestamp: 3,

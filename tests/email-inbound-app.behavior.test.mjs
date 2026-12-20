@@ -358,25 +358,76 @@ test("inbound IMAP → App ingress seeds watermark, filters preflight/DKIM, open
   assert.equal(dup.duplicate, true);
   assert.equal(dup.thread, emailThread.id);
 
-  // 4. Capacity refusal: fill open side-threads to APP_LIMITS.maxOpenThreads, ensure next email is deferred without advancing watermark or marking \Seen.
-  const currentOpen = st.threads.filter((th) => th.id !== "main" && !th.archived).length;
+  // 4. Transient DNS error defers cleanly without advancing watermark or marking \Seen.
+  const zwspSubjectWire = `=?UTF-8?B?${Buffer.from("Transient DNS retry\u200b", "utf8").toString("base64")}?=`;
+  const dnsDeferredMail = buildSignedMail({
+    privateKey: rsa.privateKey,
+    from: '"Owner, Main" <owner@example.org>',
+    subject: zwspSubjectWire,
+    body: "retry after DNS recovers",
+  });
+  messages.set(14, {
+    envelopeFrom: "owner@example.org",
+    fromHeader: '"Owner, Main" <owner@example.org>',
+    subject: zwspSubjectWire,
+    raw: dnsDeferredMail,
+  });
+  const dnsPoll = await pollEmailInboundOnce({
+    ...pollOpts,
+    resolveTxt: async () => { throw new Error("ETIMEDOUT"); },
+  }, ctx);
+  assert.equal(dnsPoll.admitted, 0);
+  assert.equal(dnsPoll.skipped, 0);
+  assert.equal(imap.seen.includes(14), false, "DNS-deferred mail must NOT be marked \\Seen");
+  await untilAsync(async () => {
+    const doc = await gateway.harness.snapshot(EmailStateDoc, stateConv.id, ctx);
+    return doc.lastUid === 13;
+  }, "watermark stayed at 13 on DNS error");
+
+  // Once DNS recovers, quoted-comma From + ZWSP subject admits cleanly with valid title.
+  chat.setResponses([() => fauxAssistantMessage("DNS recovered.")]);
+  const recoveredPoll = await pollEmailInboundOnce(pollOpts, ctx);
+  assert.equal(recoveredPoll.admitted, 1);
+  assert.equal(imap.seen.includes(14), true);
+
+  // 5. Capacity refusal: fill open side-threads to APP_LIMITS.maxOpenThreads, ensure next email
+  // (with an attachment) is deferred without advancing watermark, marking \Seen, or leaking files.
+  const stAfterDns = await appState(gateway);
+  const currentOpen = stAfterDns.threads.filter((th) => th.id !== "main" && !th.archived).length;
   for (let i = currentOpen; i < APP_LIMITS.maxOpenThreads; i += 1) {
     const res = await rpc(client, "thread.create", { key: `cap_${i}`, title: `Cap ${i}` });
     assert.equal(res.ok, true);
   }
+  const { readdir } = await import("node:fs/promises");
+  const inboxDir = join(workspace, "media", "email-inbox");
+  const filesBeforeCap = await readdir(inboxDir);
   const capMail = buildSignedMail({
     privateKey: rsa.privateKey,
     from: "owner@example.org",
     subject: "Deferred at cap",
     body: "waiting for room",
+    attachment: { filename: "deferred.pdf", contentType: "application/pdf", bytes: Buffer.from("%PDF-1.4 deferred") },
   });
-  messages.set(14, { envelopeFrom: "owner@example.org", fromHeader: "owner@example.org", subject: "Deferred at cap", raw: capMail });
+  messages.set(15, { envelopeFrom: "owner@example.org", fromHeader: "owner@example.org", subject: "Deferred at cap", raw: capMail });
   const capPoll = await pollEmailInboundOnce(pollOpts, ctx);
   assert.equal(capPoll.admitted, 0);
   assert.equal(capPoll.deferredCapacity, true);
-  assert.equal(imap.seen.includes(14), false, "capacity-deferred mail must NOT be marked \\Seen");
+  assert.equal(imap.seen.includes(15), false, "capacity-deferred mail must NOT be marked \\Seen");
+  const filesAfterCap = await readdir(inboxDir);
+  assert.deepEqual(filesAfterCap, filesBeforeCap, "capacity-deferred mail must NOT leak attachment files");
   await untilAsync(async () => {
     const doc = await gateway.harness.snapshot(EmailStateDoc, stateConv.id, ctx);
-    return doc.lastUid === 13;
-  }, "watermark stayed at 13");
+    return doc.lastUid === 14;
+  }, "watermark stayed at 14");
+
+  // 6. Concurrent duplicate at capacity still resolves as duplicate without leaking an orphan thread.
+  const racingDup = await gateway.appInboundEmail.current().admitInboundEmail({
+    dedupeKey: "email:100:13",
+    subject: "Budget review",
+    text: "racing duplicate",
+    atMs: Date.now(),
+  });
+  assert.equal(racingDup.status, "admitted");
+  assert.equal(racingDup.duplicate, true);
+  assert.equal(racingDup.thread, emailThread.id);
 });

@@ -32,10 +32,10 @@
     "discord.js": "14.28.0",
     "grammy": "1.46.0",
     "htmlparser2": "12.0.0",
-    "imapflow": "^1.7.8",
+    "imapflow": "1.7.8",
     "ipaddr.js": "2.3.0",
-    "mailparser": "^3.14.1",
-    "nodemailer": "^7.0.13",
+    "mailparser": "3.14.1",
+    "nodemailer": "10.6.8",
     "tsx": "4.23.15",
     "typebox": "1.3.27",
     "web-push": "4.0.0",
@@ -43,7 +43,7 @@
   },
   "devDependencies": {
     "@types/node": "22.20.5",
-    "@types/nodemailer": "^7.0.12",
+    "@types/nodemailer": "7.0.12",
     "@types/ws": "8.18.2",
     "typescript": "5.9.3"
   }

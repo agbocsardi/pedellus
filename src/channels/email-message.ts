@@ -11,8 +11,10 @@
  *   bodies leave `ownerNote` undefined so the tool safety classifier never sees untrusted mail text.
  */
 import { simpleParser } from "mailparser";
+import { sanitizeOriginalName } from "../media/attachments.js";
 import type { EmailAttachmentConfig } from "./email-config.js";
 import { parseFromAddress } from "./email-config.js";
+import { hasUnquotedCommaOrBadQuotes } from "./email-dkim.js";
 import { htmlToText, sanitizeEmailSubject } from "./email-render.js";
 
 export interface EmailParsedAttachment {
@@ -117,7 +119,8 @@ export function mimeTypeAllowed(contentType: string, patterns: readonly string[]
 }
 
 function sanitizeAttachmentLabel(name: string | undefined): string {
-  const raw = (name ?? "attachment").replace(/[\u0000-\u001f\u007f-\u009f[\]]/gu, " ").trim();
+  const cleaned = sanitizeOriginalName(name);
+  const raw = (cleaned ?? "attachment").replace(/[\[\]]/gu, " ").trim();
   return raw === "" ? "attachment" : raw.slice(0, 120);
 }
 
@@ -237,7 +240,7 @@ export function preflightSenderCandidates(preflight: {
   const fromHeaders = preflight.headers.from ?? [];
   if (fromHeaders.length === 1) {
     const raw = fromHeaders[0]!;
-    if (raw.includes(",")) return { ok: false };
+    if (hasUnquotedCommaOrBadQuotes(raw)) return { ok: false };
     const parsed = parseFromAddress(raw);
     if (parsed !== undefined) return { ok: true, from: parsed };
     return { ok: false };

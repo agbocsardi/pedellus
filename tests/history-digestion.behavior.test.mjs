@@ -1917,15 +1917,19 @@ test("a fresh start beyond the verification bound is refused loudly and skips no
   }
 });
 
-test("transcript projections share one user-input kind set, including cron input", async () => {
+test("transcript projections share one user-input kind set, including cron and inbound email input", async () => {
   const { CRON_INPUT_ENTRY_KIND } = await load(`${pkg}/dist/automation/cron.js`);
+  const { EMAIL_INBOUND_ENTRY_KIND } = await load(`${pkg}/dist/channels/email-message.js`);
   const transcript = await load(`${pkg}/dist/history/transcript.js`);
   const { renderEntry } = await load(`${pkg}/dist/history/summary-source.js`);
   const { projectEntry } = await load(`${pkg}/dist/memory/history-source.js`);
   const { browsedEntry } = await load(`${pkg}/dist/history/entry-view.js`);
   const digestion = await load(`${pkg}/dist/history/digestion.js`);
 
-  assert.deepEqual([...transcript.USER_INPUT_ENTRY_KINDS].sort(), [CRON_INPUT_ENTRY_KIND, "pi.user"].sort());
+  assert.deepEqual(
+    [...transcript.USER_INPUT_ENTRY_KINDS].sort(),
+    [CRON_INPUT_ENTRY_KIND, EMAIL_INBOUND_ENTRY_KIND, "pi.user"].sort(),
+  );
   // The digestion re-exports are the shared implementations, not copies.
   assert.equal(digestion.clipPreview, transcript.clipPreview);
   assert.equal(digestion.COMPACT_PREVIEW_MARKER, transcript.COMPACT_PREVIEW_MARKER);
@@ -1941,6 +1945,17 @@ test("transcript projections share one user-input kind set, including cron input
   assert.deepEqual(projectEntry(cron).parts.map((part) => [part.role, part.body]), [["user", "daily check"]]);
   assert.equal(browsedEntry(cron, "messages", 100)?.label, "user (cron)");
   assert.equal(digestion.evidenceShapeOf(cron)?.role, "user");
+
+  const email = {
+    id: 8,
+    kind: EMAIL_INBOUND_ENTRY_KIND,
+    model: [{ role: "user", content: [{ type: "text", text: "forwarded invoice" }], timestamp: 2_000 }],
+  };
+  assert.equal(renderEntry(email).text, "[User]: forwarded invoice");
+  assert.equal(renderEntry(email).message, true);
+  assert.deepEqual(projectEntry(email).parts.map((part) => [part.role, part.body]), [["user", "forwarded invoice"]]);
+  assert.equal(browsedEntry(email, "messages", 100)?.label, "user (inbound email)");
+  assert.equal(digestion.evidenceShapeOf(email)?.role, "user");
 
   const unknown = { ...cron, kind: "nanobot.unknown" };
   assert.equal(renderEntry(unknown).text, "");

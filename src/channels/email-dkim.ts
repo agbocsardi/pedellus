@@ -25,6 +25,10 @@ export interface DkimVerifyOptions {
   readonly resolveTxt?: DkimTxtResolver;
   /** Current clock in epoch milliseconds (for `x=` expiry checks). */
   readonly now?: () => number;
+  /** Optional abort signal to cancel waiting on slow DNS lookups. */
+  readonly signal?: AbortSignal;
+  /** Per-lookup DNS timeout in milliseconds (default 10 000). */
+  readonly dnsTimeoutMs?: number;
   /** Cap on `DKIM-Signature` headers inspected per message. */
   readonly maxSignatures?: number;
   /** Cap on DNS TXT lookups per message. */
@@ -34,6 +38,7 @@ export interface DkimVerifyOptions {
 export type DkimFailureReason =
   | "malformed-message"
   | "invalid-from"
+  | "duplicate-subject"
   | "no-signature"
   | "body-length-forbidden"
   | "misaligned-domain"
@@ -73,6 +78,8 @@ interface RawHeader {
 
 const DEFAULT_MAX_SIGNATURES = 5;
 const DEFAULT_MAX_DNS_LOOKUPS = 5;
+const DEFAULT_DNS_TIMEOUT_MS = 10_000;
+const MIN_RSA_KEY_BITS = 1024;
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const DOMAIN_NAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
@@ -125,16 +132,11 @@ function parseRawHeaders(headerSection: string): RawHeader[] {
   return headers;
 }
 
-/** Strict single-sender check: exactly one `From` header containing exactly one email address. */
-function extractSingleFrom(headers: readonly RawHeader[]): string | undefined {
-  const fromHeaders = headers.filter((header) => header.lowerName === "from");
-  if (fromHeaders.length !== 1) return undefined;
-  const unfolded = fromHeaders[0]!.rawValue.replace(/\r\n[ \t]+/g, " ").trim();
-  if (unfolded === "") return undefined;
-  // Reject commas outside quoted strings (multiple addresses in one From header).
+/** True when `text` contains an unquoted comma or an unclosed double-quoted string. */
+export function hasUnquotedCommaOrBadQuotes(text: string): boolean {
   let quoted = false;
-  for (let i = 0; i < unfolded.length; i += 1) {
-    const ch = unfolded[i];
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
     if (ch === "\\" && quoted) {
       i += 1;
       continue;
@@ -143,9 +145,18 @@ function extractSingleFrom(headers: readonly RawHeader[]): string | undefined {
       quoted = !quoted;
       continue;
     }
-    if (ch === "," && !quoted) return undefined;
+    if (ch === "," && !quoted) return true;
   }
-  if (quoted) return undefined;
+  return quoted;
+}
+
+/** Strict single-sender check: exactly one `From` header containing exactly one email address. */
+function extractSingleFrom(headers: readonly RawHeader[]): string | undefined {
+  const fromHeaders = headers.filter((header) => header.lowerName === "from");
+  if (fromHeaders.length !== 1) return undefined;
+  const unfolded = fromHeaders[0]!.rawValue.replace(/\r\n[ \t]+/g, " ").trim();
+  if (unfolded === "") return undefined;
+  if (hasUnquotedCommaOrBadQuotes(unfolded)) return undefined;
   return parseFromAddress(unfolded);
 }
 
@@ -173,8 +184,9 @@ function stripSignatureValue(rawDkimHeader: string): string | undefined {
   if (colon <= 0) return undefined;
   const headerName = rawDkimHeader.slice(0, colon);
   const value = rawDkimHeader.slice(colon + 1);
-  // Match `b=<value>` either at start of value or preceded by `;` and optional whitespace/FWS.
-  const match = /(^|;)(?:\r\n)?[ \t]*b[ \t]*=[ \t]*[^;]*/.exec(value);
+  // Match `b=<value>` either at start of value or preceded by `;` and optional whitespace/FWS
+  // (including spaces/tabs before folded CRLF continuations).
+  const match = /(^|;)[ \t]*(?:\r\n[ \t]+)*b[ \t]*=[ \t]*[^;]*/.exec(value);
   if (match === null) return undefined;
   const full = match[0];
   const eqIndex = full.indexOf("=");
@@ -236,7 +248,8 @@ function parseDkimPublicKey(keyType: string, pTag: string): KeyObject | undefine
   try {
     if (keyType === "rsa") {
       const key = createPublicKey({ key: der, format: "der", type: "spki" });
-      return key.asymmetricKeyType === "rsa" ? key : undefined;
+      const bits = key.asymmetricKeyDetails?.modulusLength;
+      return key.asymmetricKeyType === "rsa" && typeof bits === "number" && bits >= MIN_RSA_KEY_BITS ? key : undefined;
     }
     if (keyType === "ed25519") {
       const spki = der.length === 32 ? Buffer.concat([ED25519_SPKI_PREFIX, der]) : der;
@@ -300,6 +313,31 @@ function verifyOneSignature(
   }
 }
 
+async function resolveTxtBounded(
+  resolveTxt: DkimTxtResolver,
+  name: string,
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+): Promise<string[][]> {
+  if (signal?.aborted) {
+    throw new Error("aborted");
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    return await new Promise<string[][]>((resolve, reject) => {
+      onAbort = () => reject(new Error("aborted"));
+      signal?.addEventListener("abort", onAbort, { once: true });
+      timer = setTimeout(() => reject(new Error("dns-timeout")), Math.max(1, timeoutMs));
+      timer.unref?.();
+      resolveTxt(name).then(resolve, reject);
+    });
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
+  }
+}
+
 export async function verifyDkim(
   rawMessage: Buffer,
   options: DkimVerifyOptions = {},
@@ -309,6 +347,8 @@ export async function verifyDkim(
   const nowSec = Math.floor(nowMs / 1000);
   const maxSignatures = options.maxSignatures ?? DEFAULT_MAX_SIGNATURES;
   const maxDnsLookups = options.maxDnsLookups ?? DEFAULT_MAX_DNS_LOOKUPS;
+  const dnsTimeoutMs = options.dnsTimeoutMs ?? DEFAULT_DNS_TIMEOUT_MS;
+  const signal = options.signal;
 
   const split = splitMessage(rawMessage);
   if (split === undefined) return { ok: false, reason: "malformed-message" };
@@ -317,6 +357,9 @@ export async function verifyDkim(
   if (from === undefined) return { ok: false, reason: "invalid-from" };
   const fromDomain = domainOfEmail(from);
   if (fromDomain === undefined) return { ok: false, reason: "invalid-from" };
+  // Reject duplicate Subject headers to prevent prepended-Subject title smuggling.
+  const subjectHeaders = headers.filter((header) => header.lowerName === "subject");
+  if (subjectHeaders.length > 1) return { ok: false, reason: "duplicate-subject" };
 
   const dkimHeaders = headers.filter((header) => header.lowerName === "dkim-signature");
   if (dkimHeaders.length === 0) return { ok: false, reason: "no-signature" };
@@ -442,8 +485,9 @@ export async function verifyDkim(
     lookups += 1;
     let txtChunks: string[][];
     try {
-      txtChunks = await resolveTxt(`${selector}._domainkey.${domain}`);
+      txtChunks = await resolveTxtBounded(resolveTxt, `${selector}._domainkey.${domain}`, dnsTimeoutMs, signal);
     } catch {
+      if (signal?.aborted) return { ok: false, reason: "dns-error" };
       lastFailure = "dns-error";
       continue;
     }
@@ -457,6 +501,11 @@ export async function verifyDkim(
       if (recordTags === undefined) continue;
       const version = recordTags.get("v");
       if (version !== undefined && version.toUpperCase() !== "DKIM1") continue;
+      const flags = (recordTags.get("t") ?? "").toLowerCase().split(":").map((flag) => flag.trim());
+      if (flags.includes("s") && domain !== fromDomain) {
+        keyFailure = "misaligned-domain";
+        continue;
+      }
       const pTag = recordTags.get("p");
       if (pTag === undefined) continue;
       if (pTag === "") {

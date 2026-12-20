@@ -91,13 +91,16 @@ const PREFLIGHT_HEADERS = [
 
 const PRE_DATA_ERROR_CODES = new Set([
   "EAUTH",
-  "EENVELOPE",
-  "EMESSAGE",
   "ETLS",
   "EREQUIRETLS",
 ]);
 
-const PRE_DATA_COMMANDS = new Set(["EHLO", "HELO", "STARTTLS", "AUTH", "MAIL", "RCPT"]);
+/** Real Nodemailer pre-DATA `err.command` prefixes (`MAIL FROM`, `RCPT TO`, `AUTH LOGIN`, etc.). */
+const PRE_DATA_COMMAND_PREFIXES = ["CONN", "EHLO", "HELO", "STARTTLS", "AUTH", "MAIL", "RCPT"] as const;
+
+function isPreDataCommand(command: string): boolean {
+  return PRE_DATA_COMMAND_PREFIXES.some((prefix) => command === prefix || command.startsWith(`${prefix} `));
+}
 
 /** Unfold raw header bytes into lowercase names mapped to ordered values. */
 export function parsePreflightHeaders(raw: Buffer | undefined): Record<string, string[]> {
@@ -125,15 +128,19 @@ export function parsePreflightHeaders(raw: Buffer | undefined): Record<string, s
 
 /**
  * Classify a nodemailer send error honestly:
- * - Only provably pre-DATA refusals (`EAUTH`, `EENVELOPE`, `EMESSAGE`, `ETLS`, `EREQUIRETLS`, or
- *   an explicit numeric response on a pre-DATA SMTP command) return `"failed"`.
- * - Every connection/socket/timeout/stream failure returns `"unknown"` (never blindly retried).
+ * - Pre-DATA auth/TLS errors (`EAUTH`, `ETLS`, `EREQUIRETLS`) or an explicit numeric 4xx/5xx SMTP
+ *   response on a pre-DATA command (`EHLO`, `HELO`, `STARTTLS`, `AUTH *`, `MAIL FROM`, `RCPT TO`,
+ *   or `EENVELOPE`) return `"failed"`.
+ * - An explicit 4xx/5xx SMTP rejection on `DATA` / `EMESSAGE` also returns `"failed"` (the server
+ *   definitively rejected the message).
+ * - Every connection/socket/timeout/stream failure without an explicit server rejection returns
+ *   `"unknown"` (never blindly retried).
  */
 export function classifySmtpError(error: unknown): EmailSendOutcome {
   if (error === null || typeof error !== "object") return { status: "unknown" };
   const record = error as { code?: unknown; command?: unknown; responseCode?: unknown };
   const code = typeof record.code === "string" ? record.code.toUpperCase() : "";
-  const command = typeof record.command === "string" ? record.command.toUpperCase() : "";
+  const command = typeof record.command === "string" ? record.command.toUpperCase().trim() : "";
   const responseCode = typeof record.responseCode === "number"
     && Number.isInteger(record.responseCode)
     && record.responseCode >= 100
@@ -144,8 +151,11 @@ export function classifySmtpError(error: unknown): EmailSendOutcome {
   if (PRE_DATA_ERROR_CODES.has(code)) {
     return { status: "failed", ...(responseCode === undefined ? {} : { responseCode }) };
   }
-  if (responseCode !== undefined && PRE_DATA_COMMANDS.has(command)) {
+  if (responseCode !== undefined && (isPreDataCommand(command) || code === "EENVELOPE" || code === "EMESSAGE" || command === "DATA")) {
     return { status: "failed", responseCode };
+  }
+  if (code === "EENVELOPE" && command !== "DATA") {
+    return { status: "failed" };
   }
   return { status: "unknown" };
 }
@@ -186,6 +196,8 @@ export function createSmtpSender(config: EmailSmtpConfig, password: string): Ema
     connectionTimeout: 15_000,
     greetingTimeout: 15_000,
     socketTimeout: 30_000,
+    disableFileAccess: true,
+    disableUrlAccess: true,
   });
   return {
     async send(mail) {
@@ -237,15 +249,15 @@ export async function connectImapClient(
   try {
     await client.connect();
     if (signal?.aborted) {
+      signal.removeEventListener("abort", onAbort);
       client.close();
       throw new EmailTransportError("IMAP connection aborted");
     }
   } catch (error) {
+    signal?.removeEventListener("abort", onAbort);
     client.close();
     if (error instanceof EmailTransportError) throw error;
     throw new EmailTransportError("IMAP connection failed", { cause: error });
-  } finally {
-    signal?.removeEventListener("abort", onAbort);
   }
 
   return {
@@ -255,7 +267,13 @@ export async function connectImapClient(
     async selectMailbox(mailbox) {
       const box = await client.mailboxOpen(mailbox, { readOnly: false });
       const uidValidity = String(box.uidValidity);
-      const highestUid = box.uidNext > 0 ? box.uidNext - 1 : 0;
+      let highestUid = box.uidNext > 0 ? box.uidNext - 1 : 0;
+      if (box.uidNext <= 0 && box.exists > 0) {
+        const all = await client.search({ all: true }, { uid: true });
+        if (Array.isArray(all) && all.length > 0) {
+          highestUid = all.reduce((max, uid) => (Number.isSafeInteger(uid) && uid > max ? uid : max), 0);
+        }
+      }
       return { uidValidity, highestUid };
     },
     async unseenUids(afterUid) {
@@ -306,6 +324,11 @@ export async function connectImapClient(
       await client.messageFlagsAdd(String(uid), ["\\Deleted"], { uid: true });
     },
     async close() {
+      signal?.removeEventListener("abort", onAbort);
+      if (signal?.aborted) {
+        client.close();
+        return;
+      }
       try {
         await client.logout();
       } catch {

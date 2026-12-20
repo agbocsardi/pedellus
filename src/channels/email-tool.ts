@@ -126,6 +126,9 @@ export function createEmailTool(options: EmailToolOptions): { readonly extension
             maxBytes: EMAIL_TOOL_LIMITS.maxPathFileBytes,
           });
           rawBody = file.bytes.toString("utf8");
+          if (rawBody.trim() === "") {
+            return errorResult("file content must be non-empty.");
+          }
           if (rawBody.length > EMAIL_TOOL_LIMITS.maxBodyChars) {
             return errorResult(`file content exceeds the ${EMAIL_TOOL_LIMITS.maxBodyChars}-character limit.`);
           }

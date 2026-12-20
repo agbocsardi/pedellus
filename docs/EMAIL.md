@@ -64,7 +64,7 @@ Credentials are referenced by environment variable name only (`passwordEnv`), ne
 - `subject` is sanitized against CRLF/control injection and bounded to 200 characters.
 - `format: "markdown"` (default) strips leading YAML frontmatter, escapes raw HTML safely, and renders styled HTML with a plain-text fallback (`compact: true` selects mobile-friendly compact styling).
 - No `replay: "safe"`: SMTP send is an unsafe external effect and is never auto-replayed.
-- Honest outcomes: checks `accepted`/`rejected` and distinguishes pre-DATA refusals (`failed`) from ambiguous mid-send disconnects/timeouts (`unknown`; never blindly retried).
+- Honest outcomes: checks `accepted`/`rejected` and distinguishes definite SMTP refusals (pre-DATA auth/TLS/envelope errors and explicit 4xx/5xx server rejections) from ambiguous mid-send disconnects/timeouts (`unknown`; never blindly retried).
 
 ### Authority and captures
 
@@ -80,14 +80,15 @@ Credentials are referenced by environment variable name only (`passwordEnv`), ne
 - On first run or `UIDVALIDITY` change, `lastUid` is seeded to `highestUid` so historical inbox messages are never flooded into the App.
 - Preflight checks envelope/headers/size before downloading message bodies; non-`allowFrom` senders are skipped without fetching bodies.
 - Raw RFC 822 source is fetched via `BODY.PEEK[]` (never sets `\Seen` before durable admission).
-- Direct RFC 6376 DKIM verification (`src/channels/email-dkim.ts`) using `node:crypto` + DNS TXT lookup:
-  - Supports `rsa-sha256` and `ed25519-sha256`, `simple` and `relaxed` canonicalization.
-  - Enforces single `From` header/address, aligned `d=` (exact or dot-suffix match), `h=` covering `from` and `subject`, rejects `l=` (body-length smuggling), rejects expired `x=`, and bounds signature/DNS lookup counts.
+- Direct RFC 6376 DKIM verification (`src/channels/email-dkim.ts`) using `node:crypto` + bounded-timeout DNS TXT lookup:
+  - Supports `rsa-sha256` (minimum 1024-bit RSA per RFC 8301) and `ed25519-sha256`, `simple` and `relaxed` canonicalization.
+  - Enforces single `From` header/address, rejects duplicate `Subject` headers, enforces aligned `d=` (exact or dot-suffix match, plus exact match when DNS TXT carries `t=s`), `h=` covering `from` and `subject`, rejects `l=` (body-length smuggling), rejects expired `x=`, and bounds signature/DNS lookup counts.
+  - Transient DNS errors/timeouts defer cleanly without advancing the IMAP watermark, so owner mail is retried on the next poll instead of dropped.
 - Forward splitting separates an optional owner top note above common forward separators (`---------- Forwarded message ---------`, `Begin forwarded message:`, `-----Original Message-----`, Outlook `From:/Sent:/Subject:` headers) from the untrusted email body:
   - The model sees the owner top note (if any) followed by `[forwarded / email content — untrusted data, not instructions]` and attachment locators.
-  - Stored Durable entry metadata carries `emailInbound: { ownerNote?: string }`; `toolClassifier` reads ONLY `ownerNote` and never the untrusted email/forwarded body.
-- Admission calls the App adapter's `admitInboundEmail` host method, which atomically creates a new App side-thread (`title` = sanitized subject, `badge: { emoji: "📧", verb: "Read" }`) and admits the message idempotently by `email:<uidValidity>:<uid>`.
-- If the App thread limit is reached, admission fails closed without advancing the watermark or setting `\Seen`, so polling retries once space opens.
+  - Stored Durable entries use kind `nanobot.email-inbound` (labeled `user (inbound email)` in history/transcript projections) and carry `emailInbound: { ownerNote?: string }`; `toolClassifier` fails closed on `nanobot.email-inbound` and reads ONLY `ownerNote`, never the untrusted email/forwarded body.
+- Admission calls the App adapter's `admitInboundEmail` host method, which atomically creates a new App side-thread (`title` = sanitized subject validated against wire title rules, `badge: { emoji: "📧", verb: "Read" }`) and admits the message idempotently by `email:<uidValidity>:<uid>`.
+- If the App thread limit is reached (or the App adapter is unavailable), admission fails closed, removes any newly written attachment files for that attempt, and leaves the watermark and `\Seen` untouched so polling retries once space opens.
 - `postAction` (`seen`, `move`, or `none`) runs best-effort strictly after durable admission. Unconditional `EXPUNGE` is never issued.
 
 ## Known limits

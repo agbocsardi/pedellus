@@ -12,6 +12,7 @@
  */
 import { AssistantEntry, ToolResultEntry, UserEntry } from "@earendil-works/pi-durable";
 import { CRON_INPUT_ENTRY_KIND, CRON_RESULT_ENTRY_KIND } from "../automation/cron.js";
+import { EMAIL_INBOUND_ENTRY_KIND } from "../channels/email-message.js";
 import { WORKER_INPUT_ENTRY_KIND, WORKER_STEER_ENTRY_KIND } from "../workers/worker-task.js";
 
 /** Plain JSON-object check for stored entry payloads (arrays and null excluded). */
@@ -25,7 +26,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
  * are shown only by the entry view, under their own labels.
  */
 export const USER_INPUT_ENTRY_KINDS: ReadonlySet<string> = Object.freeze(
-  new Set<string>([UserEntry.kind, CRON_INPUT_ENTRY_KIND]),
+  new Set<string>([UserEntry.kind, CRON_INPUT_ENTRY_KIND, EMAIL_INBOUND_ENTRY_KIND]),
 );
 
 export function isUserInputKind(kind: unknown): boolean {
@@ -46,6 +47,7 @@ export function transcriptRoleOf(kind: unknown): TranscriptEntryRole | undefined
 const TASK_INPUT_LABELS: Readonly<Record<string, string>> = Object.freeze({
   [CRON_INPUT_ENTRY_KIND]: "user (cron)",
   [CRON_RESULT_ENTRY_KIND]: "assistant (scheduled result)",
+  [EMAIL_INBOUND_ENTRY_KIND]: "user (inbound email)",
   [WORKER_INPUT_ENTRY_KIND]: "user (worker task)",
   [WORKER_STEER_ENTRY_KIND]: "assistant (worker steer)",
 });

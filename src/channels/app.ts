@@ -77,6 +77,7 @@ import {
   APP_MAIN_THREAD,
   parseThreadId,
   validAppAgentName,
+  validThreadTitle,
   validVapidPrivateKey,
   validVapidPublicKey,
   validVapidSubject,
@@ -1478,6 +1479,16 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
   }
   const detachConsole = gateway.appConsole?.attach(devices.console);
   const detachActions = gateway.appActions?.attach(actionHost);
+  class InboundEmailDuplicateError extends Error {
+    constructor(readonly thread: string) {
+      super("inbound-email-duplicate");
+    }
+  }
+  class InboundEmailCapacityError extends Error {
+    constructor() {
+      super("inbound-email-capacity");
+    }
+  }
   const inboundEmailHost: AppInboundEmailHost = {
     async admitInboundEmail(request: InboundEmailRequest): Promise<InboundEmailAdmission> {
       if (stopping || signal?.aborted) return { status: "stopped" };
@@ -1487,21 +1498,20 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       }
       let thread: string;
       do { thread = `t_${randomBytes(18).toString("base64url")}`; } while (threadInfo(state, thread) !== undefined);
-      const title = sanitizeEmailSubject(request.subject, APP_LIMITS.threadTitleChars) ?? "Email";
+      const rawTitle = request.subject.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, " ");
+      const candidateTitle = sanitizeEmailSubject(rawTitle, APP_LIMITS.threadTitleChars);
+      const title = candidateTitle !== undefined && validThreadTitle(candidateTitle) ? candidateTitle : "Email";
       const atMs = request.atMs;
       const at = new Date(atMs).toISOString();
       const emailInbound = request.ownerNote === undefined ? {} : { ownerNote: request.ownerNote };
-      let capacity = false;
-      let duplicateThread: string | undefined;
       const register = (doc: Draft<AppChannelState>): void => {
         const prior = doc.createKeys?.find((entry) => entry.key === request.dedupeKey);
         if (prior !== undefined) {
-          duplicateThread = prior.thread;
-          return;
+          // Throw to roll back `createAppThread` so no orphan conversation is created or mapped.
+          throw new InboundEmailDuplicateError(prior.thread);
         }
         if (!canOpenSideThread(doc) || doc.pending.length >= APP_LIMITS.maxPending) {
-          capacity = true;
-          throw new Error("inbound-email-capacity");
+          throw new InboundEmailCapacityError();
         }
         const info: AppThreadInfo = {
           id: thread,
@@ -1542,12 +1552,21 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
           await mutateState(() => undefined);
         }
       } catch (error) {
-        if (capacity || error instanceof AppThreadCapacityError) return { status: "capacity" };
+        if (error instanceof InboundEmailDuplicateError) {
+          await mutateState(() => undefined).catch(() => undefined);
+          return { status: "admitted", thread: error.thread, duplicate: true };
+        }
+        if (error instanceof InboundEmailCapacityError || error instanceof AppThreadCapacityError) {
+          // Refresh state to distinguish a racing duplicate at capacity from genuine capacity exhaustion.
+          await mutateState(() => undefined).catch(() => undefined);
+          const raced = state.createKeys?.find((entry) => entry.key === request.dedupeKey);
+          if (raced !== undefined) {
+            return { status: "admitted", thread: raced.thread, duplicate: true };
+          }
+          return { status: "capacity" };
+        }
         if (stopping || signal?.aborted) return { status: "stopped" };
         throw error;
-      }
-      if (duplicateThread !== undefined) {
-        return { status: "admitted", thread: duplicateThread, duplicate: true };
       }
       commands.publish();
       void commands.pushModelEvents([thread]);
