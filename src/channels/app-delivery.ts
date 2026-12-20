@@ -17,6 +17,7 @@ import type { Context, Draft } from "@earendil-works/chord";
 import { withTelemetry } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { AssistantEntry, InboxDoc, LiveDoc } from "@earendil-works/pi-durable";
+import { EMAIL_INBOUND_ENTRY_KIND } from "./email-message.js";
 import type { Conversation, ConversationId, EntryId, Submission } from "@earendil-works/pi-durable";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { journalEvent, observeOperation } from "../observability.js";
@@ -335,7 +336,13 @@ export function createAppDelivery(session: AppSession): AppDelivery {
             () => files.prepare(item.attachments, item.text, signal), trace);
           await gateway.beforeOwnerInput?.(sessionForThread(thread), conversation.id, content, adapterContext);
           submission = await conversation.submit({
-            type: "input", content, requestId, whenBusy,
+            type: "input",
+            content,
+            requestId,
+            whenBusy,
+            ...(item.emailInbound === undefined
+              ? {}
+              : { entry: { kind: EMAIL_INBOUND_ENTRY_KIND, data: { emailInbound: item.emailInbound } } }),
           }, withTelemetry(trace, adapterContext));
         }
       }

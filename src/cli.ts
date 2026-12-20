@@ -808,6 +808,24 @@ async function runGateway(config: LoadedConfig): Promise<void> {
             }),
         restart: restartHost,
       }, context));
+      if (config.email?.inbound !== undefined && gateway.appInboundEmail !== undefined) {
+        const imapPassword = Object.hasOwn(process.env, config.email.inbound.imap.passwordEnv)
+          ? process.env[config.email.inbound.imap.passwordEnv]
+          : undefined;
+        if (typeof imapPassword !== "string" || imapPassword === "") {
+          throw new StartupDiagnosticError("emailCredential");
+        }
+        const activeGateway = gateway;
+        const { runEmailInbound } = await import("./channels/email-inbound.js");
+        channels.start("gateway.email.inbound", runEmailInbound({
+          config: config.email.inbound,
+          conversationFor: (sessionKey, ctx) => activeGateway.conversationFor(sessionKey, ctx),
+          appInboundEmail: activeGateway.appInboundEmail!,
+          ...(config.media === undefined
+            ? {}
+            : { media: { workspace: config.workspace, directory: config.media.directory } }),
+        }, context));
+      }
     }
     journalEvent("gateway.surfaces.started");
     if (!channels.started()) {

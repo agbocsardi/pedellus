@@ -105,8 +105,10 @@ import { createAppCommands } from "./app-commands.js";
 import { createAppDelivery, type AppDelivery } from "./app-delivery.js";
 import { createAppDevices, type AppConsole } from "./app-devices.js";
 import type { AppSession } from "./app-session.js";
-import { canOpenSideThread, createAppThreads, openThread, setArchived, threadInfo } from "./app-threads.js";
+import { AppThreadCapacityError, canOpenSideThread, createAppThreads, openThread, setArchived, threadInfo } from "./app-threads.js";
 import type { AppActionRegistry } from "./app-tool.js";
+import type { AppInboundEmailHost, AppInboundEmailRegistry, InboundEmailAdmission, InboundEmailRequest } from "./email-inbound.js";
+import { sanitizeEmailSubject } from "./email-render.js";
 import type { AppReactionNote } from "./app-reactions.js";
 import { createChannelControlLedger, submitFlushedOwnerInput } from "./session-runtime.js";
 
@@ -281,6 +283,11 @@ export interface AppGateway extends Omit<ChannelGateway, "harness"> {
    * refused, because no channel can deliver it.
    */
   appActions?: AppActionRegistry;
+  /**
+   * Live inbound email admission host registry; attached by the running app adapter so the
+   * authenticated IMAP poller can atomically open titled side-threads and admit messages.
+   */
+  appInboundEmail?: AppInboundEmailRegistry;
 }
 
 export interface AppConsoleRegistry {
@@ -1471,6 +1478,84 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
   }
   const detachConsole = gateway.appConsole?.attach(devices.console);
   const detachActions = gateway.appActions?.attach(actionHost);
+  const inboundEmailHost: AppInboundEmailHost = {
+    async admitInboundEmail(request: InboundEmailRequest): Promise<InboundEmailAdmission> {
+      if (stopping || signal?.aborted) return { status: "stopped" };
+      const existing = state.createKeys?.find((entry) => entry.key === request.dedupeKey);
+      if (existing !== undefined) {
+        return { status: "admitted", thread: existing.thread, duplicate: true };
+      }
+      let thread: string;
+      do { thread = `t_${randomBytes(18).toString("base64url")}`; } while (threadInfo(state, thread) !== undefined);
+      const title = sanitizeEmailSubject(request.subject, APP_LIMITS.threadTitleChars) ?? "Email";
+      const atMs = request.atMs;
+      const at = new Date(atMs).toISOString();
+      const emailInbound = request.ownerNote === undefined ? {} : { ownerNote: request.ownerNote };
+      let capacity = false;
+      let duplicateThread: string | undefined;
+      const register = (doc: Draft<AppChannelState>): void => {
+        const prior = doc.createKeys?.find((entry) => entry.key === request.dedupeKey);
+        if (prior !== undefined) {
+          duplicateThread = prior.thread;
+          return;
+        }
+        if (!canOpenSideThread(doc) || doc.pending.length >= APP_LIMITS.maxPending) {
+          capacity = true;
+          throw new Error("inbound-email-capacity");
+        }
+        const info: AppThreadInfo = {
+          id: thread,
+          title,
+          archived: false,
+          createdAt: at,
+          lastAt: at,
+          badge: { emoji: "📧", verb: "Read" },
+        };
+        doc.threads!.push(info);
+        doc.createKeys = pruneKeys([...(doc.createKeys ?? []), { key: request.dedupeKey, atMs, thread }], atMs);
+        doc.sendKeys = pruneKeys([...doc.sendKeys, { key: request.dedupeKey, atMs }], atMs);
+        appendEvent(doc, { event: "thread", thread: { ...info } });
+        appendMessage(doc, {
+          event: "message",
+          thread,
+          id: `send:${request.dedupeKey}`,
+          role: "user",
+          text: request.text,
+          at,
+          key: request.dedupeKey,
+        });
+        doc.pending.push({
+          key: request.dedupeKey,
+          thread,
+          text: request.text,
+          admittedAtMs: atMs,
+          emailInbound,
+        });
+        if (doc.sideOrigins === undefined) doc.sideOrigins = { [thread]: { admittedAtMs: atMs } };
+        else doc.sideOrigins[thread] = { admittedAtMs: atMs };
+      };
+      try {
+        if (gateway.createAppThread === undefined) {
+          await mutateState(register);
+        } else {
+          await gateway.createAppThread(stateConversation.id, thread, register, adapterContext);
+          await mutateState(() => undefined);
+        }
+      } catch (error) {
+        if (capacity || error instanceof AppThreadCapacityError) return { status: "capacity" };
+        if (stopping || signal?.aborted) return { status: "stopped" };
+        throw error;
+      }
+      if (duplicateThread !== undefined) {
+        return { status: "admitted", thread: duplicateThread, duplicate: true };
+      }
+      commands.publish();
+      void commands.pushModelEvents([thread]);
+      delivery.drain();
+      return { status: "admitted", thread, duplicate: false };
+    },
+  };
+  const detachInboundEmail = gateway.appInboundEmail?.attach(inboundEmailHost);
   // A question is delivered by appending its `open` event: this log is the channel's delivery path,
   // so the append is definite and needs none of Telegram's external-send fencing. Only a mapped,
   // open thread is owned; an archived thread has no surface, and the tool then admits nothing.
@@ -1555,6 +1640,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     if (scanTimer !== undefined) clearInterval(scanTimer);
     detachConsole?.();
     detachActions?.();
+    detachInboundEmail?.();
     detachAskSurface?.();
     detachMcpSurface?.();
     commands.closeAll(1001, "stopping");

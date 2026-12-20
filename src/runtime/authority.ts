@@ -39,6 +39,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { CronOwner } from "../automation/cron.js";
 import type { CronConversationClass } from "../automation/cron-conversations.js";
+import { EMAIL_TOOL_NAME } from "../channels/email-tool.js";
 import { SKILL_TOOL_NAME } from "../context/skill-tool.js";
 import { CLASSIFIER_MODEL_TOOL_NAME, CODEMODE_TOOL_NAME, type CodeModeIntegration } from "../extensions/codemode.js";
 import type { DigestRunLimits } from "../history/digest-limits.js";
@@ -279,6 +280,7 @@ export interface AuthorityCapabilities {
   readonly memory?: { readonly extension: Extension };
   readonly telegram?: { readonly extension: Extension };
   readonly app?: { readonly extension: Extension };
+  readonly email?: { readonly extension: Extension };
   readonly discordHistory?: { readonly extension: Extension };
   readonly skill?: { readonly extension: Extension };
   readonly digestScope: Extension;
@@ -342,6 +344,7 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
   const { live } = caps;
   const registrationOf = (extension: { readonly extension: Extension } | undefined) => extension?.extension.tools?.[0];
   const skillRegistration = caps.skill?.extension.tools?.[0];
+  const emailRegistration = caps.email?.extension.tools?.[0];
   const webRegistrations = caps.web?.extension.tools ?? [];
   const memoryRegistrations = caps.memory?.extension.tools ?? [];
   const registrations = (names: readonly string[]): ToolRegistration[] => names.flatMap((name) => {
@@ -365,6 +368,7 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
       ...(skillRegistration === undefined ? [] : [SKILL_TOOL_NAME]),
       ...webRegistrations.map((tool) => tool.name),
       ...(options.historyEnabled ? [...MEMORY_TOOL_NAMES] : []),
+      ...(emailRegistration === undefined ? [] : [EMAIL_TOOL_NAME]),
       ...(codeModeGranted ? [CODEMODE_TOOL_NAME] : []),
       ...(classifierGranted ? [CLASSIFIER_MODEL_TOOL_NAME] : []),
       ...(mcp?.toolNames ?? []),
@@ -385,6 +389,7 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
     const codeMode = live.codeMode() !== undefined;
     return [
       ...(options.historyEnabled ? [...MEMORY_TOOL_NAMES] : []),
+      ...(emailRegistration === undefined ? [] : [EMAIL_TOOL_NAME]),
       ...(codeMode ? [CODEMODE_TOOL_NAME] : []),
       ...(codeMode && options.classifierGrantKey !== undefined ? [CLASSIFIER_MODEL_TOOL_NAME] : []),
       ...(live.mcp()?.toolNames ?? []),
@@ -439,9 +444,10 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
     hooks: [hook(ToolTask, {
       async beforeTool(call, api, ctx) {
         const recall = (MEMORY_TOOL_NAMES as readonly string[]).includes(call.name);
+        const email = call.name === EMAIL_TOOL_NAME;
         const codeMode = CODE_MODE_TOOL_NAMES.includes(call.name);
         const mcp = live.mcp()?.ownsTool(call.name) === true;
-        if (!recall && !codeMode && !mcp) return undefined;
+        if (!recall && !email && !codeMode && !mcp) return undefined;
         if (!registry.isScheduledRun(api.conversationId)) {
           return { block: "Scheduled run capability is no longer active" };
         }
@@ -500,6 +506,7 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
       if (codeMode !== undefined) selected.push(...codeMode.extensions);
       if (caps.memory !== undefined) selected.push(caps.memory.extension);
       if (caps.web !== undefined) selected.push(caps.web.extension);
+      if (caps.email !== undefined) selected.push(caps.email.extension);
     } else if (role?.kind === "scheduledRun") {
       // These extensions are the capture's call-time checks, not authority: the hook rechecks the
       // durable capture and the current grants, and the MCP hook rechecks the server's live state on
@@ -508,6 +515,7 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
       if (mcp !== undefined) selected.push(mcp.extension);
       if (codeMode !== undefined) selected.push(...codeMode.extensions);
       if (caps.memory !== undefined) selected.push(caps.memory.extension);
+      if (caps.email !== undefined) selected.push(caps.email.extension);
     } else if (role?.kind === "digest") {
       // The curation hook grants nothing; it only refuses paths outside the curation scope and
       // makes write create-only.
@@ -520,6 +528,7 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
     if (allowsContext && caps.skill && hasContext && hasSkills) selected.push(caps.skill.extension);
     if (chat && caps.memory) selected.push(caps.memory.extension);
     if (chat && caps.web) selected.push(caps.web.extension);
+    if (chat && caps.email) selected.push(caps.email.extension);
     if (caps.telegram && chat && registry.isChatOn(id, "telegram:")) selected.push(caps.telegram.extension);
     if (caps.app && chat && registry.isChatOn(id, "app:")) selected.push(caps.app.extension);
     if (caps.discordHistory && chat && registry.isChatOn(id, "discord:")) selected.push(caps.discordHistory.extension);
@@ -554,6 +563,8 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
       ...one(registrationOf(cron?.tool), chat && registry.cronOwner(id) !== undefined),
       // Recall is read-only over mapped chats; workers and a live scheduled run hold it by capture.
       ...(options.historyEnabled && (chat || worker || role?.kind === "scheduledRun") ? memoryRegistrations : []),
+      // Host-pinned outbound email to ownerAddress; workers and scheduled runs hold it by capture.
+      ...one(emailRegistration, chat || worker || role?.kind === "scheduledRun"),
       // Channel capabilities are offered only in a mapped chat of that channel; each live adapter
       // rechecks the exact session at call time.
       ...one(registrationOf(caps.telegram), chat && registry.isChatOn(id, "telegram:")),

@@ -18,9 +18,14 @@ import type { ConversationId } from "@earendil-works/pi-durable";
  */
 export const CHANNEL_STATE_SESSION_SUFFIX = ":channel-state";
 
+/** The email channel's state-only session key; never an ordinary chat. */
+export const EMAIL_STATE_SESSION_KEY = "email:state";
+
 /** False for a channel's state-only conversation, true for a discussion. */
 export function isChatSessionKey(sessionKey: string): boolean {
-  return sessionKey.length > 0 && !sessionKey.endsWith(CHANNEL_STATE_SESSION_SUFFIX);
+  return sessionKey.length > 0
+    && !sessionKey.endsWith(CHANNEL_STATE_SESSION_SUFFIX)
+    && sessionKey !== EMAIL_STATE_SESSION_KEY;
 }
 
 /** One entry of the stored map after validation; it may or may not be chat. */

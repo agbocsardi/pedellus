@@ -37,7 +37,7 @@ never receive it, so a worker cannot start another worker.
 
 This allows workers to write and run shell commands while the foreground remains read-only.
 Native names are exact: `read`, `write`, `edit`, `bash`, `skill`, `history`, `web_search`,
-`web_fetch` and `codemode` (`tool_search` is still accepted but grants nothing). `mcp` expands to every currently connected MCP
+`web_fetch`, `codemode` and `email` (`tool_search` is still accepted but grants nothing). `mcp` expands to every currently connected MCP
 registration; an exact `mcp__<server>__<tool>` registration name grants just that tool.
 Expansion is captured as exact names at launch, not as a wildcard future grant.
 Unknown names, duplicates and the forbidden `telegram`, `cron` and `worker` names are rejected.

@@ -255,7 +255,7 @@ nowhere else:
   job went.
 
 Captured authority cannot widen. `captureFor("scheduledRun", origin)` is the configured
-`toolAllowlist` plus the origin's read-only recall and its live MCP tools, and it depends only on the
+`toolAllowlist` plus the origin's read-only recall, host-pinned `email` (when configured), and its live MCP tools, and it depends only on the
 origin being an authenticated mapped chat, the global allowlist and the live MCP set — never on which
 chat the origin is. Main and a side thread are both app chats, so Main's capture set is exactly the
 set the creating side thread would have captured, and the run is re-authorized against the same

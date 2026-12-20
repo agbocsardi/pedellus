@@ -16,6 +16,7 @@ import type { MemoryService } from "../memory/contracts.js";
 import type { TelegramActionRegistry } from "../channels/telegram-tool.js";
 import type { DiscordHistoryRegistry } from "../channels/discord-history.js";
 import type { AppActionRegistry } from "../channels/app-tool.js";
+import type { AppInboundEmailRegistry } from "../channels/email-inbound.js";
 import type { AppConsoleRegistry, AppGateway } from "../channels/app-runtime.js";
 import type { AskSurfaceRegistry } from "../questions/index.js";
 import type { EpisodeReconcileReport, HistoryEpisode, HistoryEpisodePage, HistoryEpisodeQuery } from "../history/episodes.js";
@@ -30,6 +31,7 @@ import type { BackgroundActiveWork, BackgroundStatus } from "../background-statu
 import type { McpAdminListing, McpCallbackResult, McpServerStatus, McpSurfaceRegistry } from "../mcp/index.js";
 import type { MemoryDigestStartResult, MemoryDigestStatus, MemoryDigestWriter } from "../history/memory-digest.js";
 import type { WebRuntimeOptions } from "../web/index.js";
+import type { EmailSenderFactory } from "../channels/email-transport.js";
 
 export interface GatewayModelChoice {
   provider: string;
@@ -140,6 +142,14 @@ export interface OpenGatewayOptions {
     readonly turnTimeoutMs?: number;
   };
   /**
+   * Host test seam for the opt-in owner email tool: overrides env snapshot and SMTP sender factory
+   * only when `config.email` is configured. Never enables email by itself.
+   */
+  readonly email?: {
+    readonly env?: Readonly<Record<string, string | undefined>>;
+    readonly createSender?: EmailSenderFactory;
+  };
+  /**
    * Host test seam for the opt-in tool-call safety classifier: overrides the millisecond deadlines
    * only when `config.toolClassifier.enabled` is true. Never enables the classifier by itself.
    */
@@ -248,6 +258,8 @@ export interface Gateway {
    * runtime offers the tool only in a scope-checked mapped app chat conversation.
    */
   readonly appActions?: AppActionRegistry;
+  /** Present only when `config.app` and `config.email.inbound` are configured. */
+  readonly appInboundEmail?: AppInboundEmailRegistry;
   readonly forkAppThread?: NonNullable<AppGateway["forkAppThread"]>;
   readonly appThreadBusy?: NonNullable<AppGateway["appThreadBusy"]>;
   /** Present only when `config.app` is configured: snapshot-slot room and eager thread reservation. */

@@ -41,6 +41,8 @@ import { CRON_TOOL_NAME } from "./automation/cron-tool.js";
 import { createMemoryTools } from "./memory/tools.js";
 import { MEMORY_TOOL_NAMES, type MemoryService } from "./memory/contracts.js";
 import { TELEGRAM_TOOL_NAME, createTelegramActionRegistry, createTelegramTool } from "./channels/telegram-tool.js";
+import { EMAIL_TOOL_NAME, createEmailTool } from "./channels/email-tool.js";
+import { createAppInboundEmailRegistry } from "./channels/email-inbound.js";
 import { DISCORD_HISTORY_TOOL_NAME, createDiscordHistoryRegistry, createDiscordHistoryTool } from "./channels/discord-history.js";
 import { APP_TOOL_NAME, createAppActionRegistry, createAppTool } from "./channels/app-tool.js";
 import { classifyThreadBadge, type ThreadBadgeRequest } from "./channels/app-badge.js";
@@ -359,6 +361,8 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
   const discordHistory = config.discord === undefined ? undefined : createDiscordHistoryRegistry();
   const appConsole = config.app === undefined ? undefined : createAppConsoleRegistry();
   const appActions = config.app === undefined ? undefined : createAppActionRegistry();
+  const appInboundEmail = config.app === undefined || config.email?.inbound === undefined
+    ? undefined : createAppInboundEmailRegistry();
   const telegramTool = telegramActions === undefined ? undefined : createTelegramTool({
     registry: telegramActions,
     sessionKeyFor,
@@ -370,6 +374,15 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
   // decisions as Telegram's `send`: the `media` opt-in and the configured `read` coding tool.
   const appTool = appActions === undefined || config.media === undefined || !toolAllowlist.includes("read")
     ? undefined : createAppTool({ registry: appActions, sessionKeyFor });
+  const emailTool = config.email === undefined
+    ? undefined
+    : createEmailTool({
+        config: config.email,
+        workspace,
+        isAuthorized: (id) => registry.isChat(id) || registry.isWorker(id) || registry.isScheduledRun(id),
+        ...(options.email?.env === undefined ? {} : { env: options.email.env }),
+        ...(options.email?.createSender === undefined ? {} : { createSender: options.email.createSender }),
+      });
   const discordHistoryTool = discordHistory === undefined
     ? undefined : createDiscordHistoryTool({ registry: discordHistory, sessionKeyFor });
   const askUserTool = createAskUserTool({
@@ -428,6 +441,7 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
           ...(workersEnabled ? [WORKER_TOOL_NAME] : []),
           ...(telegramTool === undefined ? [] : [TELEGRAM_TOOL_NAME]),
           ...(appTool === undefined ? [] : [APP_TOOL_NAME]),
+          ...(emailTool === undefined ? [] : [EMAIL_TOOL_NAME]),
           ...(discordHistoryTool === undefined ? [] : [DISCORD_HISTORY_TOOL_NAME]),
           ...(config.configFile === undefined ? [] : [MCP_ADMIN_TOOL_NAME]),
           ASK_USER_TOOL_NAME,
@@ -510,7 +524,7 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
   }) : undefined;
   const toolRegistrations = new Map<string, ToolRegistration>(
     [...(toolExtension?.tools ?? []), ...(webTool?.extension.tools ?? []), ...(memoryTools?.extension.tools ?? []),
-      ...(skillTool?.extension.tools ?? [])].map((tool) => [tool.name, tool]),
+      ...(skillTool?.extension.tools ?? []), ...(emailTool?.extension.tools ?? [])].map((tool) => [tool.name, tool]),
   );
   const authority = createAuthorityPolicy({
     registry,
@@ -531,6 +545,7 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
       ...(memoryTools === undefined ? {} : { memory: memoryTools }),
       ...(telegramTool === undefined ? {} : { telegram: telegramTool }),
       ...(appTool === undefined ? {} : { app: appTool }),
+      ...(emailTool === undefined ? {} : { email: emailTool }),
       ...(discordHistoryTool === undefined ? {} : { discordHistory: discordHistoryTool }),
       ...(skillTool === undefined ? {} : { skill: skillTool }),
       digestScope: digestScopeExtension,
@@ -805,7 +820,9 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
     discordHistoryTool,
     appConsole,
     appActions,
+    appInboundEmail,
     appTool,
+    emailTool,
     requestGuardExtension,
     visionExtension,
     proactiveMemoryExtension,
@@ -940,7 +957,7 @@ async function openAndRestore(
     cronEnabled, mcpConfig, mcpConfigured, mcpSurfaces, codeModeConfig, codeModeEnabled, askSurfaces,
     toolRegistrations, toolEnvironments, environmentFor, cronHost, memoryDigest, digestScopeExtension,
     requestGuardExtension, visionExtension, proactiveMemoryExtension, toolExtension, skillTool, memoryTools, telegramTool,
-    appTool, discordHistoryTool, askUserTool, ownerApproval, toolClassifierExtension, webTool, workerFoundation, workerTool,
+    appTool, emailTool, discordHistoryTool, askUserTool, ownerApproval, toolClassifierExtension, webTool, workerFoundation, workerTool,
     extensionsPolicy, toolFilterFor, applyConversationPolicy, refreshMcpConversationPolicy, sessionKeyFor,
     mcpRef, codeModeRef, mcpAdminRef, mcpActivationRef, digestSourceRef, mappedChatsRef, mappedIdRef,
     preparedGenerationModels, harnessRef,
@@ -1042,7 +1059,7 @@ async function openAndRestore(
   for (const extension of [
     episodeSummaries?.extension, proactiveMemoryExtension, requestGuardExtension, visionExtension, toolExtension, mcpRef.current?.extension,
     mcpAdminRef.current?.extension, ...(codeModeRef.current?.extensions ?? []), skillTool?.extension,
-    memoryTools?.extension, telegramTool?.extension, appTool?.extension, askUserTool.extension,
+    memoryTools?.extension, telegramTool?.extension, appTool?.extension, emailTool?.extension, askUserTool.extension,
     discordHistoryTool?.extension, webTool?.extension, cronHost?.foundation.extension, cronHost?.tool.extension,
     workerFoundation?.extension, workerTool?.extension, authority.workerCapabilityExtension,
     authority.scheduledRunCapabilityExtension, memoryDigest.extension, digestScopeExtension,
@@ -1228,7 +1245,7 @@ async function startBackgroundHosts(
   const {
     config, registry, modelHost, contextHost, workerFoundation, cronHost, memoryDigest, cronRoutes,
     toolFilterFor, extensionsPolicy, applyConversationPolicy, classifierGrant, now,
-    telegramActions, discordHistory, appConsole, appActions, askSurfaces, ownerApproval,
+    telegramActions, discordHistory, appConsole, appActions, appInboundEmail, askSurfaces, ownerApproval,
     mcpRef, mcpAdminRef, mcpSurfaces, memoryServiceRef, appMainRef,
   } = capabilities;
   const { visionHandoff } = capabilities.background;
@@ -1277,6 +1294,7 @@ async function startBackgroundHosts(
     ...(discordHistory === undefined ? {} : { discordHistory }),
     ...(appConsole === undefined ? {} : { appConsole }),
     ...(appActions === undefined ? {} : { appActions }),
+    ...(appInboundEmail === undefined ? {} : { appInboundEmail }),
     // App thread badges: one off-path classifier call, only with the explicit app opt-in and the
     // one configured classifier. Without either, the channel never offers to classify anything.
     ...(config.app?.threadBadges === true && classifierGrant !== undefined ? {

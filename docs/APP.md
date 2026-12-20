@@ -888,3 +888,13 @@ already completed reports `finished`.
 the unconfigured `unsupported` replies, subscription validation/replacement/unsubscription, a
 content-free push only to a disconnected device, 410 removal without later sends, and coalescing
 with a synthetic push endpoint on an ephemeral loopback port.
+
+## Inbound email side-threads
+
+When `email.inbound` and `app` are both configured, the running app adapter attaches an
+`admitInboundEmail` host (`gateway.appInboundEmail`). Each DKIM-verified, allowlisted email
+atomically opens a new App side-thread with the sanitized subject as `title` and badge
+`{ emoji: "📧", verb: "Read" }`, admitting the framed message idempotently by
+`email:<uidValidity>:<uid>` with `emailInbound: { ownerNote? }` entry metadata (see
+[`EMAIL.md`](./EMAIL.md)). If the open side-thread limit is reached, admission fails closed with no
+watermark advance so the poller retries once space opens.

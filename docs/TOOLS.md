@@ -339,7 +339,7 @@ unauthorized calls are still rejected before spending a classifier request.
 - **Scope & overrides**: By default, read-only tools (`read`, `skill`,
   `memory_search`, `memory_browse`, `memory_read`, `ask_user`,
   `discord_history`, `pi.codemode.models.classify`, `web_search`, `web_fetch`),
-  owner-chat-only delivery tools (`app`, `telegram`), `worker` delegation
+  owner-chat-only delivery tools (`app`, `telegram`, `email`), `worker` delegation
   (whose inner mutating tool calls still hit the classifier), `mcp` `status`,
   and prompt-only `cron` calls (without a host shell `command` or `check`)
   bypass classification. Mutating, shell, edit, script, and external-effect
@@ -354,8 +354,10 @@ unauthorized calls are still rejected before spending a classifier request.
   restriction flag, and bounded arguments, the classifier receives a bounded
   chronological `recentConversation` slice (up to 4 recent text-bearing
   user/assistant messages — for example `user -> assistant -> last user`,
-  including `ask_user` answers — while omitting raw tool outputs and thinking
-  blocks to keep context tight and reduce indirect prompt injection).
+  including `ask_user` answers — while omitting raw tool outputs, thinking
+  blocks, untrusted cron `checkOutput`/event payloads, and untrusted inbound
+  email/forwarded bodies (only an inbound email's `ownerNote` is kept) to keep
+  context tight and reduce indirect prompt injection).
 - **Three-way verdicts**: The classifier returns `allow`, `ask`, or `reject`
   along with a fixed risk category label:
   - `allow`: the call proceeds.

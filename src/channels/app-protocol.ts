@@ -201,6 +201,8 @@ export type AppPendingInput = {
   readonly held?: boolean;
   /** Attachments this input was admitted with; already stored, never re-downloaded. */
   readonly attachments?: AppUploadRecord[];
+  /** Inbound email metadata: only `ownerNote` reaches the tool safety classifier's recent context. */
+  readonly emailInbound?: { readonly ownerNote?: string };
 };
 
 /** A command with a native effect on its thread or on this process; a refusal is terminal, never retried. */

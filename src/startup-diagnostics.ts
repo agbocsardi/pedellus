@@ -47,6 +47,8 @@ export const STARTUP_DIAGNOSTICS = Object.freeze({
     "missing Telegram bot token; set the environment variable named by telegram.tokenEnv (diagnostic details suppressed)",
   discordToken:
     "missing Discord bot token; set the environment variable named by discord.tokenEnv (diagnostic details suppressed)",
+  emailCredential:
+    "missing email credential; set the environment variable named by email.smtp.passwordEnv or email.inbound.imap.passwordEnv (diagnostic details suppressed)",
   webCredential:
     "missing web search credential; set the environment variable named by web.search.keyEnv (diagnostic details suppressed)",
   workspace:

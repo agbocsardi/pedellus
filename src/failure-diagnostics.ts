@@ -6,7 +6,7 @@ import type { Report } from "@earendil-works/pi-durable";
 import { STARTUP_DIAGNOSTICS } from "./startup-diagnostics.js";
 
 export type FailureStage = "command" | "gateway.open" | "gateway.local" | "gateway.telegram"
-  | "gateway.discord" | "gateway.app" | "gateway.wait" | "gateway.close.local"
+  | "gateway.discord" | "gateway.app" | "gateway.email" | "gateway.email.inbound" | "gateway.wait" | "gateway.close.local"
   | "gateway.close.runtime" | "gateway.lock" | "gateway.restart" | "gateway.observe"
   | "gateway.idleRollover" | "gateway.proactiveMemory" | "gateway.toolClassifier"
   | `durable.${Report["kind"]}`;
@@ -14,7 +14,7 @@ export type FailureStage = "command" | "gateway.open" | "gateway.local" | "gatew
 const ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const NAMES = new Set(["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "AggregateError",
   "AbortError", "TimeoutError", "ChordError", "StartupDiagnosticError", "LocalGatewayError",
-  "TelegramApiError", "GrammyError", "HttpError", "DiscordTransportError", "SqliteError",
+  "TelegramApiError", "GrammyError", "HttpError", "DiscordTransportError", "EmailTransportError", "SqliteError",
   "ReadAfterWrite", "StorageRequestError",
   "SessionFailed", "ReadOnlySession", "ConversationBusy", "ConversationIdle"]);
 const CODES = new Set([...Object.keys(STARTUP_DIAGNOSTICS), "EACCES", "EPERM", "ENOENT", "ENOSPC", "EIO",

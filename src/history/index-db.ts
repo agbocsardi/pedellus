@@ -11,7 +11,7 @@ import type { Context } from "@earendil-works/chord";
 import type { ConversationId, EntryId, Tx } from "@earendil-works/pi-durable";
 import type { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { canonicalFuturePath } from "../store.js";
-import { CHANNEL_STATE_SESSION_SUFFIX } from "./scope.js";
+import { CHANNEL_STATE_SESSION_SUFFIX, EMAIL_STATE_SESSION_KEY } from "./scope.js";
 import type { HistorySummaryView } from "./summary-view.js";
 
 export const HISTORY_INDEX_FORMAT = "nanobot-history-index" as const;
@@ -260,7 +260,7 @@ export function validateMappedSessions(
     if (typeof session.sessionKey !== "string" || session.sessionKey.length === 0) {
       throw new TypeError(`${subject} session keys must be non-empty strings`);
     }
-    if (session.sessionKey.endsWith(CHANNEL_STATE_SESSION_SUFFIX)) {
+    if (session.sessionKey.endsWith(CHANNEL_STATE_SESSION_SUFFIX) || session.sessionKey === EMAIL_STATE_SESSION_KEY) {
       throw new TypeError(`${subject} ${surface} does not accept channel-state sessions`);
     }
     const conversationId = session.conversationId as number;

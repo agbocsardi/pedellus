@@ -221,6 +221,14 @@ const TRUSTED_CONFIG_FIELDS = new Set([
   "discord.receipts.working", "discord.receipts.delayMs",
   "app", "app.port", "app.staticRoot", "app.autoArchiveDays", "app.agentName", "app.avatarDir",
   "app.push", "app.push.subject", "app.push.publicKey", "app.push.privateKeyEnv",
+  "email", "email.ownerAddress", "email.smtp", "email.smtp.host", "email.smtp.port", "email.smtp.secure",
+  "email.smtp.requireTls", "email.smtp.user", "email.smtp.passwordEnv", "email.smtp.from",
+  "email.inbound", "email.inbound.imap", "email.inbound.imap.host", "email.inbound.imap.port",
+  "email.inbound.imap.secure", "email.inbound.imap.user", "email.inbound.imap.passwordEnv",
+  "email.inbound.imap.mailbox", "email.inbound.allowFrom", "email.inbound.pollIntervalSeconds",
+  "email.inbound.maxBodyChars", "email.inbound.postAction", "email.inbound.postActionMailbox",
+  "email.inbound.attachments", "email.inbound.attachments.allowedTypes",
+  "email.inbound.attachments.maxBytes", "email.inbound.attachments.maxCount",
   "media", "media.directory", "media.transcription", "media.transcription.enabled", "media.transcription.language",
   "media.transcription.maxDurationSeconds", "media.transcription.timeoutMs", "media.transcription.backend",
   "media.transcription.whisperCli", "media.transcription.hex",
@@ -237,7 +245,8 @@ const DYNAMIC_KEY_SECTIONS = ["providers", "credentials", "modelPresets", "mcp.s
 
 /** Sections that use `rejectUnknownKeys(...)`. */
 const STRICT_OPTION_SECTIONS = [
-  "app.push", "app", "discord.receipts", "discord", "workspaceContext.skills", "workspaceContext",
+  "app.push", "app", "email.inbound.attachments", "email.inbound.imap", "email.inbound", "email.smtp", "email",
+  "discord.receipts", "discord", "workspaceContext.skills", "workspaceContext",
   "media.transcription.whisperCli", "media.transcription.hex", "media.transcription", "media",
   "web.search", "web", "mcp", "codemode", "idleRollover", "proactiveMemory", "toolClassifier", "visionHandoff", "cron", "workers", "digest",
   "episodeSummary", "telegram",
@@ -711,6 +720,13 @@ async function checkChannels(report: Report, config: PortConfig, env: NodeJS.Pro
       }
     }
     if (config.app.push !== undefined) envCheck("app push", config.app.push.privateKeyEnv, "warn", "Web Push stays off");
+  }
+  if (config.email !== undefined) {
+    any = true;
+    envCheck("email smtp", config.email.smtp.passwordEnv, "fail", "outbound email cannot authenticate");
+    if (config.email.inbound !== undefined) {
+      envCheck("email imap", config.email.inbound.imap.passwordEnv, "fail", "inbound email polling cannot authenticate");
+    }
   }
   if (config.web?.search !== undefined) {
     any = true;

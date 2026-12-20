@@ -48,7 +48,7 @@ export const WORKER_LIMITS = Object.freeze({
 export const WORKER_TOOL_GRANTS = Object.freeze([
   "read", "write", "edit", "bash", "skill", "memory_search", "memory_browse", "memory_read",
   // `tool_search` is still accepted so older configs parse; it grants nothing, since the tool is not installed.
-  "web_search", "web_fetch", "codemode", "tool_search", "mcp",
+  "web_search", "web_fetch", "codemode", "tool_search", "mcp", "email",
 ] as const);
 
 /** Workspace chosen by the spawning agent for one worker task. Never defaulted silently. */

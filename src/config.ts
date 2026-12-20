@@ -7,6 +7,7 @@ import {
   validateMemoryLoadedFiles,
 } from "./context/memory.js";
 import { appPresetInfos, validAppAgentName, validVapidPublicKey, validVapidSubject } from "./channels/app-protocol.js";
+import { parseEmailConfig, type EmailConfig } from "./channels/email-config.js";
 import { SPEECH_TAGS } from "./channels/generated/protocol-v2.js";
 import {
   WorkspaceContextInputError,
@@ -507,6 +508,8 @@ export interface PortConfig {
    * can download them. Absent means a channel keeps its attachment-disabled behavior.
    */
   media?: MediaConfig;
+  /** Opt-in owner email channel (outbound host-pinned SMTP tool + optional inbound IMAP→App ingress). */
+  email?: EmailConfig;
   telegram?: { tokenEnv: string; allowFrom: readonly string[]; pollTimeoutSeconds?: number };
   /**
    * Opt-in Discord channel. Absent keeps every Discord code path unloaded. The bot token is read
@@ -1051,7 +1054,7 @@ function cronConfig(value: unknown): CronConfig {
 
 const chatSessionKey = (value: unknown, name: string): string => {
   const key = nonempty(value, name);
-  if (key !== key.trim() || key.endsWith(":channel-state")) throw new Error(`${name} must be a chat session key`);
+  if (key !== key.trim() || key.endsWith(":channel-state") || key === "email:state") throw new Error(`${name} must be a chat session key`);
   return key;
 };
 
@@ -1332,7 +1335,7 @@ const TOP_LEVEL_KEYS = [
   "model", "allowedModels", "thinkingLevel", "classifierModel", "modelPresets", "modelPreset", "fallbackPreset",
   "visionHandoff", "toolAllowlist", "toolTimeoutSeconds", "toolSandbox", "restrictToWorkspace", "toolClassifier", "extraAllowedDirs", "bwrapPath",
   "workspaceContext", "mcp", "cron", "workers", "codemode", "digest", "media", "episodeSummary", "idleRollover", "proactiveMemory",
-  "credentials", "providers", "web", "telegram", "discord", "app",
+  "credentials", "providers", "web", "telegram", "discord", "app", "email",
 ] as const;
 
 /** Exactly the accepted `telegram` keys; an unknown key must not silently widen or skip a restriction. */
@@ -1544,6 +1547,12 @@ export function parseConfig(value: unknown, baseDir = process.cwd()): PortConfig
         throw new Error("app.voice.preset must be listable in app hello.presets");
       }
     }
+  }
+  if (raw.email !== undefined) {
+    config.email = parseEmailConfig(raw.email, {
+      hasApp: config.app !== undefined,
+      hasMedia: config.media !== undefined,
+    });
   }
   if (raw.web !== undefined) {
     config.web = parseWebConfig(raw.web);

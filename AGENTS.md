@@ -46,9 +46,9 @@ raw exceptions/payloads.
 ## Core invariants
 
 - **Config is the only authority.** Coding tools come from `toolAllowlist`;
-  web, MCP, Code Mode, workers, media, Discord, app are separate opt-ins.
+  web, MCP, Code Mode, workers, media, Discord, app, email are separate opt-ins.
   Non-coding tools (`skill`, `cron`, memory recall, `worker`, `ask_user`, `mcp`,
-  `telegram`) grant no coding authority.
+  `telegram`, `email`) grant no coding authority.
 - **Only authenticated mapped ordinary chats get foreground authority.** Root,
   fork, raw, state, task-owned and automation conversations never become chats,
   origins or tool scopes.
