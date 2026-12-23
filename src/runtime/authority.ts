@@ -46,6 +46,7 @@ import type { DigestRunLimits } from "../history/digest-limits.js";
 import { memoryDigestCurationTools } from "../history/memory-digest.js";
 import { isChatSessionKey } from "../history/scope.js";
 import type { McpAdmin, McpIntegration } from "../mcp/index.js";
+import type { SessionMcpManager } from "../acp/session-mcp.js";
 import { MEMORY_TOOL_NAMES } from "../memory/contracts.js";
 import { modelKey } from "../config.js";
 import { ConfigToolCaptureDoc, validCapturedToolNames, verifyCapturedTool } from "../tools/config-authority.js";
@@ -283,12 +284,14 @@ export interface AuthorityCapabilities {
   readonly email?: { readonly extension: Extension };
   readonly discordHistory?: { readonly extension: Extension };
   readonly skill?: { readonly extension: Extension };
+  readonly acpProjectContext?: Extension;
   readonly digestScope: Extension;
   /** Optional classifier-based tool-call safety gate; always selected last so authority hooks run first. */
   readonly toolClassifier?: Extension;
   /** Late-bound: created after this policy, or replaced by a live MCP change. */
   readonly live: {
     readonly mcp: () => McpIntegration | undefined;
+    readonly acpMcp: () => SessionMcpManager | undefined;
     readonly codeMode: () => CodeModeIntegration | undefined;
     readonly mcpAdmin: () => McpAdmin | undefined;
     readonly cron: () => { readonly foundation: Extension; readonly tool: { readonly extension: Extension } } | undefined;
@@ -482,6 +485,7 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
     const chat = role?.kind === "chat";
     const allowsContext = chat || role?.kind === "worker" || role?.kind === "scheduledRun";
     const mcp = live.mcp();
+    const acpMcp = live.acpMcp();
     const codeMode = live.codeMode();
     // Rank the owner's original text before vision can insert image descriptions.
     if (chat && caps.proactiveMemory) selected.push(caps.proactiveMemory);
@@ -497,9 +501,13 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
       // chat: never a worker, fork, root or scheduled/digest target.
       selected.push(caps.askUser.extension);
       if (mcp !== undefined) selected.push(mcp.extension);
+      if (acpMcp !== undefined && registry.isChatOn(id, "acp:")) selected.push(acpMcp.extension);
       if (codeMode !== undefined) selected.push(...codeMode.extensions);
       const admin = live.mcpAdmin();
       if (admin !== undefined) selected.push(admin.extension);
+      if (caps.acpProjectContext !== undefined && registry.isChatOn(id, "acp:")) {
+        selected.push(caps.acpProjectContext);
+      }
     } else if (role?.kind === "worker") {
       selected.push(workerCapabilityExtension);
       if (mcp !== undefined) selected.push(mcp.extension);
@@ -611,7 +619,13 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
     // grant and an explicit configured model.
     let classifierTools = codeModeOfferedBase && options.classifierGrantKey !== undefined
       ? [CLASSIFIER_MODEL_TOOL_NAME] : [];
-    let deferredTools = [...(live.mcp()?.toolNames ?? [])].filter((name) => authorized || captured?.has(name));
+    const acpSessionTools = authorized && registry.isChatOn(id, "acp:")
+      ? (live.acpMcp()?.toolNamesFor(id) ?? [])
+      : [];
+    let deferredTools = [
+      ...(live.mcp()?.toolNames ?? []).filter((name) => authorized || captured?.has(name)),
+      ...acpSessionTools,
+    ];
     const withContext = (names: readonly string[]): Pick<AgentChange, "tools" | "modelTools"> => ({
       tools: [
         ...registrations(names), ...registrations(offered), ...registrations(classifierTools),

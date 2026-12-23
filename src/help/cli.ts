@@ -31,7 +31,7 @@ const DEFAULT_CONFIG_FILE = "~/.pedellus/config.json";
 
 /** The one sentence the usage block adds after its synopses, because it is the only configuration default. */
 const DEFAULT_CONFIG_NOTE =
-  `Without --config, init, gateway, agent, login, logout, models, recovery, cron, event, app and doctor use ${DEFAULT_CONFIG_FILE}.`;
+  `Without --config, init, gateway, agent, acp, login, logout, models, recovery, cron, event, app and doctor use ${DEFAULT_CONFIG_FILE}.`;
 
 const CONFIG_OPTION: HelpOption = {
   flags: "--config <path>",
@@ -79,6 +79,17 @@ export const COMMANDS: readonly CommandHelp[] = [
       "pedellus agent --conversation work",
       "pedellus agent --conversation handoff -m \"Summarize today\" --reset",
     ],
+  },
+  {
+    name: "acp",
+    synopsis: "pedellus acp [--config <path>]",
+    summary: "Serve Agent Client Protocol (ACP) over stdio against a running gateway",
+    options: [CONFIG_OPTION],
+    details: [
+      "Speaks ACP v1 JSON-RPC on stdin/stdout and attaches sessions to the running gateway's private socket.",
+      "Requires `acp.enabled: true` in config; never opens a second runtime or terminates the gateway on exit.",
+    ],
+    examples: ["pedellus acp", "pedellus acp --config /path/to/config.json"],
   },
   {
     name: "init",

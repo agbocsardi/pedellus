@@ -31,7 +31,8 @@ import type { HistoryPage, HistoryQuery } from "../history/index.js";
 import type { MemoryDigestStartResult, MemoryDigestStatusView } from "../history/memory-digest.js";
 import type { McpAdminListing, McpCallbackResult } from "../mcp/index.js";
 import type { ModelReloadResult } from "../model-reload.js";
-import { validAskQuestionView, type AskQuestionView } from "../questions/index.js";
+import { validAskQuestionView, type AskOptionId, type AskQuestionView } from "../questions/index.js";
+import type { AcpClientMcpBindResult, AcpClientMcpServerSpec } from "../acp/session-mcp.js";
 import type {
   GatewayModelList,
   GatewayModelSelection,
@@ -50,6 +51,12 @@ export const LOCAL_PROTOCOL_VERSION = 4;
 export const LOCAL_PROTOCOL_LIMITS = Object.freeze({
   /** One request line; inputs are capped well below this by the CLI itself. */
   maxRequestLineBytes: 256 * 1024,
+  /** One ACP multimodal request line (supports bounded inline base64 screenshots). */
+  maxAcpRequestLineBytes: 28 * 1024 * 1024,
+  /** Maximum ordered content blocks in one ACP multimodal prompt. */
+  maxMultimodalBlocks: 32,
+  /** Maximum inline images in one ACP multimodal prompt. */
+  maxMultimodalImages: 8,
   /** One response line; entry pages are already projected and bounded. */
   maxResponseLineBytes: 4 * 1024 * 1024,
   /** Outstanding client requests before the client refuses more. */
@@ -139,6 +146,18 @@ export interface LocalAttachResult {
   readonly questions: readonly AskQuestionView[];
 }
 
+export type LocalMultimodalBlock =
+  | { readonly type: "text"; readonly text: string }
+  | { readonly type: "image"; readonly mimeType: string; readonly data: string };
+
+/** The ACP attach handshake: protocol version, opaque session id, project context and capabilities. */
+export interface LocalAcpAttachResult extends LocalAttachResult {
+  readonly sessionId: string;
+  readonly cwd?: string;
+  readonly images: boolean;
+  readonly clientMcp: AcpClientMcpBindResult;
+}
+
 export type LocalRevokeResult = "revoked" | "missing";
 
 /**
@@ -149,6 +168,15 @@ export type LocalRevokeResult = "revoked" | "missing";
  */
 export interface LocalProtocolMethods {
   attach: { params: { readonly conversation?: string }; result: LocalAttachResult };
+  acpAttach: {
+    params: {
+      readonly create: boolean;
+      readonly sessionId?: string;
+      readonly cwd?: string;
+      readonly mcpServers?: readonly AcpClientMcpServerSpec[];
+    };
+    result: LocalAcpAttachResult;
+  };
   // Store-wide operator controls: reachable without an attach.
   cronList: { params: { readonly offset?: number }; result: CronOperatorListing };
   cronShow: { params: { readonly id: string }; result: { readonly jobs: CronOperatorJob[] } };
@@ -184,6 +212,14 @@ export interface LocalProtocolMethods {
   // Attached-conversation requests.
   watch: { params: LocalEmpty; result: LocalEmpty };
   submit: { params: { readonly content: string }; result: { readonly id: number } };
+  acpSubmitMultimodal: {
+    params: { readonly blocks: readonly LocalMultimodalBlock[] };
+    result: { readonly id: number };
+  };
+  acpResolveApproval: {
+    params: { readonly questionId: string; readonly optionId?: AskOptionId; readonly cancel?: boolean };
+    result: { readonly resolved: boolean };
+  };
   submitAttachment: {
     params: { readonly path: string; readonly content?: string };
     result: { readonly id: number; readonly attachment: { readonly relativePath: string; readonly bytes: number } };
@@ -238,7 +274,7 @@ export const LOCAL_OPERATOR_METHODS = Object.freeze([
 ] as const satisfies readonly LocalMethod[]);
 
 export type LocalOperatorMethod = typeof LOCAL_OPERATOR_METHODS[number];
-export type LocalSessionMethod = Exclude<LocalMethod, "attach" | LocalOperatorMethod>;
+export type LocalSessionMethod = Exclude<LocalMethod, "attach" | "acpAttach" | LocalOperatorMethod>;
 
 export function isLocalOperatorMethod(method: string): method is LocalOperatorMethod {
   return (LOCAL_OPERATOR_METHODS as readonly string[]).includes(method);
@@ -795,12 +831,32 @@ function attachResult(value: unknown): LocalAttachResult {
   };
 }
 
+function acpAttachResult(value: unknown): LocalAcpAttachResult {
+  const base = attachResult(value);
+  const what = "ACP attach result";
+  const result = resultObject(value, what);
+  const sessionId = nonEmpty(result.sessionId, what);
+  const cwd = optional(str)(result.cwd, what);
+  const clientMcp = shape({
+    connected: arrayOf(str),
+    failed: arrayOf(str),
+  })(result.clientMcp, what);
+  return {
+    ...base,
+    sessionId,
+    ...(cwd === undefined ? {} : { cwd }),
+    images: result.images === true,
+    clientMcp,
+  };
+}
+
 /**
  * The client's trust boundary: one check per method, applied to every result before use. A wrong
  * shape fails the call with a fixed `unavailable` diagnostic and never reaches the terminal.
  */
 export const LOCAL_RESULT_CHECKS: { readonly [M in LocalMethod]: (value: unknown) => LocalResult<M> } = Object.freeze({
   attach: attachResult,
+  acpAttach: acpAttachResult,
   cronList: (value: unknown) => {
     const listing = cronListingView(value, "job listing");
     return { ...listing, nextOffset: listing.nextOffset ?? null };
@@ -833,6 +889,8 @@ export const LOCAL_RESULT_CHECKS: { readonly [M in LocalMethod]: (value: unknown
   appShortcutRevoke: revokeResult("shortcut revoke result"),
   watch: objectResult<LocalEmpty>("watch result"),
   submit: (value: unknown) => shape({ id: anyInt })(value, "submission"),
+  acpSubmitMultimodal: (value: unknown) => shape({ id: anyInt })(value, "multimodal submission"),
+  acpResolveApproval: (value: unknown) => shape({ resolved: bool })(value, "approval resolution"),
   submitAttachment: (value: unknown) => shape({
     id: integer(1),
     attachment: shape({ relativePath: nonEmpty, bytes: integer(0) }),

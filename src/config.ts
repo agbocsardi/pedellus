@@ -8,6 +8,7 @@ import {
 } from "./context/memory.js";
 import { appPresetInfos, validAppAgentName, validVapidPublicKey, validVapidSubject } from "./channels/app-protocol.js";
 import { parseEmailConfig, type EmailConfig } from "./channels/email-config.js";
+import { parseAcpConfig, type AcpConfig } from "./acp/config.js";
 import { SPEECH_TAGS } from "./channels/generated/protocol-v2.js";
 import {
   WorkspaceContextInputError,
@@ -510,6 +511,8 @@ export interface PortConfig {
   media?: MediaConfig;
   /** Opt-in owner email channel (outbound host-pinned SMTP tool + optional inbound IMAP→App ingress). */
   email?: EmailConfig;
+  /** Opt-in local ACP (Agent Client Protocol) surface for clients such as Sesh. */
+  acp?: AcpConfig;
   telegram?: { tokenEnv: string; allowFrom: readonly string[]; pollTimeoutSeconds?: number };
   /**
    * Opt-in Discord channel. Absent keeps every Discord code path unloaded. The bot token is read
@@ -1335,7 +1338,7 @@ const TOP_LEVEL_KEYS = [
   "model", "allowedModels", "thinkingLevel", "classifierModel", "modelPresets", "modelPreset", "fallbackPreset",
   "visionHandoff", "toolAllowlist", "toolTimeoutSeconds", "toolSandbox", "restrictToWorkspace", "toolClassifier", "extraAllowedDirs", "bwrapPath",
   "workspaceContext", "mcp", "cron", "workers", "codemode", "digest", "media", "episodeSummary", "idleRollover", "proactiveMemory",
-  "credentials", "providers", "web", "telegram", "discord", "app", "email",
+  "credentials", "providers", "web", "telegram", "discord", "app", "email", "acp",
 ] as const;
 
 /** Exactly the accepted `telegram` keys; an unknown key must not silently widen or skip a restriction. */
@@ -1556,6 +1559,9 @@ export function parseConfig(value: unknown, baseDir = process.cwd()): PortConfig
   }
   if (raw.web !== undefined) {
     config.web = parseWebConfig(raw.web);
+  }
+  if (raw.acp !== undefined) {
+    config.acp = parseAcpConfig(raw.acp, baseDir);
   }
   return Object.freeze(config);
 }

@@ -1,5 +1,5 @@
 import type { Context } from "@earendil-works/chord";
-import { AssistantEntry, LiveDoc, type Harness } from "@earendil-works/pi-durable";
+import { AssistantEntry, LiveDoc, ToolResultEntry, type Harness } from "@earendil-works/pi-durable";
 import { AskQuestionsDoc, claimTypedQuestionAnswer } from "../questions/ask.js";
 import type {
   Conversation,
@@ -133,11 +133,19 @@ export interface TerminalAnswer {
   readonly stopReason?: string;
 }
 
+export interface TerminalToolEvent {
+  readonly id: string;
+  readonly name: string;
+  readonly status: "pending" | "in_progress" | "completed" | "failed";
+  readonly summary?: string;
+}
+
 export interface TerminalSnapshot {
   readonly run?: {
     readonly taskId: number;
     readonly inputs: readonly number[];
     readonly generation?: { readonly attempt: number; readonly text: string };
+    readonly tools?: readonly TerminalToolEvent[];
   };
   /** Newest committed assistant answer per generation task, bounded for transport. */
   readonly answers: readonly TerminalAnswer[];
@@ -160,7 +168,75 @@ const TERMINAL_SURFACE_LIMITS = Object.freeze({
   snapshotEntryScan: 500,
   snapshotAnswers: 8,
   snapshotAnswerChars: 128_000,
+  snapshotToolEvents: 32,
+  snapshotToolSummaryChars: 240,
 });
+
+function sanitizeToolSummary(text: string): string {
+  const cleaned = text.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim();
+  if (cleaned.length <= TERMINAL_SURFACE_LIMITS.snapshotToolSummaryChars) return cleaned;
+  return `${cleaned.slice(0, TERMINAL_SURFACE_LIMITS.snapshotToolSummaryChars - 1)}…`;
+}
+
+/** Collect bounded, display-safe tool lifecycle events for the currently active run (across all tool rounds). */
+function projectRunToolEvents(
+  entries: ConversationView["entries"],
+  runInputs: readonly number[],
+  runTaskId: number,
+  generationMessage: AssistantMessage | undefined,
+): TerminalToolEvent[] {
+  const orderedIds: string[] = [];
+  const byId = new Map<string, { name: string; status: TerminalToolEvent["status"]; summary?: string }>();
+  const minInputId = runInputs.length > 0 ? Math.min(...runInputs) : undefined;
+  const scanFrom = Math.max(0, entries.length - TERMINAL_SURFACE_LIMITS.snapshotEntryScan);
+  for (let i = scanFrom; i < entries.length; i++) {
+    const entry = entries[i]!;
+    if (minInputId !== undefined && entry.id < minInputId) continue;
+    if (AssistantEntry.is(entry) && (minInputId !== undefined || entry.byTaskId === runTaskId)) {
+      const msg = entry.model?.[0];
+      if (msg?.role === "assistant") {
+        for (const part of msg.content) {
+          if (part.type === "toolCall" && typeof part.id === "string" && part.id.length > 0) {
+            if (!byId.has(part.id) && orderedIds.length < TERMINAL_SURFACE_LIMITS.snapshotToolEvents) {
+              orderedIds.push(part.id);
+              byId.set(part.id, { name: part.name, status: "in_progress" });
+            }
+          }
+        }
+      }
+    } else if (ToolResultEntry.is(entry)) {
+      const msg = entry.model?.[0];
+      if (msg?.role === "toolResult" && typeof msg.toolCallId === "string") {
+        const existing = byId.get(msg.toolCallId);
+        if (existing !== undefined) {
+          existing.status = msg.isError === true ? "failed" : "completed";
+          const rawText = messageText(msg.content);
+          const summary = sanitizeToolSummary(rawText);
+          if (summary.length > 0) existing.summary = summary;
+        }
+      }
+    }
+  }
+  if (generationMessage?.role === "assistant") {
+    for (const part of generationMessage.content) {
+      if (part.type === "toolCall" && typeof part.id === "string" && part.id.length > 0) {
+        if (!byId.has(part.id) && orderedIds.length < TERMINAL_SURFACE_LIMITS.snapshotToolEvents) {
+          orderedIds.push(part.id);
+          byId.set(part.id, { name: part.name, status: "pending" });
+        }
+      }
+    }
+  }
+  return orderedIds.map((id) => {
+    const item = byId.get(id)!;
+    return {
+      id,
+      name: item.name,
+      status: item.status,
+      ...(item.summary === undefined ? {} : { summary: item.summary }),
+    };
+  });
+}
 
 /** Project a committed conversation revision to the fields a terminal renders. */
 function projectSnapshot(view: ConversationView): TerminalSnapshot {
@@ -190,6 +266,7 @@ function projectSnapshot(view: ConversationView): TerminalSnapshot {
       ...(message.stopReason === undefined ? {} : { stopReason: message.stopReason }),
     });
   }
+  const runTools = run === undefined ? [] : projectRunToolEvents(entries, run.inputs, run.taskId, generation?.message);
   return {
     ...(run === undefined
       ? {}
@@ -205,6 +282,7 @@ function projectSnapshot(view: ConversationView): TerminalSnapshot {
                     text: assistantTextFromMessage(generation.message, TERMINAL_SURFACE_LIMITS.generationTextChars),
                   },
                 }),
+            ...(runTools.length === 0 ? {} : { tools: runTools }),
           },
         }),
     answers,

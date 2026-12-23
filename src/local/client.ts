@@ -10,7 +10,8 @@ import type { GatewayModelList, GatewayModelSelection, GatewayModelSelectionRequ
 import type { ModelReloadResult } from "../model-reload.js";
 import type { McpAdminListing, McpCallbackResult } from "../mcp/index.js";
 import type { McpAuthorizationLink } from "../mcp/surface.js";
-import { validAskQuestionView, type AskQuestionView } from "../questions/index.js";
+import { validAskQuestionView, type AskOptionId, type AskQuestionView } from "../questions/index.js";
+import type { AcpClientMcpBindResult, AcpClientMcpServerSpec } from "../acp/session-mcp.js";
 import type {
   CronOperatorCancelOutcome,
   CronOperatorCreateOutcome,
@@ -50,11 +51,12 @@ import {
   type LocalErrorCode,
   type LocalHostNotice,
   type LocalMethod,
+  type LocalMultimodalBlock,
   type LocalParams,
   type LocalResult,
 } from "./protocol.js";
 
-export type { LocalHostNotice } from "./protocol.js";
+export type { LocalHostNotice, LocalMultimodalBlock } from "./protocol.js";
 
 /** A server-side busy rejection keeps its native name so the terminal prints its busy text. */
 class RemoteConversationBusy extends Error {
@@ -197,6 +199,65 @@ interface SettlementWaiter {
   readonly detach: () => void;
 }
 
+/** One attached `acp:<sessionId>` conversation over the private local socket. */
+export interface LocalAcpSessionClient extends LocalSessionClient {
+  readonly sessionId: string;
+  readonly cwd?: string | undefined;
+  readonly images: boolean;
+  readonly clientMcp: AcpClientMcpBindResult;
+  /** Submit ordered text + inline image blocks for validation, storage and admission. */
+  submitMultimodal(blocks: readonly LocalMultimodalBlock[], context: Context): Promise<TerminalSubmission>;
+  /** Resolve an in-flight owner approval (tool classifier or MCP elicitation) from an ACP permission response. */
+  resolveApproval(questionId: string, optionId: AskOptionId, context: Context): Promise<boolean>;
+  /** Cancel an in-flight owner approval owned by this session immediately (e.g. client dismissed the prompt). */
+  cancelApproval(questionId: string, context: Context): Promise<boolean>;
+}
+
+export interface ConnectLocalAcpGatewayOptions {
+  readonly socketPath: string;
+  readonly create: boolean;
+  readonly sessionId?: string;
+  readonly cwd?: string;
+  readonly mcpServers?: readonly AcpClientMcpServerSpec[];
+  readonly context: Context;
+}
+
+/** Attach one ACP session (`acp:<sessionId>`) to an already running gateway over its private socket. */
+export async function connectLocalAcpGateway(
+  options: ConnectLocalAcpGatewayOptions,
+): Promise<LocalAcpSessionClient> {
+  const socket = connect({ path: options.socketPath });
+  await new Promise<void>((resolveConnect, rejectConnect) => {
+    const timer = setTimeout(() => {
+      socket.destroy();
+      rejectConnect(new LocalGatewayError("unavailable", "the local gateway did not answer in time"));
+    }, 5_000);
+    timer.unref();
+    socket.once("connect", () => {
+      clearTimeout(timer);
+      resolveConnect();
+    });
+    socket.once("error", () => {
+      clearTimeout(timer);
+      rejectConnect(new LocalGatewayError("unavailable", "no running gateway answers on the configured local endpoint"));
+    });
+  });
+  socket.setNoDelay(true);
+  const client = new LocalGatewayConnection(socket);
+  try {
+    await client.acpAttach({
+      create: options.create,
+      ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+      ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+      ...(options.mcpServers === undefined ? {} : { mcpServers: options.mcpServers }),
+    }, options.context);
+  } catch (error) {
+    await client.close();
+    throw error;
+  }
+  return client;
+}
+
 /** Connect for store-wide operator controls only; no chat is attached. */
 export function connectLocalGateway(
   options: ConnectLocalGatewayOptions & { readonly operatorOnly: true },
@@ -234,9 +295,13 @@ export async function connectLocalGateway(options: ConnectLocalGatewayOptions): 
   return client;
 }
 
-class LocalGatewayConnection implements LocalSessionClient {
+class LocalGatewayConnection implements LocalAcpSessionClient {
   id = 0;
+  sessionId = "";
   sessionKey = "";
+  cwd: string | undefined;
+  images = false;
+  clientMcp: AcpClientMcpBindResult = { connected: [], failed: [] };
   onMcpAuthorization: ((authorization: McpAuthorizationLink) => void) | undefined;
   onMcpNotice: ((text: string) => void) | undefined;
   onAskQuestion: ((question: AskQuestionView) => void) | undefined;
@@ -284,6 +349,42 @@ class LocalGatewayConnection implements LocalSessionClient {
     this.restartSupported = result.restart;
     this.askQuestions = result.questions;
     this.pendingNotices = result.notices;
+  }
+
+  async acpAttach(
+    params: LocalParams<"acpAttach">,
+    context: Context,
+  ): Promise<void> {
+    const result = await this.call("acpAttach", params, context);
+    this.id = result.conversationId;
+    this.sessionId = result.sessionId;
+    this.sessionKey = result.sessionKey;
+    this.cwd = result.cwd;
+    this.images = result.images;
+    this.clientMcp = result.clientMcp;
+    this.tools = result.tools;
+    this.contextRefresh = result.contextRefresh;
+    this.presets = result.presets;
+    this.reloadSupported = result.reload;
+    this.attachments = result.attachments;
+    this.digest = result.digest;
+    this.mcp = result.mcp;
+    this.restartSupported = result.restart;
+    this.askQuestions = result.questions;
+    this.pendingNotices = result.notices;
+  }
+
+  async submitMultimodal(blocks: readonly LocalMultimodalBlock[], context: Context): Promise<TerminalSubmission> {
+    const { id } = await this.call("acpSubmitMultimodal", { blocks }, context);
+    return this.submission(id);
+  }
+
+  async resolveApproval(questionId: string, optionId: AskOptionId, context: Context): Promise<boolean> {
+    return (await this.call("acpResolveApproval", { questionId, optionId }, context)).resolved;
+  }
+
+  async cancelApproval(questionId: string, context: Context): Promise<boolean> {
+    return (await this.call("acpResolveApproval", { questionId, cancel: true }, context)).resolved;
   }
 
   async ackNotices(ids: readonly string[], context: Context): Promise<void> {

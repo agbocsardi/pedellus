@@ -32,6 +32,8 @@ import type { McpAdminListing, McpCallbackResult, McpServerStatus, McpSurfaceReg
 import type { MemoryDigestStartResult, MemoryDigestStatus, MemoryDigestWriter } from "../history/memory-digest.js";
 import type { WebRuntimeOptions } from "../web/index.js";
 import type { EmailSenderFactory } from "../channels/email-transport.js";
+import type { AcpConfig } from "../acp/config.js";
+import type { AcpClientMcpBindResult, AcpClientMcpServerSpec } from "../acp/session-mcp.js";
 
 export interface GatewayModelChoice {
   provider: string;
@@ -260,6 +262,23 @@ export interface Gateway {
   readonly appActions?: AppActionRegistry;
   /** Present only when `config.app` and `config.email.inbound` are configured. */
   readonly appInboundEmail?: AppInboundEmailRegistry;
+  /**
+   * Opt-in local ACP (Agent Client Protocol) surface. Present only when `config.acp?.enabled` is true.
+   * Reuses the gateway's own session map, authority registry, and per-conversation MCP isolation.
+   */
+  readonly acp?: {
+    readonly config: AcpConfig;
+    /** Resolve an already-mapped ACP conversation; rejects unknown or non-chat keys without creating one. */
+    existingConversationFor(sessionKey: string, context: Context): Promise<Conversation>;
+    /** Bind session-scoped client MCP servers to one exact ACP conversation for this attachment's lifetime. */
+    bindSessionMcp(
+      conversationId: ConversationId,
+      bindingId: string,
+      servers: readonly AcpClientMcpServerSpec[],
+    ): Promise<AcpClientMcpBindResult>;
+    /** Release this attachment's session-scoped client MCP servers and reapply conversation policy. */
+    unbindSessionMcp(conversationId: ConversationId, bindingId: string): Promise<void>;
+  };
   readonly forkAppThread?: NonNullable<AppGateway["forkAppThread"]>;
   readonly appThreadBusy?: NonNullable<AppGateway["appThreadBusy"]>;
   /** Present only when `config.app` is configured: snapshot-slot room and eager thread reservation. */
@@ -314,6 +333,8 @@ export interface Gateway {
   isPendingApproval?(questionId: string): boolean;
   /** Resolve a live in-flight owner approval from a claimed choice; returns true when consumed. */
   resolveApproval?(questionId: string, optionId: "a" | "b" | "c" | "d"): boolean;
+  /** Cancel a live in-flight owner approval immediately; returns true when consumed. */
+  cancelApproval?(questionId: string): boolean;
   /** True while `questionId` belongs to a live in-flight MCP form elicitation waiting for a tap. */
   isPendingMcpElicitation?(questionId: string): boolean;
   /** Resolve a live MCP form elicitation from a claimed question tap; returns true when consumed. */

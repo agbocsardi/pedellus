@@ -1,3 +1,4 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmod, unlink } from "node:fs/promises";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { resolve } from "node:path";
@@ -6,12 +7,20 @@ import type { Context } from "@earendil-works/chord";
 import { withCancel, withTelemetry } from "@earendil-works/chord/context";
 import type { TelemetryContext, TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { journalEvent, journalTelemetry, observeOperation } from "../observability.js";
+import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import type { Conversation, ConversationId, Cursor, EntryId, Tx } from "@earendil-works/pi-durable";
 import type { HistoryEpisodeQuery } from "../history/episodes.js";
 import type { BackgroundStatus } from "../background-status.js";
 import type { HistoryQuery } from "../history/index.js";
 import type { MemoryDigestStatusView, MemoryDigestWriter } from "../history/memory-digest.js";
-import type { MediaStore } from "../media/attachments.js";
+import { attachmentContextText, MEDIA_LIMITS, type MediaStore } from "../media/attachments.js";
+import { MAX_MODEL_IMAGE_BASE64_CHARS, prepareModelImage, sniffImageMime } from "../media/model-images.js";
+import { AcpProjectPathError, AcpSessionDoc, validateProjectCwd } from "../acp/project-context.js";
+import {
+  AcpClientMcpPolicyError,
+  validateAcpClientMcpServers,
+  type AcpClientMcpServerSpec,
+} from "../acp/session-mcp.js";
 import type { AppConsole } from "../channels/app.js";
 import {
   LocalAttachmentError,
@@ -20,7 +29,14 @@ import {
   type LocalAttachmentRejection,
 } from "../media/local.js";
 import type { Gateway, GatewayMcpAdmin, GatewayModelSelectionRequest } from "../runtime.js";
-import { AskQuestionsDoc, pendingQuestionViews, type AskQuestionView } from "../questions/index.js";
+import {
+  AskQuestionsDoc,
+  claimQuestionAnswer,
+  pendingQuestionViews,
+  validQuestionRecord,
+  type AskOptionId,
+  type AskQuestionView,
+} from "../questions/index.js";
 import { isTurnInterruptionNotice } from "../recovery/interruption.js";
 import { CRON_OPERATOR_LIMITS, CronOperatorInputError, type CronOperator } from "../automation/operator.js";
 import { CRON_INSPECT_LIMITS, CRON_INSPECT_SECTIONS, type CronInspectSection } from "../automation/cron-inspect.js";
@@ -103,6 +119,8 @@ export interface LocalGatewayHostOptions {
   readonly followUpMode?: FollowUpMode;
   /** Configured CLI-scoped workspace media store; absent keeps local attachments unavailable. */
   readonly attachments?: { readonly store: MediaStore };
+  /** Configured ACP-scoped workspace media store; absent still allows validated inline images. */
+  readonly acpAttachments?: { readonly store: MediaStore };
   /** Host-owned process replacement; acknowledge the request before tearing down connections. */
   readonly restart?: {
     readonly supported: boolean;
@@ -223,6 +241,8 @@ class LocalConnection {
   private surface: ReturnType<typeof inProcessTerminalConversation> | undefined;
   private watch: TerminalWatch | undefined;
   private sessionKey: string | undefined;
+  private isAcpConnection = false;
+  private acpBinding: { readonly conversationId: ConversationId; readonly bindingId: string } | undefined;
   private detachMcpSurface: (() => void) | undefined;
   private detachAskSurface: (() => void) | undefined;
   private readonly submissions = new Map<number, TerminalSubmission>();
@@ -265,6 +285,8 @@ class LocalConnection {
     this.detachMcpSurface = undefined;
     this.detachAskSurface?.();
     this.detachAskSurface = undefined;
+    const acpBinding = this.acpBinding;
+    this.acpBinding = undefined;
     this.scope.cancel(new Error("local client disconnected"));
     const watch = this.watch;
     this.watch = undefined;
@@ -272,15 +294,26 @@ class LocalConnection {
     this.submissions.clear();
     this.settled = new Map();
     this.settledOrder = [];
-    // A stopped or failed watch needs no further cleanup.
-    void (watch?.stop() ?? Promise.resolve()).catch(() => undefined).then(() => this.finishClosed());
+    // Release any session-scoped client MCP servers and stop the watch cleanly.
+    const cleanupTasks: Promise<unknown>[] = [
+      (watch?.stop() ?? Promise.resolve()).catch(() => undefined),
+    ];
+    if (acpBinding !== undefined && this.options.gateway.acp !== undefined) {
+      cleanupTasks.push(
+        this.options.gateway.acp.unbindSessionMcp(acpBinding.conversationId, acpBinding.bindingId).catch(() => undefined),
+      );
+    }
+    void Promise.allSettled(cleanupTasks).then(() => this.finishClosed());
     return this.closed;
   }
 
   private onData(chunk: Buffer): void {
     if (this.finished) return;
     this.buffer += this.decoder.write(chunk);
-    if (Buffer.byteLength(this.buffer, "utf8") > LOCAL_PROTOCOL_LIMITS.maxRequestLineBytes) {
+    const maxLineBytes = this.isAcpConnection
+      ? LOCAL_PROTOCOL_LIMITS.maxAcpRequestLineBytes
+      : LOCAL_PROTOCOL_LIMITS.maxRequestLineBytes;
+    if (Buffer.byteLength(this.buffer, "utf8") > maxLineBytes) {
       this.protocolFailure("request line exceeds the local transport bound");
       return;
     }
@@ -335,6 +368,7 @@ class LocalConnection {
   private async dispatch(request: LocalRequestEnvelope): Promise<unknown> {
     const method = request.method;
     if (method === "attach") return this.attach(request.params);
+    if (method === "acpAttach") return this.acpAttach(request.params);
     // Store-wide owner controls require the private socket, not a conversation attachment.
     if (isLocalOperatorMethod(method)) return this.operatorHandlers[method](request.params);
     if (this.surface === undefined || this.sessionKey === undefined || this.gatewayConversation === undefined) {
@@ -457,6 +491,8 @@ class LocalConnection {
   } = {
     watch: async () => this.startWatch(),
     submit: async (raw) => this.submit(raw),
+    acpSubmitMultimodal: async (raw) => this.acpSubmitMultimodal(raw),
+    acpResolveApproval: async (raw) => this.acpResolveApproval(raw),
     submitAttachment: async (raw) => this.submitAttachment(raw),
     submissionStatus: async (raw) => this.submissionStatus(raw),
     answer: async (raw, { surface }) => {
@@ -671,6 +707,302 @@ class LocalConnection {
       // the owner answers them as ordinary messages, so nothing is re-admitted or re-sent.
       questions: await this.pendingQuestions(conversation.id),
     };
+  }
+
+  private async acpAttach(params: unknown): Promise<LocalResult<"acpAttach">> {
+    if (this.gatewayConversation !== undefined) {
+      throw new LocalRequestError("invalid", "connection is already attached");
+    }
+    const acp = this.options.gateway.acp;
+    if (acp === undefined || !acp.config.enabled) {
+      throw new LocalRequestError("unavailable", "ACP is not enabled in this gateway configuration");
+    }
+    const record = strictParams(params, ["create", "sessionId", "cwd", "mcpServers"]);
+    if (typeof record.create !== "boolean") {
+      throw new LocalRequestError("invalid", "create must be a boolean");
+    }
+    const create = record.create;
+    let sessionId: string;
+    if (create) {
+      if (record.sessionId !== undefined) {
+        throw new LocalRequestError("invalid", "sessionId must be omitted when creating a new ACP session");
+      }
+      sessionId = `acp_${randomBytes(12).toString("hex")}`;
+    } else {
+      const supplied = requireString(record, "sessionId", 64);
+      if (!ACP_SESSION_ID_PATTERN.test(supplied)) {
+        throw new LocalRequestError("invalid", "sessionId is not a valid ACP session identifier");
+      }
+      sessionId = supplied;
+    }
+    const rawCwd = optionalString(record, "cwd", 1_024);
+    let validatedCwd: Awaited<ReturnType<typeof validateProjectCwd>> | undefined;
+    if (rawCwd !== undefined) {
+      try {
+        validatedCwd = await validateProjectCwd(rawCwd, acp.config.allowedProjectRoots);
+      } catch (error) {
+        if (error instanceof AcpProjectPathError) throw new LocalRequestError("invalid", error.message);
+        throw error;
+      }
+    }
+    const parsedMcpServers = parseAcpMcpServerSpecs(record.mcpServers);
+    try {
+      validateAcpClientMcpServers(parsedMcpServers, acp.config.clientMcp);
+    } catch (error) {
+      if (error instanceof AcpClientMcpPolicyError) throw new LocalRequestError("invalid", error.message);
+      throw error;
+    }
+
+    const sessionKey = `acp:${sessionId}`;
+    let conversation: Conversation;
+    if (create) {
+      conversation = await this.options.gateway.conversationFor(sessionKey, this.scope.context);
+    } else {
+      try {
+        conversation = await acp.existingConversationFor(sessionKey, this.scope.context);
+      } catch {
+        throw new LocalRequestError("invalid", "unknown ACP session");
+      }
+    }
+    if (this.finished) {
+      throw new LocalRequestError("unavailable", "the local attachment is no longer connected");
+    }
+
+    let storedCwd: string | undefined;
+    if (validatedCwd !== undefined) {
+      await conversation.commit(async (tx) => {
+        const doc = await tx.doc(AcpSessionDoc, conversation.id);
+        doc.cwd = validatedCwd!.cwd;
+        doc.projectName = validatedCwd!.projectName;
+        doc.authorizedRoot = validatedCwd!.authorizedRoot;
+        doc.updatedAtMs = Date.now();
+      }, this.scope.context);
+      storedCwd = validatedCwd.cwd;
+    } else {
+      storedCwd = await conversation.commit(async (tx) => {
+        const doc = await tx.doc(AcpSessionDoc, conversation.id);
+        return typeof doc.cwd === "string" && doc.cwd.length > 0 ? doc.cwd : undefined;
+      }, this.scope.context);
+    }
+
+    const bindingId = randomUUID();
+    let clientMcp: { readonly connected: readonly string[]; readonly failed: readonly string[] } = {
+      connected: [],
+      failed: [],
+    };
+    if (parsedMcpServers.length > 0) {
+      try {
+        clientMcp = await acp.bindSessionMcp(conversation.id, bindingId, parsedMcpServers);
+      } catch (error) {
+        if (error instanceof AcpClientMcpPolicyError) throw new LocalRequestError("invalid", error.message);
+        throw error;
+      }
+      if (this.finished) {
+        await acp.unbindSessionMcp(conversation.id, bindingId).catch(() => undefined);
+        throw new LocalRequestError("unavailable", "the local attachment is no longer connected");
+      }
+      this.acpBinding = { conversationId: conversation.id, bindingId };
+    }
+
+    this.isAcpConnection = true;
+    this.gatewayConversation = conversation;
+    this.sessionKey = sessionKey;
+    this.surface = inProcessTerminalConversation(conversation, this.options.followUpMode ?? "followUp", {
+      sessionKey,
+      harness: this.options.gateway.harness,
+      beforeInput: (content, ctx) => this.options.gateway.beforeOwnerInput(sessionKey, conversation.id, content, ctx),
+      skipQuestionClaim: (id) => this.options.gateway.isPendingApproval?.(id) === true
+        || this.options.gateway.isPendingMcpElicitation?.(id) === true,
+    });
+    this.detachMcpSurface = this.options.gateway.mcpSurfaces?.attach({
+      owns: (candidate) => candidate === sessionKey,
+      deliverAuthorization: async (target, authorization) => {
+        if (target !== sessionKey) throw new Error("MCP authorization belongs to another session");
+        if (!this.send({ event: "mcpAuthorization", authorization })) {
+          throw new Error("the local attachment is no longer connected");
+        }
+      },
+      deliverNotice: async (target, text) => {
+        if (target !== sessionKey) return;
+        this.send({ event: "mcpNotice", text });
+      },
+    });
+    this.detachAskSurface = this.options.gateway.askSurfaces?.attach({
+      supportsInlineApproval: true,
+      owns: (candidate) => candidate === sessionKey,
+      deliverQuestion: async (target, question) => {
+        if (target !== sessionKey) throw new Error("question belongs to another session");
+        if (!this.send({ event: "askQuestion", question })) {
+          throw new Error("the local attachment is no longer connected");
+        }
+      },
+    });
+    return {
+      protocol: LOCAL_PROTOCOL_VERSION,
+      sessionId,
+      sessionKey,
+      conversationId: conversation.id,
+      tools: this.options.tools,
+      contextRefresh: this.options.contextRefresh,
+      presets: this.options.presets,
+      reload: typeof this.options.gateway.reloadModels === "function",
+      attachments: this.options.attachments !== undefined,
+      digest: true,
+      mcp: this.options.gateway.mcpAdmin !== undefined,
+      restart: this.options.restart?.supported === true,
+      images: true,
+      ...(storedCwd === undefined ? {} : { cwd: storedCwd }),
+      clientMcp,
+      notices: await this.pendingHostNotices(sessionKey),
+      questions: await this.pendingQuestions(conversation.id),
+    };
+  }
+
+  private async acpSubmitMultimodal(params: unknown): Promise<{ readonly id: number }> {
+    if (this.surface === undefined || !this.isAcpConnection) {
+      throw new LocalRequestError("unavailable", "acpAttach must be called before acpSubmitMultimodal");
+    }
+    const record = strictParams(params, ["blocks"]);
+    if (!Array.isArray(record.blocks) || record.blocks.length === 0 || record.blocks.length > LOCAL_PROTOCOL_LIMITS.maxMultimodalBlocks) {
+      throw new LocalRequestError("invalid", "blocks must be a non-empty bounded array");
+    }
+    const parts: (TextContent | ImageContent)[] = [];
+    let totalTextChars = 0;
+    let imageCount = 0;
+    const mediaStore = this.options.acpAttachments?.store;
+    const maxFileBytes = mediaStore?.maxFileBytes ?? MEDIA_LIMITS.maxFileBytes;
+
+    for (const rawBlock of record.blocks) {
+      const block = strictParams(rawBlock, ["type", "text", "mimeType", "data"]);
+      if (block.type === "text") {
+        if (block.mimeType !== undefined || block.data !== undefined) {
+          throw new LocalRequestError("invalid", "text block has unsupported fields");
+        }
+        const text = requireString(block, "text", LOCAL_PROTOCOL_LIMITS.maxInputChars);
+        totalTextChars += text.length;
+        if (totalTextChars > LOCAL_PROTOCOL_LIMITS.maxInputChars) {
+          throw new LocalRequestError("invalid", "prompt text exceeds maximum length");
+        }
+        parts.push({ type: "text", text });
+      } else if (block.type === "image") {
+        if (block.text !== undefined) {
+          throw new LocalRequestError("invalid", "image block has unsupported fields");
+        }
+        imageCount++;
+        if (imageCount > LOCAL_PROTOCOL_LIMITS.maxMultimodalImages) {
+          throw new LocalRequestError("invalid", `at most ${LOCAL_PROTOCOL_LIMITS.maxMultimodalImages} images are allowed per prompt`);
+        }
+        const mimeType = requireString(block, "mimeType", 128);
+        const data = requireString(block, "data", MAX_MODEL_IMAGE_BASE64_CHARS);
+        const bytes = decodeStrictBase64(data);
+        if (bytes === undefined || bytes.byteLength === 0) {
+          throw new LocalRequestError("invalid", "image data is empty or malformed base64");
+        }
+        if (bytes.byteLength > maxFileBytes) {
+          throw new LocalRequestError("invalid", "image exceeds maximum size limit");
+        }
+        // Require a genuine recognized image header before handing to prepareModelImage so
+        // corrupt or non-image bytes with a spoofed MIME type are always rejected cleanly.
+        const sniffed = sniffImageMime(bytes);
+        if (sniffed === undefined) {
+          throw new LocalRequestError("invalid", "image data does not match a supported image signature");
+        }
+        const prepared = await prepareModelImage(bytes, mimeType, {
+          ...(this.scope.context.abortSignal === undefined ? {} : { signal: this.scope.context.abortSignal }),
+        });
+        if (!prepared.ok) {
+          throw new LocalRequestError("invalid", prepared.reason);
+        }
+        if (mediaStore !== undefined) {
+          const identity = `acp:photo:${createHash("sha256").update(bytes).digest("hex")}`;
+          const stored = await mediaStore.save({
+            kind: "photo",
+            identity,
+            mimeType: prepared.image.mimeType,
+            declaredBytes: bytes.byteLength,
+            body: (async function* () { yield bytes; })(),
+            ...(this.scope.context.abortSignal === undefined ? {} : { signal: this.scope.context.abortSignal }),
+          });
+          parts.push({
+            type: "text",
+            text: attachmentContextText("acp", {
+              kind: "photo",
+              status: "stored",
+              mimeType: prepared.image.mimeType,
+              relativePath: stored.relativePath,
+              bytes: stored.bytes,
+            }),
+          });
+        }
+        parts.push(prepared.image);
+      } else {
+        throw new LocalRequestError("invalid", "unsupported content block type");
+      }
+    }
+    if (parts.length === 0) {
+      throw new LocalRequestError("invalid", "prompt must contain at least one content block");
+    }
+    return observeOperation("gateway.local.acp.submit", { "conversation.id": this.gatewayConversation!.id }, async (span) => ({
+      id: (await this.admit(parts, span)).id,
+    }));
+  }
+
+  private async acpResolveApproval(params: unknown): Promise<{ readonly resolved: boolean }> {
+    if (!this.isAcpConnection || this.gatewayConversation === undefined || this.sessionKey === undefined) {
+      throw new LocalRequestError("unavailable", "acpAttach must be called before acpResolveApproval");
+    }
+    const record = strictParams(params, ["questionId", "optionId", "cancel"]);
+    const questionId = requireString(record, "questionId", 64);
+    const cancel = record.cancel === true;
+    if (record.cancel !== undefined && typeof record.cancel !== "boolean") {
+      throw new LocalRequestError("invalid", "cancel must be a boolean");
+    }
+    const isPendingInFlight = this.options.gateway.isPendingApproval?.(questionId) === true
+      || this.options.gateway.isPendingMcpElicitation?.(questionId) === true;
+    if (!isPendingInFlight) return { resolved: false };
+
+    const sessionKey = this.sessionKey;
+    const conversationId = this.gatewayConversation.id;
+    if (cancel) {
+      if (record.optionId !== undefined) {
+        throw new LocalRequestError("invalid", "cancel and optionId are mutually exclusive");
+      }
+      // Verify the pending approval belongs to this exact attached ACP conversation before cancelling.
+      const owned = await this.gatewayConversation.commit(async (tx) => {
+        const doc = await tx.doc(AskQuestionsDoc, conversationId);
+        const stored = Array.isArray(doc.questions)
+          ? doc.questions.find((item) => validQuestionRecord(item) && item.id === questionId)
+          : undefined;
+        if (stored === undefined || stored.sessionKey !== sessionKey || stored.status !== "pending") {
+          return false;
+        }
+        stored.status = "cancelled";
+        return true;
+      }, this.scope.context);
+      if (!owned) return { resolved: false };
+      return { resolved: this.options.gateway.cancelApproval?.(questionId) === true };
+    }
+
+    const optionId = requireString(record, "optionId", 4);
+    if (optionId !== "a" && optionId !== "b" && optionId !== "c" && optionId !== "d") {
+      throw new LocalRequestError("invalid", "optionId must be one of a, b, c, d");
+    }
+    // Claim in this conversation's durable AskQuestionsDoc first so an ACP session can never
+    // resolve an in-flight approval belonging to another conversation or channel.
+    const claimed = await this.gatewayConversation.commit(async (tx) => {
+      const doc = await tx.doc(AskQuestionsDoc, conversationId);
+      const outcome = claimQuestionAnswer(doc, {
+        questionId,
+        optionId,
+        sessionKey,
+        nowMs: Date.now(),
+      });
+      return outcome.result.status === "accepted";
+    }, this.scope.context);
+    if (!claimed) return { resolved: false };
+    const resolved = this.options.gateway.resolveApproval?.(questionId, optionId as AskOptionId) === true
+      || this.options.gateway.resolveMcpElicitation?.(questionId, optionId as AskOptionId) === true;
+    return { resolved };
   }
 
   /** Bounded still-open questions for this exact attached conversation; expiring them is a commit. */
@@ -1001,5 +1333,68 @@ const LOCAL_ATTACHMENT_ERROR_TEXT: Record<LocalAttachmentRejection, string> = {
 
 function attachmentErrorCode(rejection: LocalAttachmentRejection): "invalid" | "failed" {
   return rejection === "unreadable" || rejection === "store-failed" ? "failed" : "invalid";
+}
+
+const ACP_SESSION_ID_PATTERN = /^acp_[0-9a-f]{24}$/;
+const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+
+function decodeStrictBase64(raw: string): Buffer | undefined {
+  const compact = raw.replace(/\s+/g, "");
+  if (compact.length === 0 || compact.length % 4 !== 0 || !BASE64_PATTERN.test(compact)) {
+    return undefined;
+  }
+  const buf = Buffer.from(compact, "base64");
+  if (buf.byteLength === 0) return undefined;
+  return buf;
+}
+
+function parseAcpMcpServerSpecs(raw: unknown): readonly AcpClientMcpServerSpec[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw new LocalRequestError("invalid", "mcpServers must be an array");
+  return raw.map((entry) => {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new LocalRequestError("invalid", "mcpServers entry must be an object");
+    }
+    const item = entry as Record<string, unknown>;
+    const type = item.type;
+    if (type === "http") {
+      const checked = strictParams(item, ["type", "name", "url", "headers"]);
+      const name = requireString(checked, "name", 64);
+      const url = requireString(checked, "url", 2_048);
+      const headersRaw = checked.headers ?? [];
+      if (!Array.isArray(headersRaw)) throw new LocalRequestError("invalid", "mcpServers headers must be an array");
+      const headers = headersRaw.map((h) => {
+        const pair = strictParams(h, ["name", "value"]);
+        return {
+          name: requireString(pair, "name", 128),
+          value: requireString(pair, "value", 8_192),
+        };
+      });
+      return { type: "http", name, url, headers } as const;
+    }
+    if (type === undefined || type === "stdio") {
+      const checked = strictParams(item, ["type", "name", "command", "args", "env"]);
+      const name = requireString(checked, "name", 64);
+      const command = requireString(checked, "command", 1_024);
+      const argsRaw = checked.args ?? [];
+      if (!Array.isArray(argsRaw)) throw new LocalRequestError("invalid", "mcpServers args must be an array");
+      const args = argsRaw.map((a) => {
+        if (typeof a !== "string" || a.length > 2_048) throw new LocalRequestError("invalid", "mcpServers arg is invalid");
+        return a;
+      });
+      const envRaw = checked.env ?? [];
+      if (!Array.isArray(envRaw)) throw new LocalRequestError("invalid", "mcpServers env must be an array");
+      const env = envRaw.map((e) => {
+        const pair = strictParams(e, ["name", "value"]);
+        const envName = requireString(pair, "name", 128);
+        const envVal = typeof pair.value === "string" && pair.value.length <= 8_192
+          ? pair.value
+          : (() => { throw new LocalRequestError("invalid", "mcpServers env value is invalid"); })();
+        return { name: envName, value: envVal };
+      });
+      return { type: "stdio", name, command, args, env } as const;
+    }
+    throw new LocalRequestError("invalid", "unsupported mcpServers transport type");
+  });
 }
 

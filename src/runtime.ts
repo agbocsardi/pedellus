@@ -126,6 +126,8 @@ import { createModelHost, resolveBackgroundModels, resolveStartupModels } from "
 import { restoreAuthority } from "./runtime/restore.js";
 import { createSessionScope, SessionMap } from "./runtime/sessions.js";
 import { createWorkerEnvironmentPool } from "./runtime/worker-environments.js";
+import { AcpSessionDoc, createAcpProjectContextExtension } from "./acp/project-context.js";
+import { createSessionMcpManager, type SessionMcpManager } from "./acp/session-mcp.js";
 import type { Gateway, OpenGatewayOptions } from "./runtime/types.js";
 
 export type * from "./runtime/types.js";
@@ -187,18 +189,21 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
   // config switch must be on and at least one server enabled; otherwise no client is created.
   const mcpConfig = config.mcp;
   const mcpConfigured = mcpHasEnabledServers(mcpConfig);
+  const acpConfig = config.acp?.enabled === true ? config.acp : undefined;
+  const acpClientMcpEnabled = acpConfig?.clientMcp?.enabled === true;
   const mcpSurfaces = config.configFile === undefined ? undefined : createMcpSurfaceRegistry();
   // Owner-question delivery is a channel-neutral capability, not a coding tool: mapped chats are
   // offered `ask_user`, and a live terminal or channel surface attaches the exact session it owns.
   const askSurfaces = createAskSurfaceRegistry();
   // Native Code Mode composes whatever tools the current conversation already holds. It is
   // independently enableable with `codemode.enabled`; when that block is absent the legacy rule
-  // still ties it to configured MCP, and an explicit `false` disables it either way.
+  // still ties it to configured MCP (or opt-in ACP client MCP), and an explicit `false` disables it either way.
   const codeModeConfig = config.codemode;
-  const codeModeEnabled = codeModeConfig === undefined ? mcpConfigured : codeModeConfig.enabled;
+  const codeModeEnabled = codeModeConfig === undefined ? (mcpConfigured || acpClientMcpEnabled) : codeModeConfig.enabled;
   // Late-bound integrations: the policy delegates to hooks installed later or replaced live, and an
   // absent integration means its names are blocked instead.
   const mcpRef: { current: McpIntegration | undefined } = { current: undefined };
+  const acpMcpRef: { current: SessionMcpManager | undefined } = { current: undefined };
   const codeModeRef: { current: CodeModeIntegration | undefined } = { current: undefined };
   // Direct MCP management needs an on-disk configuration file to write; an SDK host that supplies
   // an object keeps the read-only `gateway.mcp` status and no write surface.
@@ -304,6 +309,12 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
   // One registry for every classified conversation; role changes a foundation commit decides are
   // applied only once that commit is stored.
   const registry = new ConversationRegistry();
+  const acpProjectContextExtension = acpConfig === undefined
+    ? undefined
+    : createAcpProjectContextExtension(
+        (id) => registry.isChatOn(id, "acp:"),
+        (id, ctx) => openHarness().snapshot(AcpSessionDoc, id, ctx),
+      );
   const proactiveMemoryExtension = config.workspaceContext?.memory === "proactive" && classifierGrant !== undefined
     ? createProactiveMemoryExtension({
       harness: () => harnessRef.current!,
@@ -455,7 +466,8 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
         delegatedTools: (name: string) =>
           (codeModeRef.current !== undefined
             && (name === CODEMODE_TOOL_NAME || name === CLASSIFIER_MODEL_TOOL_NAME))
-          || (mcpRef.current !== undefined && mcpRef.current.ownsTool(name)),
+          || (mcpRef.current !== undefined && mcpRef.current.ownsTool(name))
+          || (acpMcpRef.current !== undefined && acpMcpRef.current.ownsTool(name)),
       })
     : undefined;
   const environmentOptions = {
@@ -548,10 +560,12 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
       ...(emailTool === undefined ? {} : { email: emailTool }),
       ...(discordHistoryTool === undefined ? {} : { discordHistory: discordHistoryTool }),
       ...(skillTool === undefined ? {} : { skill: skillTool }),
+      ...(acpProjectContextExtension === undefined ? {} : { acpProjectContext: acpProjectContextExtension }),
       digestScope: digestScopeExtension,
       ...(toolClassifierExtension === undefined ? {} : { toolClassifier: toolClassifierExtension }),
       live: {
         mcp: () => mcpRef.current,
+        acpMcp: () => acpMcpRef.current,
         codeMode: () => codeModeRef.current,
         mcpAdmin: () => mcpAdminRef.current,
         cron: () => cronHost === undefined ? undefined : { foundation: cronHost.foundation.extension, tool: cronHost.tool },
@@ -788,6 +802,8 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
     cronRoutes,
     mcpConfig,
     mcpConfigured,
+    acpConfig,
+    acpClientMcpEnabled,
     mcpSurfaces,
     codeModeConfig,
     codeModeEnabled,
@@ -823,6 +839,7 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
     appInboundEmail,
     appTool,
     emailTool,
+    acpProjectContextExtension,
     requestGuardExtension,
     visionExtension,
     proactiveMemoryExtension,
@@ -840,6 +857,7 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
     harnessRef,
     sessionKeyFor,
     mcpRef,
+    acpMcpRef,
     mcpAdminRef,
     mcpActivationRef,
     codeModeRef,
@@ -900,7 +918,7 @@ async function teardownRuntime(
   options: { readonly swallow: boolean },
 ): Promise<void> {
   const { mcpElicitationRef, historyParts } = runtime;
-  const { codeModeRef, mcpRef, mcpAdminRef, memoryServiceRef, toolEnvironments, workerEnvironments } = capabilities;
+  const { codeModeRef, mcpRef, acpMcpRef, mcpAdminRef, memoryServiceRef, toolEnvironments, workerEnvironments } = capabilities;
   // Snapshot the two handles an open assigns: nothing after this point reopens them.
   const harness = runtime.harness;
   const storage = runtime.storage;
@@ -927,6 +945,7 @@ async function teardownRuntime(
   // Code Mode first: it owns sandbox workers that may be calling MCP tools. Then the MCP
   // clients, whose native transports tear down their server process groups.
   await close(() => codeModeRef.current?.close());
+  await close(() => acpMcpRef.current?.close());
   await close(() => mcpRef.current?.close());
   // The recall service is registered as a host part before the gateway exposes it, so a failed
   // open closes it through the part.
@@ -954,12 +973,12 @@ async function openAndRestore(
   const {
     config, options, startup, background, registry, authority, modelHost, contextHost, effects, now,
     toolAllowlist, historyEnabled, digestLimits, classifierGrant, classifierGrantKey,
-    cronEnabled, mcpConfig, mcpConfigured, mcpSurfaces, codeModeConfig, codeModeEnabled, askSurfaces,
-    toolRegistrations, toolEnvironments, environmentFor, cronHost, memoryDigest, digestScopeExtension,
+    cronEnabled, mcpConfig, mcpConfigured, acpConfig, acpClientMcpEnabled, mcpSurfaces, codeModeConfig, codeModeEnabled, askSurfaces,
+    toolRegistrations, toolEnvironments, environmentFor, cronHost, memoryDigest, digestScopeExtension, acpProjectContextExtension,
     requestGuardExtension, visionExtension, proactiveMemoryExtension, toolExtension, skillTool, memoryTools, telegramTool,
     appTool, emailTool, discordHistoryTool, askUserTool, ownerApproval, toolClassifierExtension, webTool, workerFoundation, workerTool,
     extensionsPolicy, toolFilterFor, applyConversationPolicy, refreshMcpConversationPolicy, sessionKeyFor,
-    mcpRef, codeModeRef, mcpAdminRef, mcpActivationRef, digestSourceRef, mappedChatsRef, mappedIdRef,
+    mcpRef, acpMcpRef, codeModeRef, mcpAdminRef, mcpActivationRef, digestSourceRef, mappedChatsRef, mappedIdRef,
     preparedGenerationModels, harnessRef,
   } = capabilities;
   const { workspace, dbPath } = capabilities.dataDirectory;
@@ -1014,9 +1033,43 @@ async function openAndRestore(
       if (registeredMcpToolNames.has(tool.name)) toolRegistrations.set(tool.name, tool);
     }
   };
+  let registeredAcpMcpToolNames = new Set<string>();
+  const replaceAcpMcpRegistrations = (manager: SessionMcpManager): void => {
+    for (const name of registeredAcpMcpToolNames) {
+      if (!registeredMcpToolNames.has(name)) toolRegistrations.delete(name);
+    }
+    const nextNames = new Set<string>();
+    for (const tool of manager.extension.tools ?? []) {
+      if (registeredMcpToolNames.has(tool.name)) continue;
+      nextNames.add(tool.name);
+      toolRegistrations.set(tool.name, tool);
+    }
+    registeredAcpMcpToolNames = nextNames;
+  };
+  const combinedCodeModeNamespaces = () => [
+    ...(mcpRef.current?.namespaces ?? []),
+    ...(acpMcpRef.current?.allNamespaces ?? []),
+  ];
   if (mcpConfigured && mcpConfig !== undefined) {
     mcpRef.current = await mcpIntegration(mcpConfig);
     replaceMcpRegistrations(mcpRef.current);
+  }
+  const registry_ = createRegistry();
+  if (acpConfig !== undefined) {
+    acpMcpRef.current = createSessionMcpManager({
+      workspace,
+      policy: acpConfig.clientMcp,
+      isAuthorizedAcpChat: (id: ConversationId) => registry.isChatOn(id, "acp:"),
+      isGlobalMcpTool: (name: string) => mcpRef.current?.ownsTool(name) === true,
+      onChanged: async () => {
+        const manager = acpMcpRef.current;
+        if (manager === undefined) return;
+        replaceAcpMcpRegistrations(manager);
+        registry_.install(manager.extension);
+        codeModeRef.current?.updateNamespaces(combinedCodeModeNamespaces());
+        await refreshMcpConversationPolicy();
+      },
+    });
   }
   // Direct MCP management is performed by the model tool for authenticated mapped chats; this host
   // object only exposes bounded status and consumes callback-shaped ingress before model admission.
@@ -1037,7 +1090,7 @@ async function openAndRestore(
         await integration.reconnect(name);
         replaceMcpRegistrations(integration);
         registry_.install(integration.extension);
-        codeModeRef.current?.updateNamespaces(integration.namespaces);
+        codeModeRef.current?.updateNamespaces(combinedCodeModeNamespaces());
         await refreshMcpConversationPolicy();
       },
       servers: () => mcpRef.current?.status ?? [],
@@ -1050,14 +1103,14 @@ async function openAndRestore(
   // Code Mode is an independent compositor, not an MCP wrapper: it gets MCP namespaces only from a
   // connected integration, and without MCP it composes the conversation's other tools.
   if (codeModeEnabled) {
-    codeModeRef.current = codeModeIntegration(mcpRef.current?.namespaces ?? []);
+    codeModeRef.current = codeModeIntegration(combinedCodeModeNamespaces());
     for (const extension of codeModeRef.current.extensions) {
       for (const tool of extension.tools ?? []) toolRegistrations.set(tool.name, tool);
     }
   }
-  const registry_ = createRegistry();
   for (const extension of [
     episodeSummaries?.extension, proactiveMemoryExtension, requestGuardExtension, visionExtension, toolExtension, mcpRef.current?.extension,
+    acpMcpRef.current?.extension, acpProjectContextExtension,
     mcpAdminRef.current?.extension, ...(codeModeRef.current?.extensions ?? []), skillTool?.extension,
     memoryTools?.extension, telegramTool?.extension, appTool?.extension, emailTool?.extension, askUserTool.extension,
     discordHistoryTool?.extension, webTool?.extension, cronHost?.foundation.extension, cronHost?.tool.extension,
@@ -1111,12 +1164,12 @@ async function openAndRestore(
     // Legacy Code Mode follows MCP when its own block is absent. A live first server therefore
     // installs it without a restart; an explicit `codemode.enabled: false` stays the owner's choice.
     if (codeModeRef.current === undefined && codeModeConfig === undefined && mcpHasEnabledServers(next)) {
-      codeModeRef.current = codeModeIntegration(integration.namespaces);
+      codeModeRef.current = codeModeIntegration(combinedCodeModeNamespaces());
       for (const extension of codeModeRef.current.extensions) {
         registry_.install(extension);
         for (const tool of extension.tools ?? []) toolRegistrations.set(tool.name, tool);
       }
-    } else if (codeModeConfig === undefined && !mcpHasEnabledServers(next) && codeModeRef.current !== undefined) {
+    } else if (codeModeConfig === undefined && !mcpHasEnabledServers(next) && !acpClientMcpEnabled && codeModeRef.current !== undefined) {
       const retired = codeModeRef.current;
       codeModeRef.current = undefined;
       retired.stopAdmission();
@@ -1128,7 +1181,7 @@ async function openAndRestore(
       // exit; admission is closed synchronously and close joins it later.
       void retired.close().catch(() => undefined);
     } else {
-      codeModeRef.current?.updateNamespaces(integration.namespaces);
+      codeModeRef.current?.updateNamespaces(combinedCodeModeNamespaces());
     }
     await refreshMcpConversationPolicy();
   };
@@ -1246,7 +1299,7 @@ async function startBackgroundHosts(
     config, registry, modelHost, contextHost, workerFoundation, cronHost, memoryDigest, cronRoutes,
     toolFilterFor, extensionsPolicy, applyConversationPolicy, classifierGrant, now,
     telegramActions, discordHistory, appConsole, appActions, appInboundEmail, askSurfaces, ownerApproval,
-    mcpRef, mcpAdminRef, mcpSurfaces, memoryServiceRef, appMainRef,
+    mcpRef, acpMcpRef, mcpAdminRef, mcpSurfaces, memoryServiceRef, appMainRef, acpConfig,
   } = capabilities;
   const { visionHandoff } = capabilities.background;
   const { harness: openedHarness, root, sessions, history, episodeSummaries } = opened;
@@ -1295,6 +1348,31 @@ async function startBackgroundHosts(
     ...(appConsole === undefined ? {} : { appConsole }),
     ...(appActions === undefined ? {} : { appActions }),
     ...(appInboundEmail === undefined ? {} : { appInboundEmail }),
+    ...(acpConfig === undefined ? {} : {
+      acp: {
+        config: acpConfig,
+        existingConversationFor: async (sessionKey: string, ctx: Context) => {
+          const conversation = await sessions.mappedChatConversationFor(sessionKey, ctx);
+          const registeredKey = registry.sessionKeyFor(conversation.id);
+          if (registeredKey !== undefined && registeredKey !== sessionKey) {
+            throw new Error("Stored conversation mapping aliases another session");
+          }
+          registry.admitChat(conversation.id, sessionKey);
+          registry.recordMapped(conversation.id, sessionKey);
+          await contextHost.ensure(sessionKey, conversation.id, ctx);
+          await applyConversationPolicy(conversation, ctx);
+          return conversation;
+        },
+        bindSessionMcp: (conversationId, bindingId, servers) => {
+          if (acpMcpRef.current === undefined) throw new Error("ACP session MCP manager is unavailable");
+          return acpMcpRef.current.bind(conversationId, bindingId, servers);
+        },
+        unbindSessionMcp: (conversationId, bindingId) => {
+          if (acpMcpRef.current === undefined) return Promise.resolve();
+          return acpMcpRef.current.unbind(conversationId, bindingId);
+        },
+      },
+    }),
     // App thread badges: one off-path classifier call, only with the explicit app opt-in and the
     // one configured classifier. Without either, the channel never offers to classify anything.
     ...(config.app?.threadBadges === true && classifierGrant !== undefined ? {
@@ -1317,6 +1395,7 @@ async function startBackgroundHosts(
     isPendingApproval: (questionId: string) => ownerApproval.isPending(questionId),
     resolveApproval: (questionId: string, optionId: "a" | "b" | "c" | "d") =>
       ownerApproval.resolve(questionId, optionId),
+    cancelApproval: (questionId: string) => ownerApproval.cancel(questionId),
     isPendingMcpElicitation: (questionId: string) => ownerApproval.isPending(questionId),
     resolveMcpElicitation: (questionId: string, optionId: "a" | "b" | "c" | "d") =>
       ownerApproval.resolve(questionId, optionId),

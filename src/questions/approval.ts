@@ -74,6 +74,8 @@ export interface OwnerApprovalBroker {
   isPending(questionId: string): boolean;
   /** Resolve a pending approval from a claimed owner choice. Returns true when consumed. */
   resolve(questionId: string, optionId: AskOptionId): boolean;
+  /** Cancel a pending approval immediately (e.g. client dismissed/rejected the prompt). Returns true when consumed. */
+  cancel(questionId: string): boolean;
   /** True when `conversationId` currently has an authenticated interactive approval surface. */
   canPrompt(conversationId: ConversationId): boolean;
   /** Cancel all waiting approvals immediately on gateway shutdown. */
@@ -204,6 +206,14 @@ export function createOwnerApprovalBroker(options: OwnerApprovalBrokerOptions): 
       if (settle === undefined) return false;
       waiters.delete(questionId);
       settle({ kind: "answered", optionId });
+      return true;
+    },
+
+    cancel(questionId: string): boolean {
+      const settle = waiters.get(questionId);
+      if (settle === undefined) return false;
+      waiters.delete(questionId);
+      settle({ kind: "aborted" });
       return true;
     },
 

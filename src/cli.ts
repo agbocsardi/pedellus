@@ -41,7 +41,8 @@ import { COMMANDS, commandUsage, findCommandHelp, renderCommandHelp, renderOverv
 import { SAFE_COMMAND_NAME } from "./help/commands.js";
 import { connectLocalGateway, LocalRemoteError, type LocalOperatorClient, type LocalSessionClient } from "./local/client.js";
 import { renderQuestionText, type AskQuestionView } from "./questions/index.js";
-import { gatewaySocketPath, serveLocalGateway } from "./local/server.js";
+import { gatewaySocketPath, probeSocket, serveLocalGateway } from "./local/server.js";
+import { runAcpAdapter } from "./acp/index.js";
 import { CONVERSATION_NAME_PATTERN, LocalGatewayError } from "./local/protocol.js";
 import { createMediaStore } from "./media/attachments.js";
 import { LOCAL_ATTACHMENT_DIRECTORY } from "./media/local.js";
@@ -104,6 +105,7 @@ interface InitInvocation {
 
 type LaunchInvocation =
   | { readonly kind: "gateway"; readonly config: ConfigSource }
+  | { readonly kind: "acp"; readonly config: ConfigSource }
   | {
       readonly kind: "agent";
       readonly config: ConfigSource;
@@ -170,6 +172,9 @@ function configPath(args: readonly string[], start: number): ConfigSource {
 function launchInvocation(args: readonly string[]): LaunchInvocation {
   if (args[0] === "gateway") {
     return { kind: "gateway", config: args.length === 1 ? DEFAULT_CONFIG : configPath(args, 1) };
+  }
+  if (args[0] === "acp") {
+    return { kind: "acp", config: args.length === 1 ? DEFAULT_CONFIG : configPath(args, 1) };
   }
   if (args[0] === "agent") return agentInvocation(args.slice(1));
   return { kind: "agent", config: configPath(args, 0) };
@@ -410,6 +415,8 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
   const config = await readConfig(invocation.config);
   if (invocation.kind === "gateway") {
     await runGateway(config);
+  } else if (invocation.kind === "acp") {
+    await runAcp(config);
   } else {
     await runAgent(config, invocation.conversation, {
       ...(invocation.message === undefined ? {} : { message: invocation.message }),
@@ -710,6 +717,15 @@ async function runGateway(config: LoadedConfig): Promise<void> {
             childDirectory: LOCAL_ATTACHMENT_DIRECTORY,
           }),
         };
+    const acpAttachments = config.media === undefined
+      ? undefined
+      : {
+          store: createMediaStore({
+            workspace: config.workspace,
+            directory: config.media.directory,
+            childDirectory: "acp",
+          }),
+        };
     server = await serveLocalGateway({
       socketPath,
       gateway,
@@ -720,6 +736,7 @@ async function runGateway(config: LoadedConfig): Promise<void> {
       followUpMode: config.followUpMode ?? "followUp",
       restart: { supported: restartSupported(), request: (acknowledge) => restart.request(acknowledge) },
       ...(attachments === undefined ? {} : { attachments }),
+      ...(acpAttachments === undefined ? {} : { acpAttachments }),
     });
     // Every configured channel starts concurrently and none waits for another to end. The supervisor
     // records each started channel, so both a later channel's setup failure and a running failure
@@ -976,6 +993,34 @@ function replaceGatewayProcess(): void {
     reportFailure(error, "gateway.restart");
     process.stderr.write(`${RESTART_FAILURE_DIAGNOSTIC}\n`);
     process.exitCode = 1;
+  }
+}
+
+async function runAcp(config: LoadedConfig): Promise<void> {
+  if (config.acp?.enabled !== true) {
+    stderr.write("pedellus acp: ACP is disabled in configuration; set `acp.enabled: true` to enable it.\n");
+    process.exitCode = 1;
+    return;
+  }
+  const socketPath = await localSocketPath(config);
+  const state = await probeSocket(socketPath);
+  if (state === "closed") {
+    throw new LocalGatewayError("unavailable", "no running gateway answers on the configured local endpoint");
+  }
+  const stop = new AbortController();
+  const context = withAbortSignal(stop.signal, BACKGROUND_CONTEXT);
+  const releaseSignals = onShutdownSignals(() => stop.abort());
+  try {
+    await runAcpAdapter({
+      socketPath,
+      input: stdin,
+      output: stdout,
+      errorOutput: stderr,
+      clientMcpEnabled: config.acp.clientMcp?.enabled === true,
+      context,
+    });
+  } finally {
+    releaseSignals();
   }
 }
 
