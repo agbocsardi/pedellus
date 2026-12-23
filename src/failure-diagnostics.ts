@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { Report } from "@earendil-works/pi-durable";
 import { STARTUP_DIAGNOSTICS } from "./startup-diagnostics.js";
 
-export type FailureStage = "command" | "gateway.open" | "gateway.local" | "gateway.telegram"
+export type FailureStage = "command" | "gateway.open" | "gateway.local" | "gateway.acp" | "gateway.telegram"
   | "gateway.discord" | "gateway.app" | "gateway.email" | "gateway.email.inbound" | "gateway.wait" | "gateway.close.local"
   | "gateway.close.runtime" | "gateway.lock" | "gateway.restart" | "gateway.observe"
   | "gateway.idleRollover" | "gateway.proactiveMemory" | "gateway.toolClassifier"

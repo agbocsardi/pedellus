@@ -173,6 +173,7 @@ export interface LocalProtocolMethods {
       readonly create: boolean;
       readonly sessionId?: string;
       readonly cwd?: string;
+      readonly externalSessionId?: string;
       readonly mcpServers?: readonly AcpClientMcpServerSpec[];
     };
     result: LocalAcpAttachResult;

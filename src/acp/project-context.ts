@@ -21,8 +21,17 @@ export type AcpProjectContextRecord = {
   cwd: string;
   projectName: string;
   authorizedRoot: boolean;
+  /** Optional host-side external session identifier (e.g. `SESH_SESSION_ID`), strictly validated. */
+  externalSessionId?: string;
   updatedAtMs: number;
 };
+
+const EXTERNAL_SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
+/** Return a safe external session identifier (no path separators or traversal), or `undefined`. */
+export function validExternalSessionId(value: unknown): string | undefined {
+  return typeof value === "string" && EXTERNAL_SESSION_ID_PATTERN.test(value) ? value : undefined;
+}
 
 export const AcpSessionDoc = defineDoc<AcpProjectContextRecord>({
   kind: "nanobot.acp-session",

@@ -36,7 +36,8 @@ ACP is **off by default**. Enable it explicitly in your gateway `config.json`:
       "allowedCommands": ["seshd"],
       "allowedUrlPrefixes": ["http://127.0.0.1:", "http://localhost:"],
       "maxServersPerSession": 8
-    }
+    },
+    "seshSessionsDir": "/path/to/.local/share/sesh/sessions"
   }
 }
 ```
@@ -49,6 +50,7 @@ ACP is **off by default**. Enable it explicitly in your gateway `config.json`:
 - `acp.clientMcp.allowedCommands` (`string[]`, optional): Allowlist of stdio MCP executable basenames or absolute paths.
 - `acp.clientMcp.allowedUrlPrefixes` (`string[]`, optional): Allowlist of HTTP MCP URL prefixes. Streamable HTTP URLs must always use `https:` or loopback `http:` without credentials or fragments; redirects are refused.
 - `acp.clientMcp.maxServersPerSession` (`number`, optional): Bound on client-supplied MCP servers per session (`1`–`16`, default `8`).
+- `acp.seshSessionsDir` (`string`, optional): Path to Sesh's `sessions/` directory (`~/.local/share/sesh/sessions`). ACP conversations do not use `idleRollover` because each Sesh session is a dedicated topic/project thread; when `seshSessionsDir` is configured, archiving or deleting a Sesh session automatically closes its Pedellus episode (`pi.reset`) so episode summaries and memory digestion process it. Also triggered immediately on ACP `session/close`.
 
 ## Supported ACP v1 Capabilities
 

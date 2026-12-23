@@ -13,6 +13,7 @@ import {
   acpToolKindFor,
   parseInitializeParams,
   parseSessionCancelParams,
+  parseSessionCloseParams,
   parseSessionLoadParams,
   parseSessionNewParams,
   parseSessionPromptParams,
@@ -28,6 +29,7 @@ import {
   type AcpSetConfigOptionResult,
   type AcpStopReason,
 } from "./protocol.js";
+import { validExternalSessionId } from "./project-context.js";
 import { createAcpStdioTransport, type AcpStdioTransport } from "./stdio.js";
 
 /**
@@ -401,12 +403,14 @@ export async function runAcpAdapter(options: RunAcpAdapterOptions): Promise<void
 
         if (method === "session/new") {
           const params = parseSessionNewParams(rawParams);
+          const externalSessionId = validExternalSessionId(process.env.SESH_SESSION_ID);
           let client: LocalAcpSessionClient;
           try {
             client = await connectLocalAcpGateway({
               socketPath: options.socketPath,
               create: true,
               ...(params.cwd === undefined ? {} : { cwd: params.cwd }),
+              ...(externalSessionId === undefined ? {} : { externalSessionId }),
               ...(params.mcpServers.length === 0 ? {} : { mcpServers: params.mcpServers }),
               context,
             });
@@ -429,6 +433,7 @@ export async function runAcpAdapter(options: RunAcpAdapterOptions): Promise<void
 
         if (method === "session/load") {
           const params = parseSessionLoadParams(rawParams);
+          const externalSessionId = validExternalSessionId(process.env.SESH_SESSION_ID);
           let client: LocalAcpSessionClient;
           try {
             client = await connectLocalAcpGateway({
@@ -436,6 +441,7 @@ export async function runAcpAdapter(options: RunAcpAdapterOptions): Promise<void
               create: false,
               sessionId: params.sessionId,
               ...(params.cwd === undefined ? {} : { cwd: params.cwd }),
+              ...(externalSessionId === undefined ? {} : { externalSessionId }),
               ...(params.mcpServers.length === 0 ? {} : { mcpServers: params.mcpServers }),
               context,
             });
@@ -527,6 +533,21 @@ export async function runAcpAdapter(options: RunAcpAdapterOptions): Promise<void
           } finally {
             if (session.activeTurn === turn) session.activeTurn = undefined;
           }
+        }
+
+        if (method === "session/close") {
+          const params = parseSessionCloseParams(rawParams);
+          const session = sessions.get(params.sessionId);
+          if (session === undefined) {
+            throw new AcpRpcError(ACP_JSONRPC_ERRORS.invalidParams, "unknown ACP session");
+          }
+          sessions.delete(params.sessionId);
+          // Closing an ACP session ends its current episode (`pi.reset`) so episode summaries and
+          // memory digest process the discussion; ignore busy/empty failures cleanly.
+          await session.client.reset(context).catch(() => undefined);
+          await session.watch.stop().catch(() => undefined);
+          await session.client.close().catch(() => undefined);
+          return {};
         }
 
         if (method === "session/set_config_option") {

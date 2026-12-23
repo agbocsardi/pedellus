@@ -15,7 +15,12 @@ import type { HistoryQuery } from "../history/index.js";
 import type { MemoryDigestStatusView, MemoryDigestWriter } from "../history/memory-digest.js";
 import { attachmentContextText, MEDIA_LIMITS, type MediaStore } from "../media/attachments.js";
 import { MAX_MODEL_IMAGE_BASE64_CHARS, prepareModelImage, sniffImageMime } from "../media/model-images.js";
-import { AcpProjectPathError, AcpSessionDoc, validateProjectCwd } from "../acp/project-context.js";
+import {
+  AcpProjectPathError,
+  AcpSessionDoc,
+  validExternalSessionId,
+  validateProjectCwd,
+} from "../acp/project-context.js";
 import {
   AcpClientMcpPolicyError,
   validateAcpClientMcpServers,
@@ -717,9 +722,16 @@ class LocalConnection {
     if (acp === undefined || !acp.config.enabled) {
       throw new LocalRequestError("unavailable", "ACP is not enabled in this gateway configuration");
     }
-    const record = strictParams(params, ["create", "sessionId", "cwd", "mcpServers"]);
+    const record = strictParams(params, ["create", "sessionId", "cwd", "externalSessionId", "mcpServers"]);
     if (typeof record.create !== "boolean") {
       throw new LocalRequestError("invalid", "create must be a boolean");
+    }
+    const rawExternalSessionId = optionalString(record, "externalSessionId", 128);
+    const externalSessionId = rawExternalSessionId === undefined
+      ? undefined
+      : validExternalSessionId(rawExternalSessionId);
+    if (rawExternalSessionId !== undefined && externalSessionId === undefined) {
+      throw new LocalRequestError("invalid", "externalSessionId is not a valid identifier");
     }
     const create = record.create;
     let sessionId: string;
@@ -769,15 +781,20 @@ class LocalConnection {
     }
 
     let storedCwd: string | undefined;
-    if (validatedCwd !== undefined) {
-      await conversation.commit(async (tx) => {
+    if (validatedCwd !== undefined || externalSessionId !== undefined) {
+      storedCwd = await conversation.commit(async (tx) => {
         const doc = await tx.doc(AcpSessionDoc, conversation.id);
-        doc.cwd = validatedCwd!.cwd;
-        doc.projectName = validatedCwd!.projectName;
-        doc.authorizedRoot = validatedCwd!.authorizedRoot;
+        if (validatedCwd !== undefined) {
+          doc.cwd = validatedCwd.cwd;
+          doc.projectName = validatedCwd.projectName;
+          doc.authorizedRoot = validatedCwd.authorizedRoot;
+        }
+        if (externalSessionId !== undefined) {
+          doc.externalSessionId = externalSessionId;
+        }
         doc.updatedAtMs = Date.now();
+        return typeof doc.cwd === "string" && doc.cwd.length > 0 ? doc.cwd : undefined;
       }, this.scope.context);
-      storedCwd = validatedCwd.cwd;
     } else {
       storedCwd = await conversation.commit(async (tx) => {
         const doc = await tx.doc(AcpSessionDoc, conversation.id);

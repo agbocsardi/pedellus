@@ -127,6 +127,7 @@ import { restoreAuthority } from "./runtime/restore.js";
 import { createSessionScope, SessionMap } from "./runtime/sessions.js";
 import { createWorkerEnvironmentPool } from "./runtime/worker-environments.js";
 import { AcpSessionDoc, createAcpProjectContextExtension } from "./acp/project-context.js";
+import { startSeshArchiveEpisodeCloser, type SeshArchiveCloser } from "./acp/sesh-archive.js";
 import { createSessionMcpManager, type SessionMcpManager } from "./acp/session-mcp.js";
 import type { Gateway, OpenGatewayOptions } from "./runtime/types.js";
 
@@ -146,6 +147,7 @@ export async function openGateway(config: PortConfig, context: Context, options:
     historyParts: {},
     mcpElicitationRef: {},
     idleRollover: undefined,
+    seshArchiveCloser: undefined,
     cronRouter: undefined,
     closed: false,
   };
@@ -901,6 +903,7 @@ interface GatewayRuntime {
   readonly mcpElicitationRef: { current?: McpElicitationBroker };
   /** Post-open services, started by `startBackgroundHosts`. */
   idleRollover: IdleRollover | undefined;
+  seshArchiveCloser: SeshArchiveCloser | undefined;
   cronRouter: CronRouter | undefined;
   /** Set by the gateway's own `close`, so a second close is a no-op. */
   closed: boolean;
@@ -937,6 +940,7 @@ async function teardownRuntime(
   await close(() => mcpElicitationRef.current?.close());
   await close(() => mcpAdminRef.current?.close());
   await close(() => runtime.idleRollover?.close());
+  await close(() => runtime.seshArchiveCloser?.close());
   await close(() => runtime.cronRouter?.close());
   // Stop derived background work before the session stops accepting commits.
   await close(() => historyParts.episodeCatalog?.close());
@@ -1335,7 +1339,10 @@ async function startBackgroundHosts(
     memoryBrowse: (caller, query, ctx) => recall().browse(caller, query, ctx),
     memoryRead: (caller, query, ctx) => recall().read(caller, query, ctx),
     memoryDigest: {
-      start: (writer, ctx) => memoryDigest.start(writer, ctx),
+      start: async (writer, ctx) => {
+        await runtime.seshArchiveCloser?.sweepNow(ctx).catch(() => undefined);
+        return memoryDigest.start(writer, ctx);
+      },
       status: (writer, ctx) => memoryDigest.status(writer, ctx),
     },
     cronOutbox: createCronOutbox({ harness: openedHarness, root, now, sessions: mappedChatSessions, chatConversationIdFor }),
@@ -1530,6 +1537,19 @@ async function startBackgroundHosts(
   // Scheduling begins only after the registry and all persisted conversation policies are ready.
   memoryServiceRef.current = history.memoryService;
   openedHarness.resume();
+  const commitEpisodeReset = async (
+    session: HistoryChatSession,
+    reset: { readonly expectLatest: EntryId },
+    ctx: Context,
+  ): Promise<void> => {
+    if (contextHost.enabled) {
+      await contextHost.refresh(session.sessionKey, session.conversationId, ctx, reset);
+      return;
+    }
+    const conversation = await openedHarness.conversation(session.conversationId, ctx);
+    if (conversation === undefined) return;
+    await conversation.commit((tx) => appendIdleRolloverReset(tx, session.conversationId, reset, now()), ctx);
+  };
   if (config.idleRollover !== undefined) {
     runtime.idleRollover = startGatewayIdleRollover({
       afterMs: config.idleRollover.afterMinutes * 60_000,
@@ -1538,18 +1558,24 @@ async function startBackgroundHosts(
       harness: openedHarness,
       models: () => modelHost.state().models,
       classifier: classifierGrant!,
-      sessions: async (ctx) => (await mappedChatSessions(ctx)).filter((session) => registry.isChat(session.conversationId)),
+      // ACP sessions are dedicated per-project/topic client threads (e.g. Sesh) and never roll over
+      // on idle; their episodes close on explicit ACP `session/close` or Sesh archive/delete.
+      sessions: async (ctx) => (await mappedChatSessions(ctx)).filter((session) =>
+        registry.isChat(session.conversationId) && !session.sessionKey.startsWith("acp:")),
       quiet: async (ctx) => (await readActiveWork(openedHarness, ctx)).interrupting === 0,
-      reset: async (session, reset, ctx) => {
-        if (contextHost.enabled) {
-          await contextHost.refresh(session.sessionKey, session.conversationId, ctx, reset);
-          return;
-        }
-        const conversation = await openedHarness.conversation(session.conversationId, ctx);
-        if (conversation === undefined) return;
-        await conversation.commit((tx) => appendIdleRolloverReset(tx, session.conversationId, reset, now()), ctx);
-      },
+      reset: commitEpisodeReset,
       report: (error) => reportFailure(error, "gateway.idleRollover"),
+    });
+  }
+  if (acpConfig?.seshSessionsDir !== undefined) {
+    runtime.seshArchiveCloser = startSeshArchiveEpisodeCloser({
+      seshSessionsDir: acpConfig.seshSessionsDir,
+      harness: openedHarness,
+      context,
+      sessions: async (ctx) => (await mappedChatSessions(ctx)).filter((session) =>
+        registry.isChat(session.conversationId) && session.sessionKey.startsWith("acp:")),
+      reset: commitEpisodeReset,
+      report: (error) => reportFailure(error, "gateway.acp"),
     });
   }
   // Routed cron results wait as `routing` until this host decides them. Without configured routes

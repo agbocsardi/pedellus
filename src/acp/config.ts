@@ -46,9 +46,15 @@ export interface AcpConfig {
   readonly allowedProjectRoots?: readonly string[];
   /** Optional policy for client-supplied session-scoped MCP servers (e.g. Sesh orchestration MCP). */
   readonly clientMcp?: AcpClientMcpConfig;
+  /**
+   * Optional path to Sesh's `sessions/` directory (e.g. `~/.local/share/sesh/sessions`).
+   * When configured, archiving or deleting a Sesh session automatically closes its Pedellus ACP
+   * episode (`pi.reset`) so episode summaries and memory digest process it. Off by default.
+   */
+  readonly seshSessionsDir?: string;
 }
 
-const ACP_KEYS = ["enabled", "allowedProjectRoots", "clientMcp"] as const;
+const ACP_KEYS = ["enabled", "allowedProjectRoots", "clientMcp", "seshSessionsDir"] as const;
 const ACP_CLIENT_MCP_KEYS = ["enabled", "allowedCommands", "allowedUrlPrefixes", "maxServersPerSession"] as const;
 
 function asRecord(value: unknown, name: string): Record<string, unknown> {
@@ -138,9 +144,22 @@ export function parseAcpConfig(value: unknown, baseDir?: string): AcpConfig {
     ? undefined
     : parseProjectRoots(raw.allowedProjectRoots, baseDir);
   const clientMcp = raw.clientMcp === undefined ? undefined : parseClientMcpConfig(raw.clientMcp);
+  let seshSessionsDir: string | undefined;
+  if (raw.seshSessionsDir !== undefined) {
+    if (typeof raw.seshSessionsDir !== "string" || raw.seshSessionsDir.trim() === ""
+      || raw.seshSessionsDir.length > ACP_CONFIG_LIMITS.maxPathChars || hasControlChars(raw.seshSessionsDir)) {
+      throw new Error("acp.seshSessionsDir must be a valid directory path");
+    }
+    seshSessionsDir = isAbsolute(raw.seshSessionsDir)
+      ? resolve(raw.seshSessionsDir)
+      : baseDir !== undefined
+        ? resolve(baseDir, raw.seshSessionsDir)
+        : (() => { throw new Error("acp.seshSessionsDir must be an absolute directory path"); })();
+  }
   return Object.freeze({
     enabled: raw.enabled,
     ...(allowedProjectRoots === undefined ? {} : { allowedProjectRoots }),
     ...(clientMcp === undefined ? {} : { clientMcp }),
+    ...(seshSessionsDir === undefined ? {} : { seshSessionsDir }),
   });
 }

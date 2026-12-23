@@ -379,6 +379,14 @@ export function parseSessionCancelParams(raw: unknown): AcpSessionCancelParams {
   return { sessionId: obj.sessionId };
 }
 
+export function parseSessionCloseParams(raw: unknown): AcpSessionCancelParams {
+  const obj = asRecord(raw, "session/close params must be an object");
+  if (typeof obj.sessionId !== "string" || obj.sessionId.length === 0) {
+    throw new AcpRpcError(ACP_JSONRPC_ERRORS.invalidParams, "sessionId must be a non-empty string");
+  }
+  return { sessionId: obj.sessionId };
+}
+
 export function parseSetConfigOptionParams(raw: unknown): AcpSetConfigOptionParams {
   const obj = asRecord(raw, "session/set_config_option params must be an object");
   if (typeof obj.sessionId !== "string" || obj.sessionId.length === 0) {
