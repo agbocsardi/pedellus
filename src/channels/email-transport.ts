@@ -241,6 +241,9 @@ export async function connectImapClient(
     },
     logger: false,
   });
+  // ImapFlow emits async socket errors as EventEmitter 'error' events; absorb them here so a
+  // transient IMAP drop rejects the in-flight call cleanly instead of crashing the gateway process.
+  client.on("error", () => {});
 
   const onAbort = (): void => {
     client.close();

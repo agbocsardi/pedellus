@@ -2,6 +2,8 @@ import type { Readable, Writable } from "node:stream";
 import type { Context } from "@earendil-works/chord";
 import { withAbortSignal } from "@earendil-works/chord/context";
 import { connectLocalAcpGateway, LocalRemoteError, type LocalAcpSessionClient } from "../local/client.js";
+import { LocalGatewayError } from "../local/protocol.js";
+import type { AcpClientMcpServerSpec } from "./session-mcp.js";
 import type { GatewayModelList } from "../runtime.js";
 import type { AskOptionId, AskQuestionView } from "../questions/index.js";
 import { renderQuestionText } from "../questions/index.js";
@@ -68,8 +70,11 @@ interface ActiveTurnState {
 
 interface ActiveAcpSession {
   readonly sessionId: string;
-  readonly client: LocalAcpSessionClient;
-  readonly watch: TerminalWatch;
+  readonly cwd?: string;
+  readonly externalSessionId?: string;
+  readonly mcpServers: readonly AcpClientMcpServerSpec[];
+  client: LocalAcpSessionClient;
+  watch: TerminalWatch;
   activeTurn: ActiveTurnState | undefined;
 }
 
@@ -114,11 +119,24 @@ function modelConfigOptions(list: GatewayModelList): AcpConfigOption[] {
   return [];
 }
 
+function isDisconnectedGatewayError(error: unknown): boolean {
+  if (error instanceof LocalGatewayError) return error.reason === "unavailable";
+  if (error instanceof Error) {
+    return error.message === "local gateway connection closed"
+      || error.message === "local gateway connection failed"
+      || error.message === "local gateway connection is closed";
+  }
+  return false;
+}
+
 function mapLocalErrorToRpc(error: unknown): AcpRpcError {
   if (error instanceof AcpRpcError) return error;
   if (error instanceof LocalRemoteError) {
     if (error.code === "invalid") return new AcpRpcError(ACP_JSONRPC_ERRORS.invalidParams, error.message);
     if (error.code === "busy") return new AcpRpcError(ACP_JSONRPC_ERRORS.invalidRequest, error.message);
+    return new AcpRpcError(ACP_JSONRPC_ERRORS.internalError, error.message);
+  }
+  if (error instanceof LocalGatewayError) {
     return new AcpRpcError(ACP_JSONRPC_ERRORS.internalError, error.message);
   }
   if (error instanceof Error && error.name === "ConversationBusy") {
@@ -293,6 +311,11 @@ export async function runAcpAdapter(options: RunAcpAdapterOptions): Promise<void
   const attachSession = async (
     client: LocalAcpSessionClient,
     replayHistory: boolean,
+    meta: {
+      readonly cwd?: string;
+      readonly externalSessionId?: string;
+      readonly mcpServers: readonly AcpClientMcpServerSpec[];
+    },
   ): Promise<ActiveAcpSession> => {
     // If this adapter already holds a handle for the same sessionId, close the stale one first.
     const prior = sessions.get(client.sessionId);
@@ -349,6 +372,9 @@ export async function runAcpAdapter(options: RunAcpAdapterOptions): Promise<void
     const watch = await client.watch(context);
     const session: ActiveAcpSession = {
       sessionId: client.sessionId,
+      ...(meta.cwd === undefined ? {} : { cwd: meta.cwd }),
+      ...(meta.externalSessionId === undefined ? {} : { externalSessionId: meta.externalSessionId }),
+      mcpServers: meta.mcpServers,
       client,
       watch,
       activeTurn: undefined,
@@ -362,6 +388,36 @@ export async function runAcpAdapter(options: RunAcpAdapterOptions): Promise<void
       await client.ackNotices(client.pendingNotices.map((n) => n.id), context).catch(() => undefined);
     }
     return session;
+  };
+
+  /** Re-attach an existing ACP session transparently after a gateway restart closed the socket. */
+  const reconnectSession = async (session: ActiveAcpSession): Promise<void> => {
+    await session.watch.stop().catch(() => undefined);
+    await session.client.close().catch(() => undefined);
+    const freshClient = await connectLocalAcpGateway({
+      socketPath: options.socketPath,
+      create: false,
+      sessionId: session.sessionId,
+      ...(session.cwd === undefined ? {} : { cwd: session.cwd }),
+      ...(session.externalSessionId === undefined ? {} : { externalSessionId: session.externalSessionId }),
+      ...(session.mcpServers.length === 0 ? {} : { mcpServers: session.mcpServers }),
+      context,
+    });
+    try {
+      const freshWatch = await freshClient.watch(context);
+      session.client = freshClient;
+      session.watch = freshWatch;
+      freshWatch.start(async (snapshot) => {
+        handleSnapshot(session, snapshot);
+      });
+      freshClient.onAskQuestion = (question) => deliverQuestionToClient(session, question);
+      if (freshClient.pendingNotices.length > 0) {
+        await freshClient.ackNotices(freshClient.pendingNotices.map((n) => n.id), context).catch(() => undefined);
+      }
+    } catch (error) {
+      await freshClient.close().catch(() => undefined);
+      throw error;
+    }
   };
 
   const fetchConfigOptions = async (client: LocalAcpSessionClient): Promise<AcpConfigOption[]> => {
@@ -418,7 +474,11 @@ export async function runAcpAdapter(options: RunAcpAdapterOptions): Promise<void
             throw mapLocalErrorToRpc(error);
           }
           try {
-            await attachSession(client, false);
+            await attachSession(client, false, {
+              ...(params.cwd === undefined ? {} : { cwd: params.cwd }),
+              ...(externalSessionId === undefined ? {} : { externalSessionId }),
+              mcpServers: params.mcpServers,
+            });
             const configOptions = await fetchConfigOptions(client);
             const result: AcpSessionNewResult = {
               sessionId: client.sessionId,
@@ -449,7 +509,11 @@ export async function runAcpAdapter(options: RunAcpAdapterOptions): Promise<void
             throw mapLocalErrorToRpc(error);
           }
           try {
-            await attachSession(client, true);
+            await attachSession(client, true, {
+              ...(params.cwd === undefined ? {} : { cwd: params.cwd }),
+              ...(externalSessionId === undefined ? {} : { externalSessionId }),
+              mcpServers: params.mcpServers,
+            });
             const configOptions = await fetchConfigOptions(client);
             const result: AcpSessionLoadResult = {
               ...(configOptions.length > 0 ? { configOptions } : {}),
@@ -482,9 +546,17 @@ export async function runAcpAdapter(options: RunAcpAdapterOptions): Promise<void
           };
           session.activeTurn = turn;
           try {
-            const submission = params.prompt.length === 1 && params.prompt[0]!.type === "text"
-              ? await session.client.submit(params.prompt[0]!.text, context)
-              : await session.client.submitMultimodal(params.prompt, context);
+            const submitOnce = () => params.prompt.length === 1 && params.prompt[0]!.type === "text"
+              ? session.client.submit(params.prompt[0]!.text, context)
+              : session.client.submitMultimodal(params.prompt, context);
+            let submission;
+            try {
+              submission = await submitOnce();
+            } catch (error) {
+              if (!isDisconnectedGatewayError(error) || turn.cancelled) throw error;
+              await reconnectSession(session);
+              submission = await submitOnce();
+            }
             turn.submissionId = submission.id;
             if (turn.cancelled) {
               await session.client.abort(context).catch(() => undefined);
@@ -559,7 +631,7 @@ export async function runAcpAdapter(options: RunAcpAdapterOptions): Promise<void
           if (params.configId !== "model") {
             throw new AcpRpcError(ACP_JSONRPC_ERRORS.invalidParams, `unsupported configId "${params.configId}"`);
           }
-          try {
+          const applyModelSelection = async (): Promise<void> => {
             if (session.client.presets) {
               await session.client.selectModelPreset(params.value, context);
             } else {
@@ -571,6 +643,15 @@ export async function runAcpAdapter(options: RunAcpAdapterOptions): Promise<void
                 provider: params.value.slice(0, slash),
                 modelId: params.value.slice(slash + 1),
               }, context);
+            }
+          };
+          try {
+            try {
+              await applyModelSelection();
+            } catch (error) {
+              if (!isDisconnectedGatewayError(error)) throw error;
+              await reconnectSession(session);
+              await applyModelSelection();
             }
           } catch (error) {
             throw mapLocalErrorToRpc(error);
