@@ -1016,6 +1016,7 @@ async function openAndRestore(
     // grant is checked against its durable capture by the run-capability hook.
     isAuthorizedChat: (id: ConversationId) => registry.isChat(id) || registry.isWorker(id) || registry.isScheduledRun(id),
     delegatedToolNames: [CODEMODE_TOOL_NAME],
+    isDelegatedTool: (name: string) => acpMcpRef.current?.ownsTool(name) === true,
     elicit: mcpElicitation.handle,
   });
   const codeModeIntegration = (namespaces: McpIntegration["namespaces"]) => createCodeModeIntegration({

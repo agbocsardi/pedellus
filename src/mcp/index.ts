@@ -116,6 +116,11 @@ export interface McpIntegrationOptions {
    * They are exempt from the coding-tool ceiling, so their call-time authority lives here.
    */
   readonly delegatedToolNames: readonly string[];
+  /**
+   * Dynamic predicate for `mcp__*` tools owned by another session-scoped capability (such as ACP
+   * client-supplied MCP servers), whose own `beforeTool` hook enforces call-time isolation.
+   */
+  readonly isDelegatedTool?: (name: string) => boolean;
   /** Host environment the configured variable names are resolved from. Defaults to `process.env`. */
   readonly environment?: Readonly<Record<string, string | undefined>>;
   /** Optional owner approval prompt handler for HTTP servers with `elicitation: true`. */
@@ -290,7 +295,7 @@ export async function createMcpIntegration(options: McpIntegrationOptions): Prom
             if (!options.isAuthorizedChat(api.conversationId)) {
               return { block: `Tool ${name} is not enabled for this conversation` };
             }
-            if (delegated.has(name)) return undefined;
+            if (delegated.has(name) || options.isDelegatedTool?.(name) === true) return undefined;
             const owner = owners.get(name);
             if (owner === undefined) {
               return { block: `Tool ${name} is not a configured MCP tool` };
