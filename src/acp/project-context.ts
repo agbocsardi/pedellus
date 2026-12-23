@@ -23,14 +23,22 @@ export type AcpProjectContextRecord = {
   authorizedRoot: boolean;
   /** Optional host-side external session identifier (e.g. `SESH_SESSION_ID`), strictly validated. */
   externalSessionId?: string;
+  /** Optional host-side T3 Code thread identifier (`T3CODE_THREAD_ID`), strictly validated. */
+  t3ThreadId?: string;
   updatedAtMs: number;
 };
 
 const EXTERNAL_SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+const T3_THREAD_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,255}$/;
 
 /** Return a safe external session identifier (no path separators or traversal), or `undefined`. */
 export function validExternalSessionId(value: unknown): string | undefined {
   return typeof value === "string" && EXTERNAL_SESSION_ID_PATTERN.test(value) ? value : undefined;
+}
+
+/** Return a safe T3 Code thread identifier, or `undefined`. */
+export function validT3ThreadId(value: unknown): string | undefined {
+  return typeof value === "string" && T3_THREAD_ID_PATTERN.test(value) ? value : undefined;
 }
 
 export const AcpSessionDoc = defineDoc<AcpProjectContextRecord>({

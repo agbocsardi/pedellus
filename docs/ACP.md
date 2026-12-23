@@ -51,6 +51,7 @@ ACP is **off by default**. Enable it explicitly in your gateway `config.json`:
 - `acp.clientMcp.allowedUrlPrefixes` (`string[]`, optional): Allowlist of HTTP MCP URL prefixes. Streamable HTTP URLs must always use `https:` or loopback `http:` without credentials or fragments; redirects are refused.
 - `acp.clientMcp.maxServersPerSession` (`number`, optional): Bound on client-supplied MCP servers per session (`1`–`16`, default `8`).
 - `acp.seshSessionsDir` (`string`, optional): Path to Sesh's `sessions/` directory (`~/.local/share/sesh/sessions`). ACP conversations do not use `idleRollover` because each Sesh session is a dedicated topic/project thread; when `seshSessionsDir` is configured, archiving or deleting a Sesh session automatically closes its Pedellus episode (`pi.reset`) so episode summaries and memory digestion process it. Also triggered immediately on ACP `session/close`.
+- `acp.t3StateDbPath` (`string`, optional): Path to T3 Code's read-only SQLite state database (`~/.t3/userdata/statev2.sqlite`). When configured, settling, archiving, or deleting a T3 Code thread automatically closes its Pedellus ACP episode (`pi.reset`) for episode summaries and memory digestion.
 
 ## Supported ACP v1 Capabilities
 

@@ -31,7 +31,7 @@ import {
   type AcpSetConfigOptionResult,
   type AcpStopReason,
 } from "./protocol.js";
-import { validExternalSessionId } from "./project-context.js";
+import { validExternalSessionId, validT3ThreadId } from "./project-context.js";
 import { createAcpStdioTransport, type AcpStdioTransport } from "./stdio.js";
 
 /**
@@ -72,6 +72,7 @@ interface ActiveAcpSession {
   readonly sessionId: string;
   readonly cwd?: string;
   readonly externalSessionId?: string;
+  readonly t3ThreadId?: string;
   readonly mcpServers: readonly AcpClientMcpServerSpec[];
   client: LocalAcpSessionClient;
   watch: TerminalWatch;
@@ -314,6 +315,7 @@ export async function runAcpAdapter(options: RunAcpAdapterOptions): Promise<void
     meta: {
       readonly cwd?: string;
       readonly externalSessionId?: string;
+      readonly t3ThreadId?: string;
       readonly mcpServers: readonly AcpClientMcpServerSpec[];
     },
   ): Promise<ActiveAcpSession> => {
@@ -374,6 +376,7 @@ export async function runAcpAdapter(options: RunAcpAdapterOptions): Promise<void
       sessionId: client.sessionId,
       ...(meta.cwd === undefined ? {} : { cwd: meta.cwd }),
       ...(meta.externalSessionId === undefined ? {} : { externalSessionId: meta.externalSessionId }),
+      ...(meta.t3ThreadId === undefined ? {} : { t3ThreadId: meta.t3ThreadId }),
       mcpServers: meta.mcpServers,
       client,
       watch,
@@ -400,6 +403,7 @@ export async function runAcpAdapter(options: RunAcpAdapterOptions): Promise<void
       sessionId: session.sessionId,
       ...(session.cwd === undefined ? {} : { cwd: session.cwd }),
       ...(session.externalSessionId === undefined ? {} : { externalSessionId: session.externalSessionId }),
+      ...(session.t3ThreadId === undefined ? {} : { t3ThreadId: session.t3ThreadId }),
       ...(session.mcpServers.length === 0 ? {} : { mcpServers: session.mcpServers }),
       context,
     });
@@ -460,6 +464,7 @@ export async function runAcpAdapter(options: RunAcpAdapterOptions): Promise<void
         if (method === "session/new") {
           const params = parseSessionNewParams(rawParams);
           const externalSessionId = validExternalSessionId(process.env.SESH_SESSION_ID);
+          const t3ThreadId = validT3ThreadId(process.env.T3CODE_THREAD_ID);
           let client: LocalAcpSessionClient;
           try {
             client = await connectLocalAcpGateway({
@@ -467,6 +472,7 @@ export async function runAcpAdapter(options: RunAcpAdapterOptions): Promise<void
               create: true,
               ...(params.cwd === undefined ? {} : { cwd: params.cwd }),
               ...(externalSessionId === undefined ? {} : { externalSessionId }),
+              ...(t3ThreadId === undefined ? {} : { t3ThreadId }),
               ...(params.mcpServers.length === 0 ? {} : { mcpServers: params.mcpServers }),
               context,
             });
@@ -477,6 +483,7 @@ export async function runAcpAdapter(options: RunAcpAdapterOptions): Promise<void
             await attachSession(client, false, {
               ...(params.cwd === undefined ? {} : { cwd: params.cwd }),
               ...(externalSessionId === undefined ? {} : { externalSessionId }),
+              ...(t3ThreadId === undefined ? {} : { t3ThreadId }),
               mcpServers: params.mcpServers,
             });
             const configOptions = await fetchConfigOptions(client);
@@ -494,6 +501,7 @@ export async function runAcpAdapter(options: RunAcpAdapterOptions): Promise<void
         if (method === "session/load") {
           const params = parseSessionLoadParams(rawParams);
           const externalSessionId = validExternalSessionId(process.env.SESH_SESSION_ID);
+          const t3ThreadId = validT3ThreadId(process.env.T3CODE_THREAD_ID);
           let client: LocalAcpSessionClient;
           try {
             client = await connectLocalAcpGateway({
@@ -502,6 +510,7 @@ export async function runAcpAdapter(options: RunAcpAdapterOptions): Promise<void
               sessionId: params.sessionId,
               ...(params.cwd === undefined ? {} : { cwd: params.cwd }),
               ...(externalSessionId === undefined ? {} : { externalSessionId }),
+              ...(t3ThreadId === undefined ? {} : { t3ThreadId }),
               ...(params.mcpServers.length === 0 ? {} : { mcpServers: params.mcpServers }),
               context,
             });
@@ -512,6 +521,7 @@ export async function runAcpAdapter(options: RunAcpAdapterOptions): Promise<void
             await attachSession(client, true, {
               ...(params.cwd === undefined ? {} : { cwd: params.cwd }),
               ...(externalSessionId === undefined ? {} : { externalSessionId }),
+              ...(t3ThreadId === undefined ? {} : { t3ThreadId }),
               mcpServers: params.mcpServers,
             });
             const configOptions = await fetchConfigOptions(client);

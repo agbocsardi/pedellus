@@ -1568,9 +1568,10 @@ async function startBackgroundHosts(
       report: (error) => reportFailure(error, "gateway.idleRollover"),
     });
   }
-  if (acpConfig?.seshSessionsDir !== undefined) {
+  if (acpConfig?.seshSessionsDir !== undefined || acpConfig?.t3StateDbPath !== undefined) {
     runtime.seshArchiveCloser = startSeshArchiveEpisodeCloser({
-      seshSessionsDir: acpConfig.seshSessionsDir,
+      ...(acpConfig.seshSessionsDir === undefined ? {} : { seshSessionsDir: acpConfig.seshSessionsDir }),
+      ...(acpConfig.t3StateDbPath === undefined ? {} : { t3StateDbPath: acpConfig.t3StateDbPath }),
       harness: openedHarness,
       context,
       sessions: async (ctx) => (await mappedChatSessions(ctx)).filter((session) =>

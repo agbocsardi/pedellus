@@ -52,9 +52,15 @@ export interface AcpConfig {
    * episode (`pi.reset`) so episode summaries and memory digest process it. Off by default.
    */
   readonly seshSessionsDir?: string;
+  /**
+   * Optional path to T3 Code's read-only state SQLite database (e.g. `~/.t3/userdata/statev2.sqlite`).
+   * When configured, settling, archiving, or deleting a T3 Code thread automatically closes its
+   * Pedellus ACP episode (`pi.reset`) so episode summaries and memory digest process it. Off by default.
+   */
+  readonly t3StateDbPath?: string;
 }
 
-const ACP_KEYS = ["enabled", "allowedProjectRoots", "clientMcp", "seshSessionsDir"] as const;
+const ACP_KEYS = ["enabled", "allowedProjectRoots", "clientMcp", "seshSessionsDir", "t3StateDbPath"] as const;
 const ACP_CLIENT_MCP_KEYS = ["enabled", "allowedCommands", "allowedUrlPrefixes", "maxServersPerSession"] as const;
 
 function asRecord(value: unknown, name: string): Record<string, unknown> {
@@ -156,10 +162,23 @@ export function parseAcpConfig(value: unknown, baseDir?: string): AcpConfig {
         ? resolve(baseDir, raw.seshSessionsDir)
         : (() => { throw new Error("acp.seshSessionsDir must be an absolute directory path"); })();
   }
+  let t3StateDbPath: string | undefined;
+  if (raw.t3StateDbPath !== undefined) {
+    if (typeof raw.t3StateDbPath !== "string" || raw.t3StateDbPath.trim() === ""
+      || raw.t3StateDbPath.length > ACP_CONFIG_LIMITS.maxPathChars || hasControlChars(raw.t3StateDbPath)) {
+      throw new Error("acp.t3StateDbPath must be a valid file path");
+    }
+    t3StateDbPath = isAbsolute(raw.t3StateDbPath)
+      ? resolve(raw.t3StateDbPath)
+      : baseDir !== undefined
+        ? resolve(baseDir, raw.t3StateDbPath)
+        : (() => { throw new Error("acp.t3StateDbPath must be an absolute file path"); })();
+  }
   return Object.freeze({
     enabled: raw.enabled,
     ...(allowedProjectRoots === undefined ? {} : { allowedProjectRoots }),
     ...(clientMcp === undefined ? {} : { clientMcp }),
     ...(seshSessionsDir === undefined ? {} : { seshSessionsDir }),
+    ...(t3StateDbPath === undefined ? {} : { t3StateDbPath }),
   });
 }

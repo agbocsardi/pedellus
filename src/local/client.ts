@@ -219,6 +219,7 @@ export interface ConnectLocalAcpGatewayOptions {
   readonly sessionId?: string;
   readonly cwd?: string;
   readonly externalSessionId?: string;
+  readonly t3ThreadId?: string;
   readonly mcpServers?: readonly AcpClientMcpServerSpec[];
   readonly context: Context;
 }
@@ -251,6 +252,7 @@ export async function connectLocalAcpGateway(
       ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
       ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
       ...(options.externalSessionId === undefined ? {} : { externalSessionId: options.externalSessionId }),
+      ...(options.t3ThreadId === undefined ? {} : { t3ThreadId: options.t3ThreadId }),
       ...(options.mcpServers === undefined ? {} : { mcpServers: options.mcpServers }),
     }, options.context);
   } catch (error) {

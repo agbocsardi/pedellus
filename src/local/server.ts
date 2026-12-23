@@ -19,6 +19,7 @@ import {
   AcpProjectPathError,
   AcpSessionDoc,
   validExternalSessionId,
+  validT3ThreadId,
   validateProjectCwd,
 } from "../acp/project-context.js";
 import {
@@ -722,7 +723,7 @@ class LocalConnection {
     if (acp === undefined || !acp.config.enabled) {
       throw new LocalRequestError("unavailable", "ACP is not enabled in this gateway configuration");
     }
-    const record = strictParams(params, ["create", "sessionId", "cwd", "externalSessionId", "mcpServers"]);
+    const record = strictParams(params, ["create", "sessionId", "cwd", "externalSessionId", "t3ThreadId", "mcpServers"]);
     if (typeof record.create !== "boolean") {
       throw new LocalRequestError("invalid", "create must be a boolean");
     }
@@ -732,6 +733,11 @@ class LocalConnection {
       : validExternalSessionId(rawExternalSessionId);
     if (rawExternalSessionId !== undefined && externalSessionId === undefined) {
       throw new LocalRequestError("invalid", "externalSessionId is not a valid identifier");
+    }
+    const rawT3ThreadId = optionalString(record, "t3ThreadId", 256);
+    const t3ThreadId = rawT3ThreadId === undefined ? undefined : validT3ThreadId(rawT3ThreadId);
+    if (rawT3ThreadId !== undefined && t3ThreadId === undefined) {
+      throw new LocalRequestError("invalid", "t3ThreadId is not a valid identifier");
     }
     const create = record.create;
     let sessionId: string;
@@ -781,7 +787,7 @@ class LocalConnection {
     }
 
     let storedCwd: string | undefined;
-    if (validatedCwd !== undefined || externalSessionId !== undefined) {
+    if (validatedCwd !== undefined || externalSessionId !== undefined || t3ThreadId !== undefined) {
       storedCwd = await conversation.commit(async (tx) => {
         const doc = await tx.doc(AcpSessionDoc, conversation.id);
         if (validatedCwd !== undefined) {
@@ -791,6 +797,9 @@ class LocalConnection {
         }
         if (externalSessionId !== undefined) {
           doc.externalSessionId = externalSessionId;
+        }
+        if (t3ThreadId !== undefined) {
+          doc.t3ThreadId = t3ThreadId;
         }
         doc.updatedAtMs = Date.now();
         return typeof doc.cwd === "string" && doc.cwd.length > 0 ? doc.cwd : undefined;
