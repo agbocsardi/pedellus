@@ -86,6 +86,9 @@ final class ThreadsCenter {
     private(set) var notice: Notice?
     private(set) var pendingFollow: Follow?
 
+    /// True while a `thread.create` request is in flight.
+    var isCreating: Bool { !createsInFlight.isEmpty }
+
     // MARK: Plumbing
 
     private var queue: ThreadCreateStore?

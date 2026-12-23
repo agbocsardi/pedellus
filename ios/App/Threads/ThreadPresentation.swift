@@ -142,6 +142,29 @@ enum ThreadPresentation {
         return ThreadFace(symbol: badgeless.face, caption: badgeless.caption, isSystemImage: false)
     }
 
+    /// The text shown beside a bubble's face badge. Strips a leading non-alphanumeric symbol when
+    /// it matches the badge face (e.g. an auto-titled `"🧾 Research"` thread), so the emoji is
+    /// never shown twice.
+    static func bubbleLabel(_ thread: CompanionThread, face: ThreadFace) -> String {
+        let full = title(thread)
+        guard !face.isSystemImage, !face.symbol.isEmpty else { return full }
+        if full.hasPrefix(face.symbol),
+           !face.symbol.allSatisfy({ $0.isLetter || $0.isNumber }) {
+            let rest = full.dropFirst(face.symbol.count).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !rest.isEmpty { return rest }
+        }
+        return full
+    }
+
+    /// Optional badge subtitle for a thread list row. Omitted when the thread's title is already
+    /// identical to the badge text (such as an untouched auto-titled `"🧾 Research"` thread).
+    static func rowBadgeSubtitle(_ thread: CompanionThread) -> String? {
+        guard !thread.isMain, let badge = thread.badge, !badge.emoji.isEmpty else { return nil }
+        let label = badge.verb.isEmpty ? badge.emoji : "\(badge.emoji) \(badge.verb)"
+        guard title(thread) != label else { return nil }
+        return label
+    }
+
     // MARK: Accessibility
 
     /// One spoken line per row: the name first, then what the row is telling the owner. Status is

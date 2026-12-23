@@ -1,12 +1,13 @@
 import SwiftUI
 import PedellusCore
 
-/// The thread list: owner threads with their live signals, the queued creates this pairing still
-/// owes, archived threads behind one disclosure, and a search over this device's cached titles and
-/// messages plus the gateway's debounced title search.
+/// The thread list: a prominent pinned Main card, owner side threads with swipe-to-archive and
+/// swipe-to-rename, queued creates this pairing still owes, archived threads behind one disclosure,
+/// and a search over this device's cached titles and messages plus the gateway's debounced title
+/// search.
 ///
 /// Everything that changes a thread goes through `ThreadsCenter`, which owns the receipts; this
-/// view only decides what the owner sees and what a tap confirms.
+/// view only decides what the owner sees and how quickly they can act.
 @MainActor
 struct ThreadsSheet: View {
     @Environment(AppModel.self) private var model
@@ -16,8 +17,7 @@ struct ThreadsSheet: View {
 
     @FocusState private var searchFocused: Bool
     @State private var renamingThread: CompanionThread?
-    @State private var confirmArchiveThread: CompanionThread?
-    @State private var confirmRestoreThread: CompanionThread?
+    @State private var lastArchived: CompanionThread?
     @State private var showArchived = false
 
     private var center: ThreadsCenter { model.threadCenter }
@@ -28,16 +28,24 @@ struct ThreadsSheet: View {
         center.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var openThreads: [CompanionThread] {
-        ThreadPresentation.openThreads(model.threads)
+    private var mainThread: CompanionThread? {
+        ThreadPresentation.openThreads(model.threads).first(where: \.isMain)
+    }
+
+    private var openSideThreads: [CompanionThread] {
+        ThreadPresentation.openThreads(model.threads).filter { !$0.isMain }
     }
 
     private var archivedThreads: [CompanionThread] {
         ThreadPresentation.archivedThreads(model.threads)
     }
 
-    private var openSideCount: Int {
-        openThreads.filter { !$0.isMain }.count
+    private var atOpenLimit: Bool {
+        openSideThreads.count >= Wire.Limit.maxOpenThreads
+    }
+
+    private var canCreateThread: Bool {
+        isLive && !atOpenLimit && !center.isCreating
     }
 
     /// A cheap key for "the rows behind the hits changed". Search results are re-derived from it,
@@ -52,28 +60,34 @@ struct ThreadsSheet: View {
     var body: some View {
         @Bindable var center = model.threadCenter
 
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             header
+                .padding(.horizontal, Layout.gutter)
             searchField($center.searchQuery)
+                .padding(.horizontal, Layout.gutter)
+
+            if let archived = lastArchived {
+                undoArchiveRow(archived)
+                    .padding(.horizontal, Layout.gutter)
+            }
 
             if let notice = center.notice {
                 noticeRow(notice)
+                    .padding(.horizontal, Layout.gutter)
             }
 
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if query.isEmpty {
-                        browseSection
-                    } else {
-                        searchSection
-                    }
+            List {
+                if query.isEmpty {
+                    browseSection
+                } else {
+                    searchSection
                 }
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
             .scrollDismissesKeyboard(.interactively)
         }
-        .padding(.horizontal, Layout.gutter)
         .padding(.top, 16)
-        .padding(.bottom, 12)
         .background(palette.background)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
@@ -97,36 +111,53 @@ struct ThreadsSheet: View {
                 await model.threadCenter.rename(thread, to: title, model: model)
             }
         }
-        .confirmationDialog(
-            "Archive this thread?",
-            isPresented: confirmation($confirmArchiveThread),
-            titleVisibility: .visible
-        ) {
-            Button("Archive", role: .destructive) { archiveConfirmed() }
-            Button("Cancel", role: .cancel) { confirmArchiveThread = nil }
-        } message: {
-            Text("It moves to Archived and stays read-only until you restore it.")
-        }
-        .confirmationDialog(
-            "Restore this thread?",
-            isPresented: confirmation($confirmRestoreThread),
-            titleVisibility: .visible
-        ) {
-            Button("Restore") { restoreConfirmed() }
-            Button("Cancel", role: .cancel) { confirmRestoreThread = nil }
-        } message: {
-            Text("It reopens and can be written to again.")
-        }
     }
 
     // MARK: Header and search
 
     private var header: some View {
-        HStack {
+        HStack(spacing: 10) {
             Text("Threads")
                 .font(Typography.sheetTitle)
                 .foregroundStyle(palette.heading)
-            Spacer()
+
+            Spacer(minLength: 8)
+
+            Button {
+                lastArchived = nil
+                Task {
+                    let receipt = await center.createThread(model)
+                    // Only an acknowledgement closes the list: then the new thread opens behind it
+                    // once its durable row arrives. A saved-and-waiting or refused create keeps the
+                    // list up, where its own row and the receipt say what happened.
+                    if receipt == .created { dismiss() }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    if center.isCreating {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(palette.accentInk)
+                    } else {
+                        Image(systemName: "plus")
+                            .font(.subheadline.weight(.bold))
+                    }
+                    Text("New")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .foregroundStyle(palette.accentInk)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 36)
+                .background(Capsule(style: .continuous).fill(palette.accent))
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(QuietPressStyle())
+            .disabled(!canCreateThread)
+            .opacity(canCreateThread || center.isCreating ? 1 : 0.45)
+            .accessibilityLabel("New thread")
+            .accessibilityHint(atOpenLimit ? ThreadsCopy.threadLimit : "Starts an empty side thread")
+
             Button("Done") { dismiss() }
                 .font(.body.weight(.medium))
                 .foregroundStyle(palette.accent)
@@ -172,7 +203,7 @@ struct ThreadsSheet: View {
         .font(.subheadline)
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
-        .frame(minHeight: 48)
+        .frame(minHeight: 46)
         .background(palette.card, in: RoundedRectangle(cornerRadius: 14))
         .overlay {
             RoundedRectangle(cornerRadius: 14)
@@ -185,8 +216,43 @@ struct ThreadsSheet: View {
 
     @ViewBuilder
     private var browseSection: some View {
-        newThreadRow
-            .padding(.bottom, 4)
+        if let main = mainThread {
+            mainRow(main)
+                .listRowInsets(EdgeInsets(top: 6, leading: Layout.gutter, bottom: 10, trailing: Layout.gutter))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+        }
+
+        if isLive && atOpenLimit {
+            Text(ThreadsCopy.threadLimit)
+                .font(.caption)
+                .foregroundStyle(palette.amber)
+                .listRowInsets(EdgeInsets(top: 0, leading: Layout.gutter, bottom: 6, trailing: Layout.gutter))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+        }
+
+        if !center.creates.isEmpty || !openSideThreads.isEmpty {
+            HStack {
+                Text("SIDE THREADS")
+                    .font(Typography.eyebrow)
+                    .foregroundStyle(palette.secondaryInk)
+                Text("· \(openSideThreads.count)")
+                    .font(Typography.eyebrow)
+                    .foregroundStyle(palette.secondaryInk)
+                Spacer()
+                if isLive {
+                    Text("Swipe left to archive")
+                        .font(.caption2)
+                        .foregroundStyle(palette.secondaryInk.opacity(0.8))
+                }
+            }
+            .listRowInsets(EdgeInsets(top: 6, leading: Layout.gutter, bottom: 4, trailing: Layout.gutter))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+        }
 
         ForEach(center.creates) { create in
             QueuedThreadCreateRow(
@@ -195,21 +261,33 @@ struct ThreadsSheet: View {
             ) {
                 center.discardCreate(create.key, model: model)
             }
-            .padding(.vertical, 6)
-            divider
+            .listRowInsets(EdgeInsets(top: 6, leading: Layout.gutter, bottom: 6, trailing: Layout.gutter))
+            .listRowBackground(Color.clear)
+            .listRowSeparatorTint(palette.border.opacity(0.6))
         }
 
-        ForEach(Array(openThreads.enumerated()), id: \.element.id) { index, thread in
-            row(thread)
-            if index < openThreads.count - 1 { divider }
+        ForEach(openSideThreads) { thread in
+            sideRow(thread)
+        }
+
+        if openSideThreads.isEmpty && center.creates.isEmpty && isLive {
+            Text("No side threads yet. Tap New to branch off a topic.")
+                .font(.footnote)
+                .foregroundStyle(palette.secondaryInk)
+                .listRowInsets(EdgeInsets(top: 10, leading: Layout.gutter, bottom: 10, trailing: Layout.gutter))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
         }
 
         if !archivedThreads.isEmpty {
             archivedHeader
+                .listRowInsets(EdgeInsets(top: 10, leading: Layout.gutter, bottom: 4, trailing: Layout.gutter))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+
             if showArchived {
-                ForEach(Array(archivedThreads.enumerated()), id: \.element.id) { index, thread in
-                    row(thread)
-                    if index < archivedThreads.count - 1 { divider }
+                ForEach(archivedThreads) { thread in
+                    sideRow(thread)
                 }
             }
         }
@@ -218,49 +296,11 @@ struct ThreadsSheet: View {
             Text(ThreadsCopy.needsConnection)
                 .font(.caption)
                 .foregroundStyle(palette.secondaryInk)
-                .padding(.top, 14)
                 .fixedSize(horizontal: false, vertical: true)
+                .listRowInsets(EdgeInsets(top: 14, leading: Layout.gutter, bottom: 12, trailing: Layout.gutter))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
         }
-    }
-
-    private var newThreadRow: some View {
-        let atLimit = openSideCount >= Wire.Limit.maxOpenThreads
-        return Button {
-            Task {
-                let receipt = await center.createThread(model)
-                // Only an acknowledgement closes the list: then the new thread opens behind it once
-                // its durable row arrives. A saved-and-waiting or refused create keeps the list up,
-                // where its own row and the receipt say what happened.
-                if receipt == .created { dismiss() }
-            }
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "plus.circle.fill")
-                    .font(.title3)
-                    .foregroundStyle(palette.accent)
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("New thread")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(palette.ink)
-                    Text(atLimit ? ThreadsCopy.threadLimit : "Start an empty conversation")
-                        .font(.caption)
-                        .foregroundStyle(atLimit ? palette.destructive : palette.secondaryInk)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer(minLength: 8)
-            }
-            .padding(.vertical, 8)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!isLive || atLimit)
-        .opacity(isLive && !atLimit ? 1 : 0.55)
-        .accessibilityLabel("New thread")
-        .accessibilityHint(atLimit ? ThreadsCopy.threadLimit : "Starts an empty side thread")
     }
 
     private var archivedHeader: some View {
@@ -309,6 +349,8 @@ struct ThreadsSheet: View {
                     .foregroundStyle(palette.secondaryInk)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                     .accessibilityAddTraits(.updatesFrequently)
             } else {
                 VStack(spacing: 8) {
@@ -326,11 +368,12 @@ struct ThreadsSheet: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 24)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             }
         } else {
-            ForEach(Array(center.searchHits.enumerated()), id: \.element.id) { index, hit in
+            ForEach(center.searchHits) { hit in
                 searchRow(hit)
-                if index < center.searchHits.count - 1 { divider }
             }
         }
 
@@ -338,15 +381,24 @@ struct ThreadsSheet: View {
             Text("Searches this iPhone’s messages and the gateway’s thread titles.")
                 .font(.caption2)
                 .foregroundStyle(palette.secondaryInk)
-                .padding(.top, 14)
                 .fixedSize(horizontal: false, vertical: true)
+                .listRowInsets(EdgeInsets(top: 12, leading: Layout.gutter, bottom: 12, trailing: Layout.gutter))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
         }
     }
 
     @ViewBuilder
     private func searchRow(_ hit: ThreadSearchHit) -> some View {
         if let thread = model.threads.first(where: { $0.id == hit.threadID }) {
-            row(thread, snippet: hit.snippet)
+            if thread.isMain {
+                mainRow(thread, snippet: hit.snippet)
+                    .listRowInsets(EdgeInsets(top: 6, leading: Layout.gutter, bottom: 8, trailing: Layout.gutter))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            } else {
+                sideRow(thread, snippet: hit.snippet)
+            }
         } else {
             VStack(alignment: .leading, spacing: 2) {
                 Text(hit.title)
@@ -363,15 +415,38 @@ struct ThreadsSheet: View {
                         .lineLimit(2)
                 }
             }
-            .padding(.vertical, 10)
+            .padding(.vertical, 8)
             .frame(minHeight: 44, alignment: .leading)
+            .listRowInsets(EdgeInsets(top: 2, leading: Layout.gutter, bottom: 2, trailing: Layout.gutter))
+            .listRowBackground(Color.clear)
+            .listRowSeparatorTint(palette.border.opacity(0.6))
             .accessibilityElement(children: .combine)
         }
     }
 
     // MARK: Rows
 
-    private func row(_ thread: CompanionThread, snippet: String? = nil) -> some View {
+    private func mainRow(_ thread: CompanionThread, snippet: String? = nil) -> some View {
+        let selected = thread.id == model.selectedThreadID
+        let signal = ThreadPresentation.signal(model.statuses[thread.id])
+        return Button {
+            select(thread)
+        } label: {
+            MainThreadCard(
+                thread: thread,
+                status: model.statuses[thread.id],
+                snippet: snippet,
+                isSelected: selected
+            )
+        }
+        .buttonStyle(QuietPressStyle())
+        .accessibilityLabel(
+            ThreadPresentation.accessibilityLabel(thread, signal: signal, snippet: snippet)
+        )
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    private func sideRow(_ thread: CompanionThread, snippet: String? = nil) -> some View {
         let selected = thread.id == model.selectedThreadID
         let signal = ThreadPresentation.signal(model.statuses[thread.id])
         return HStack(spacing: 0) {
@@ -394,14 +469,66 @@ struct ThreadsSheet: View {
             )
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
 
-            if !thread.isMain {
-                actions(thread)
-            }
+            actions(thread)
         }
         .background {
             if selected {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(palette.muted)
+            }
+        }
+        .listRowInsets(EdgeInsets(top: 2, leading: Layout.gutter, bottom: 2, trailing: Layout.gutter))
+        .listRowBackground(Color.clear)
+        .listRowSeparatorTint(palette.border.opacity(0.6))
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            if isLive {
+                if thread.isArchived {
+                    Button {
+                        restore(thread)
+                    } label: {
+                        Label("Restore", systemImage: "arrow.uturn.backward")
+                    }
+                    .tint(palette.accent)
+                } else {
+                    Button {
+                        archive(thread)
+                    } label: {
+                        Label("Archive", systemImage: "archivebox")
+                    }
+                    .tint(palette.amber)
+                }
+            }
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+            if isLive {
+                Button {
+                    renamingThread = thread
+                } label: {
+                    Label("Rename", systemImage: "pencil")
+                }
+                .tint(palette.accent)
+            }
+        }
+        .contextMenu {
+            if isLive {
+                Button {
+                    renamingThread = thread
+                } label: {
+                    Label("Rename thread", systemImage: "pencil")
+                }
+                if thread.isArchived {
+                    Button {
+                        restore(thread)
+                    } label: {
+                        Label("Restore thread", systemImage: "arrow.uturn.backward")
+                    }
+                } else {
+                    Button {
+                        archive(thread)
+                    } label: {
+                        Label("Archive thread", systemImage: "archivebox")
+                    }
+                }
             }
         }
     }
@@ -416,13 +543,13 @@ struct ThreadsSheet: View {
 
             if thread.isArchived {
                 Button {
-                    confirmRestoreThread = thread
+                    restore(thread)
                 } label: {
                     Label("Restore thread", systemImage: "arrow.uturn.backward")
                 }
             } else {
                 Button {
-                    confirmArchiveThread = thread
+                    archive(thread)
                 } label: {
                     Label("Archive thread", systemImage: "archivebox")
                 }
@@ -437,12 +564,6 @@ struct ThreadsSheet: View {
         .disabled(!isLive)
         .accessibilityLabel("Actions for \(ThreadPresentation.title(thread))")
         .accessibilityHint(isOnline ? "" : ThreadsCopy.offline)
-    }
-
-    private var divider: some View {
-        Rectangle()
-            .fill(palette.border.opacity(0.6))
-            .frame(height: 0.5)
     }
 
     // MARK: Actions
@@ -460,24 +581,65 @@ struct ThreadsSheet: View {
         dismiss()
     }
 
-    private func archiveConfirmed() {
-        guard let thread = confirmArchiveThread else { return }
-        confirmArchiveThread = nil
-        Task { await center.setArchived(true, thread: thread, model: model) }
+    private func archive(_ thread: CompanionThread) {
+        lastArchived = nil
+        Task {
+            let ok = await center.setArchived(true, thread: thread, model: model)
+            guard ok else { return }
+            lastArchived = thread
+            if model.selectedThreadID == thread.id,
+               let main = model.threads.first(where: \.isMain) {
+                model.selectThread(main.id)
+            }
+        }
     }
 
-    private func restoreConfirmed() {
-        guard let thread = confirmRestoreThread else { return }
-        confirmRestoreThread = nil
+    private func restore(_ thread: CompanionThread) {
+        if lastArchived?.id == thread.id { lastArchived = nil }
         Task { await center.setArchived(false, thread: thread, model: model) }
     }
 
-    /// A confirmation dialog driven by the optional thread it is about, so the title can never
-    /// outlive the row it named.
-    private func confirmation(_ thread: Binding<CompanionThread?>) -> Binding<Bool> {
-        Binding(
-            get: { thread.wrappedValue != nil },
-            set: { shown in if !shown { thread.wrappedValue = nil } }
+    private func undoArchiveRow(_ thread: CompanionThread) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "archivebox")
+                .font(.footnote)
+                .foregroundStyle(palette.secondaryInk)
+                .accessibilityHidden(true)
+
+            Text("Archived “\(ThreadPresentation.title(thread))”")
+                .font(.footnote)
+                .foregroundStyle(palette.ink)
+                .lineLimit(1)
+
+            Spacer(minLength: 8)
+
+            Button("Undo") {
+                restore(thread)
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(palette.accent)
+            .frame(minHeight: 36)
+            .buttonStyle(.plain)
+
+            Button {
+                lastArchived = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.secondaryInk)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss archive notice")
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
+        .padding(.vertical, 4)
+        .background(palette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(palette.border, lineWidth: 0.5)
         )
     }
 
@@ -513,7 +675,7 @@ struct ThreadsSheet: View {
 /// The rename form. The title is checked against the protocol before Save is offered, the live
 /// connection is required, and a refusal keeps the sheet open with the same fixed receipt.
 @MainActor
-private struct ThreadRenameSheet: View {
+struct ThreadRenameSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var palette
     @Environment(\.dismiss) private var dismiss

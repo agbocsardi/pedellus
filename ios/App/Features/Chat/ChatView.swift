@@ -7,6 +7,7 @@ struct ChatView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showThreads = false
     @State private var showSettings = false
+    @State private var renamingThread: CompanionThread?
     @State private var isPinned = true
     @State private var showJumpToLatest = false
     @State private var historyLimits: [String: Int] = [:]
@@ -30,6 +31,9 @@ struct ChatView: View {
                 avatarState: model.avatarState,
                 showsDemoBadge: model.session == .demo,
                 onThreads: { showThreads = true },
+                onNewThread: startNewThread,
+                onRenameCurrent: { renamingThread = model.selectedThread },
+                onToggleArchiveCurrent: toggleArchiveCurrent,
                 onSettings: { showSettings = true }
             )
 
@@ -71,6 +75,11 @@ struct ChatView: View {
         }
         .sheet(isPresented: $showSettings) {
             SettingsSheet()
+        }
+        .sheet(item: $renamingThread) { thread in
+            ThreadRenameSheet(thread: thread) { title in
+                await model.threadCenter.rename(thread, to: title, model: model)
+            }
         }
     }
 
@@ -256,7 +265,13 @@ struct ChatView: View {
                     reader.scrollTo(bottomID, anchor: .bottom)
                 }
                 VStack(spacing: 0) {
-                    if !composing { ThreadBubbles() }
+                    if !composing {
+                        ThreadBubbles(
+                            onThreads: { showThreads = true },
+                            onNewThread: startNewThread,
+                            onRename: { renamingThread = $0 }
+                        )
+                    }
                     if let notice = model.liveNotice, model.session == .live {
                         HStack {
                             Text(notice).font(.footnote)
@@ -335,6 +350,34 @@ struct ChatView: View {
         guard model.session == .live, model.gateway?.state != .replaying, !showSettings, !showThreads, !model.showCommands,
               model.call == nil, model.jumpMessage == nil else { return }
         model.markRead(thread: model.selectedThreadID)
+    }
+
+    private func startNewThread() {
+        Task {
+            let receipt = await model.threadCenter.createThread(model)
+            if receipt == .queued {
+                showThreads = true
+            }
+        }
+    }
+
+    private func toggleArchiveCurrent() {
+        let thread = model.selectedThread
+        guard !thread.isMain else { return }
+        let archiving = !thread.isArchived
+        Task {
+            let ok = await model.threadCenter.setArchived(archiving, thread: thread, model: model)
+            guard ok else { return }
+            if archiving {
+                if model.selectedThreadID == thread.id,
+                   let main = model.threads.first(where: \.isMain) {
+                    model.selectThread(main.id)
+                }
+                model.liveNotice = "Archived “\(ThreadPresentation.title(thread))”."
+            } else {
+                model.liveNotice = "Restored “\(ThreadPresentation.title(thread))”."
+            }
+        }
     }
 
 }

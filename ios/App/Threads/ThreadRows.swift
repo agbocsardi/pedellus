@@ -33,6 +33,94 @@ struct ThreadSignalsView: View {
     }
 }
 
+/// Prominent card for the Main thread so it stands apart from side threads in the switcher list.
+@MainActor
+struct MainThreadCard: View {
+    let thread: CompanionThread
+    let status: StatusEvent?
+    var snippet: String? = nil
+    var isSelected: Bool = false
+
+    @Environment(\.palette) private var palette
+
+    private var draft: String {
+        thread.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(palette.accent)
+                Image(systemName: "house.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.accentInk)
+            }
+            .frame(width: 38, height: 38)
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text("Main")
+                        .font(.headline.weight(.semibold))
+                        .foregroundStyle(palette.heading)
+
+                    Text("Primary")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(palette.accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(palette.accent.opacity(0.14)))
+                }
+
+                if let snippet, !snippet.isEmpty {
+                    Text(snippet)
+                        .font(.caption)
+                        .foregroundStyle(palette.secondaryInk)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                } else if !draft.isEmpty {
+                    Text("Draft · \(draft)")
+                        .font(.caption)
+                        .foregroundStyle(palette.amber)
+                        .lineLimit(1)
+                } else {
+                    Text("Primary conversation")
+                        .font(.caption)
+                        .foregroundStyle(palette.secondaryInk)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            ThreadSignalsView(
+                signal: ThreadPresentation.signal(status),
+                isUnread: thread.isUnread
+            )
+
+            if isSelected {
+                Image(systemName: "checkmark")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 12)
+        .frame(minHeight: 58, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(palette.accent.opacity(isSelected ? 0.16 : 0.09))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(palette.accent.opacity(isSelected ? 0.75 : 0.35), lineWidth: isSelected ? 1.5 : 1)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
 /// The body of a thread row: name, why it is archived, its badge, a cached search line and the
 /// owner's unsent draft. The caller owns the tap target, so the same content serves the list and
 /// the search results.
@@ -76,8 +164,8 @@ struct ThreadRowContent: View {
                         .lineLimit(1)
                 }
 
-                if let badge = thread.badge, !thread.isMain, !badge.emoji.isEmpty {
-                    Text(badge.verb.isEmpty ? badge.emoji : "\(badge.emoji) \(badge.verb)")
+                if let badgeSubtitle = ThreadPresentation.rowBadgeSubtitle(thread) {
+                    Text(badgeSubtitle)
                         .font(.caption2)
                         .foregroundStyle(palette.secondaryInk)
                         .lineLimit(1)
