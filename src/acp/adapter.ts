@@ -589,6 +589,14 @@ export async function runAcpAdapter(options: RunAcpAdapterOptions): Promise<void
                     content: { type: "text", text: `\n\n${finalText}` },
                   });
                 }
+              } else if (turn.emittedText.length === 0 && answer.stopReason !== "aborted") {
+                // Model completed cleanly with zero visible text (e.g. silent ack on a routine
+                // child report). Emit a minimal acknowledgement so ACP clients like Sesh do not
+                // treat a clean empty reply as a failed model call.
+                emitUpdate(session.sessionId, {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "(noted)" },
+                });
               }
               let stopReason: AcpStopReason = "end_turn";
               if (answer.stopReason === "aborted") stopReason = "cancelled";
