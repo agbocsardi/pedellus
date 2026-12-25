@@ -310,12 +310,15 @@ private func removeStore(_ directory: URL) {
         #expect(error == .tooLarge("draft"))
     }
 
-    _ = try await store.commit([messageEvent(1, id: "m1")], safeCheckpoint: 1)
-    _ = try await store.enqueueSend(key: "k1", thread: "main", text: "hi")
+    _ = try await store.commit([
+        messageEvent(1, id: "m1", role: .user, text: "hi", key: "k1"),
+        .settled(SettledEvent(cursor: 2, thread: "main", key: "k1", outcome: .failed, reason: .model)),
+    ], safeCheckpoint: 2)
+    _ = try await store.retrySend(key: "k1", newKey: "k2")
     try await store.setDraft(thread: "main", text: "draft")
-    try await store.setViewMark(thread: "main", cursor: 1)
+    try await store.setViewMark(thread: "main", cursor: 2)
 
-    // A new pairing must not inherit anything.
+    // A new pairing must not inherit anything, including superseded settlements.
     try await store.resetAll()
     let checkpoint = try await store.checkpoint()
     #expect(checkpoint == 0)
@@ -323,15 +326,23 @@ private func removeStore(_ directory: URL) {
     #expect(events.isEmpty)
     let outbox = try await store.outbox()
     #expect(outbox.isEmpty)
+    let settlements = try await store.settlements(thread: "main")
+    #expect(settlements.isEmpty)
     let drafts = try await store.draft(thread: "main")
     #expect(drafts == nil)
     let viewMark = try await store.viewMark(thread: "main")
     #expect(viewMark == nil)
 
-    // The schema is still usable after a reset.
-    _ = try await store.commit([messageEvent(2, id: "m2")], safeCheckpoint: 2)
+    // Replaying the same key after resetAll starts clean (not stuck superseded).
+    _ = try await store.commit([
+        messageEvent(1, id: "m1", role: .user, text: "hi", key: "k1"),
+        .settled(SettledEvent(cursor: 2, thread: "main", key: "k1", outcome: .failed, reason: .model)),
+    ], safeCheckpoint: 2)
     let resumed = try await store.checkpoint()
     #expect(resumed == 2)
+    let replayed = try await store.settlements(thread: "main")
+    #expect(replayed.count == 1)
+    #expect(replayed[0].superseded == false)
 }
 
 @Test func helloIsCachedForTheNextLaunch() async throws {
@@ -479,5 +490,44 @@ private func removeStore(_ directory: URL) {
     #expect(try await store.retrySend(key: "withfile", newKey: "withfile2") == .stale)
     #expect(try await store.discardSend(key: "withfile") == .stale)
 
+    await store.close()
+}
+
+@Test func migratesV1SettledEventsIntoSettlementsTable() async throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("pedellus-store-v1-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { removeStore(directory) }
+    let path = directory.appendingPathComponent("durable.sqlite").path
+
+    // Seed a v1 database with a stored `settled` event and no `settlements` table.
+    let raw = try SQLiteDatabase(path: path)
+    try raw.exec(
+        """
+        CREATE TABLE meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+        INSERT INTO meta(key, value) VALUES('schema_version', '1');
+        CREATE TABLE durable_events (
+            cursor INTEGER PRIMARY KEY NOT NULL CHECK (cursor > 0),
+            event TEXT NOT NULL, thread TEXT, message_id TEXT, part_count INTEGER, json TEXT NOT NULL
+        );
+        """
+    )
+    let settledJSON = """
+        {"event":"settled","cursor":7,"thread":"main","key":"legacy1","outcome":"failed","reason":"model"}
+        """
+    try raw.run(
+        "INSERT INTO durable_events(cursor, event, thread, message_id, part_count, json) VALUES(7, 'settled', 'main', NULL, NULL, ?)",
+        [.text(settledJSON)]
+    )
+    raw.close()
+
+    // Reopening migrates v1 -> v2 and backfills `settlements` from `durable_events`.
+    let store = try DurableStore(path: path)
+    let rows = try await store.settlements(thread: "main")
+    #expect(rows.count == 1)
+    #expect(rows[0].key == "legacy1")
+    #expect(rows[0].outcome == .failed)
+    #expect(rows[0].failureReason == .model)
+    #expect(rows[0].superseded == false)
     await store.close()
 }

@@ -394,12 +394,12 @@ public actor DurableStore {
     }
 
     /// Forget everything: a new pairing must not inherit another device's or origin's
-    /// events, cursor, outbox or drafts. The schema stays.
+    /// events, cursor, outbox, settlements or drafts. The schema stays.
     public func resetAll() throws {
         try write {
             for table in [
                 "durable_events", "messages", "message_parts", "threads", "questions", "reactions",
-                "reads", "view_marks", "outbox", "drafts",
+                "reads", "view_marks", "outbox", "drafts", "settlements",
             ] {
                 try db.run("DELETE FROM \(table)")
             }

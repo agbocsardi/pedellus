@@ -582,12 +582,35 @@ private final class SessionHarness {
     }
     #expect(retried.key != initial.key)
     #expect(outboxNotifications.contains("main"))
+    #expect(try await h.store.send(key: initial.key) == nil)
+    #expect(try await h.store.recoverableSendThread(key: initial.key) == nil)
+    #expect(try await h.store.settlements(thread: "main").first(where: { $0.key == initial.key })?.superseded == true)
     #expect(try await h.session.retryFailedSend(key: initial.key) == .stale)
 
-    let secondSend = try await h.nextFrame(channel)
+    // Committed durable events (cursors 1 and 2) trigger `ack` frames before the retry `send`.
+    var secondSend: [String: Any] = [:]
+    for _ in 0..<5 {
+        let frame = try await h.nextFrame(channel)
+        if frame["op"] as? String == "ack" { continue }
+        secondSend = frame
+        break
+    }
     #expect(secondSend["op"] as? String == "send")
     #expect(secondSend["key"] as? String == retried.key)
     #expect(secondSend["text"] as? String == "try this")
+
+    // When the retry succeeds, only the new key settles answered and the old key stays superseded.
+    channel.deliver(wire(["type": "res", "id": secondSend["id"] as? String ?? "", "ok": true, "duplicate": false]))
+    channel.deliver(message(cursor: 3, role: "user", text: "try this", id: "send:\(retried.key)", key: retried.key))
+    channel.deliver(message(cursor: 4, role: "assistant", text: "recovered", id: "answer:4", key: retried.key))
+    channel.deliver(settled(cursor: 5, key: retried.key, outcome: "answered"))
+
+    #expect(await h.waitFor {
+        (try? await h.store.settlements(thread: "main").first(where: { $0.key == retried.key }))?.outcome == .answered
+    })
+    let finalSettlements = try await h.store.settlements(thread: "main")
+    #expect(finalSettlements.first(where: { $0.key == initial.key })?.superseded == true)
+    #expect(finalSettlements.first(where: { $0.key == retried.key })?.superseded == false)
 
     await h.shutdown()
 }

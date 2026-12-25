@@ -1033,18 +1033,49 @@ export class Store {
     await this.db?.put("settings", next, "push").catch(console.error);
   }
 
+  /**
+   * Whether the persisted IndexedDB event log already holds the gateway's user echo for
+   * `(thread, key)`. Checked inside the same transaction as outbox mutations so stale
+   * in-memory `echoedKeys` (cross-tab, reload, or direct store calls) cannot bypass guards.
+   */
+  private async hasPersistedEcho(
+    eventsStore: { getAll(): Promise<unknown[]> },
+    thread: ThreadId,
+    key: string,
+  ): Promise<boolean> {
+    const records = await eventsStore.getAll();
+    for (const raw of records) {
+      if (!raw || typeof raw !== "object") continue;
+      const stored = raw as Record<string, unknown>;
+      const ev = parseDurableEvent({ ...stored, type: "event", thread: stored.thread ?? MAIN_THREAD });
+      if (ev?.event === "message" && ev.role === "user" && ev.thread === thread && ev.key === key) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** Queue a message with its files; the blob cache and the outbox commit together. */
   async createOutgoing(thread: ThreadId, text: string, retryKey?: string,
     picked: NewAttachment[] = []): Promise<Outgoing | undefined> {
     if (!this.db) throw new Error("IndexedDB unavailable");
-    const tx = this.db.transaction(["outbox", "files"], "readwrite");
+    const tx = this.db.transaction(["outbox", "files", "events"], "readwrite");
     const old = retryKey ? await tx.objectStore("outbox").get(retryKey) : undefined;
     if (retryKey) {
-      // Only a still-failed row can be retried; a stale tap or cross-tab retry must not send twice,
-      // and an admitted send with attachments already consumed its uploads on the gateway.
-      if (!old || old.state !== "failed" || (old.attachments?.length && this.hasEcho(thread, retryKey))) {
+      const oldThread = old?.thread ?? MAIN_THREAD;
+      // Only a still-failed row of this thread can be retried; a stale tap or cross-tab retry must
+      // not send twice, and an admitted send with attachments already consumed its uploads.
+      if (!old || old.state !== "failed" || oldThread !== thread) {
         await tx.done;
         return undefined;
+      }
+      if (old.attachments?.length) {
+        const echoed = this.hasEcho(oldThread, retryKey) ||
+          await this.hasPersistedEcho(tx.objectStore("events"), oldThread, retryKey);
+        if (echoed) {
+          await tx.done;
+          return undefined;
+        }
       }
     }
     const m: Outgoing = { key: newKey(), thread, text, state: "queued", at: Date.now() };
@@ -1092,16 +1123,36 @@ export class Store {
     return m;
   }
 
-  async discardOutgoing(key: string) {
+  async discardOutgoing(key: string): Promise<boolean> {
     if (!this.db) throw new Error("IndexedDB unavailable");
-    const m = this.outbox.get(key);
-    // An echoed message already belongs to the durable transcript and cannot be discarded locally.
-    if (m && this.hasEcho(m.thread, key)) return;
-    await this.db.delete("outbox", key);
-    if (m?.fileIds?.length) void this.deleteFiles(m.fileIds).catch(console.error);
+    const tx = this.db.transaction(["outbox", "events"], "readwrite");
+    const saved = await tx.objectStore("outbox").get(key);
+    if (!saved) {
+      await tx.done;
+      if (this.outbox.delete(key)) this.changed(null);
+      return false;
+    }
+    const rowThread = saved.thread ?? MAIN_THREAD;
+    // Only an un-echoed failed send (or an un-echoed queued/sent send on an unwritable thread)
+    // can be discarded locally. An echoed message already belongs to the durable transcript.
+    const discardableState = saved.state === "failed" ||
+      (!this.canWrite(rowThread) && (saved.state === "queued" || saved.state === "sent"));
+    if (!discardableState) {
+      await tx.done;
+      return false;
+    }
+    const echoed = this.hasEcho(rowThread, key) ||
+      await this.hasPersistedEcho(tx.objectStore("events"), rowThread, key);
+    if (echoed) {
+      await tx.done;
+      return false;
+    }
+    await Promise.all([tx.objectStore("outbox").delete(key), tx.done]);
+    if (saved.fileIds?.length) void this.deleteFiles(saved.fileIds).catch(console.error);
     this.outbox.delete(key);
     this.queueChanges?.postMessage(null);
-    this.changed(m?.thread ?? null);
+    this.changed(rowThread);
+    return true;
   }
 
   async setOutgoingState(key: string, state: "queued" | "sent" | "admitted" | "failed", note?: string) {
