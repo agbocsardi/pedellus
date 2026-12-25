@@ -86,3 +86,7 @@ raw exceptions/payloads.
 - Tests use synthetic providers, controlled clocks, explicit timeouts and
   guaranteed cleanup; no sleep-based waits. Register new files in the npm suite.
 - Never write credential filenames, tokens or host paths into docs.
+
+## deslop-please (2026-12-25)
+
+Structural lint gate. Run deslop-please --allow .deslop-please.allow from the repo root. The baseline is frozen in .deslop-please.allow: no NEW findings may reach main. Fix flagged structure from first principles (deep modules, narrow interfaces); never mechanically hide a lint. When a finding class is fixed, delete its allow entries so the gate tightens — the allow file only ever shrinks.
