@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Context } from "@earendil-works/chord";
 import type { Models } from "@earendil-works/pi-ai";
 import { withAbortSignal } from "@earendil-works/chord/context";
@@ -29,6 +30,7 @@ export const CODEMODE_BUDGETS = Object.freeze({
   timeoutMs: 60_000,
   maxOutputTokens: 4_000,
   maxWorkers: 2,
+  maxQueued: 16,
 });
 
 /**
@@ -162,17 +164,47 @@ export interface CodeModeIntegration {
   close(): Promise<void>;
 }
 
-function boundSource(source: string, maxTimeoutMs: number): string {
+interface ParsedBoundSource {
+  readonly code: string;
+  readonly hasOptionsLine: boolean;
+  readonly timeoutMs: number;
+  readonly maxOutputTokens: number;
+}
+
+function parseBoundedSource(source: string, maxTimeoutMs: number): ParsedBoundSource {
   const parsed = parseCodemodeSource(source);
   const timeoutMs = Math.min(parsed.options.timeoutMs ?? maxTimeoutMs, maxTimeoutMs);
   const maxOutputTokens = Math.min(
     parsed.options.maxOutputTokens ?? CODEMODE_BUDGETS.maxOutputTokens,
     CODEMODE_BUDGETS.maxOutputTokens,
   );
-  const options = JSON.stringify({ max_output_tokens: maxOutputTokens, timeout_ms: timeoutMs });
   const firstLine = source.split(/\r?\n/, 1)[0] ?? "";
   const hasOptionsLine = firstLine.trimStart().startsWith(CODEMODE_OPTIONS_PREFIX);
-  return `${CODEMODE_OPTIONS_PREFIX} ${options}${hasOptionsLine ? parsed.code : `\n${parsed.code}`}`;
+  return { code: parsed.code, hasOptionsLine, timeoutMs, maxOutputTokens };
+}
+
+function formatBoundedSource(parsed: ParsedBoundSource, timeoutMs: number): string {
+  const options = JSON.stringify({ max_output_tokens: parsed.maxOutputTokens, timeout_ms: timeoutMs });
+  return `${CODEMODE_OPTIONS_PREFIX} ${options}${parsed.hasOptionsLine ? parsed.code : `\n${parsed.code}`}`;
+}
+
+class QueueTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`Code Mode timed out after ${timeoutMs} ms waiting for a worker slot`);
+    this.name = "QueueTimeoutError";
+  }
+}
+
+interface AdmissionSlot {
+  workerAcquired: boolean;
+  executeFinished: boolean;
+  released: boolean;
+  release(): void;
+}
+
+interface QueuedWaiter {
+  grant(): boolean;
+  reject(error: unknown): void;
 }
 
 /**
@@ -183,23 +215,114 @@ export function createCodeModeIntegration(options: CodeModeIntegrationOptions = 
   let closed = false;
   let closePromise: Promise<void> | undefined;
   let reservedWorkers = 0;
+  let activeSlots = 0;
   const shutdown = new AbortController();
   const activeExecutions = new Set<Promise<unknown>>();
   const workerExits = new Set<Promise<void>>();
+  const waitQueue: QueuedWaiter[] = [];
+  const admissionSlot = new AsyncLocalStorage<AdmissionSlot>();
+
+  const releaseSlot = (slot: AdmissionSlot): void => {
+    if (slot.released) return;
+    slot.released = true;
+    while (waitQueue.length > 0) {
+      const next = waitQueue.shift()!;
+      if (next.grant()) return;
+    }
+    activeSlots--;
+  };
+
+  const createSlot = (): AdmissionSlot => {
+    const slot: AdmissionSlot = {
+      workerAcquired: false,
+      executeFinished: false,
+      released: false,
+      release: () => releaseSlot(slot),
+    };
+    return slot;
+  };
+
+  const acquireSlot = (timeoutMs: number, callerSignal: AbortSignal | undefined): Promise<AdmissionSlot> => {
+    if (closed) return Promise.reject(new Error("Code Mode integration is closed"));
+    if (callerSignal?.aborted) {
+      return Promise.reject(callerSignal.reason ?? new Error("Code Mode execution aborted"));
+    }
+    if (activeSlots < CODEMODE_BUDGETS.maxWorkers && waitQueue.length === 0) {
+      activeSlots++;
+      return Promise.resolve(createSlot());
+    }
+    if (waitQueue.length >= CODEMODE_BUDGETS.maxQueued) {
+      return Promise.reject(new Error(`Code Mode worker queue is full (limit ${CODEMODE_BUDGETS.maxQueued})`));
+    }
+    return new Promise<AdmissionSlot>((resolve, reject) => {
+      let settled = false;
+      const removeFromQueue = () => {
+        const index = waitQueue.indexOf(waiter);
+        if (index !== -1) waitQueue.splice(index, 1);
+      };
+      const cleanup = () => {
+        clearTimeout(timer);
+        callerSignal?.removeEventListener("abort", onCallerAbort);
+        shutdown.signal.removeEventListener("abort", onShutdown);
+        removeFromQueue();
+      };
+      const fail = (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      };
+      const onCallerAbort = () => fail(callerSignal?.reason ?? new Error("Code Mode execution aborted"));
+      const onShutdown = () => fail(shutdown.signal.reason ?? new Error("Code Mode integration is shutting down"));
+      const timer = setTimeout(() => fail(new QueueTimeoutError(timeoutMs)), timeoutMs);
+      const waiter: QueuedWaiter = {
+        grant() {
+          if (settled) return false;
+          if (closed) {
+            fail(shutdown.signal.reason ?? new Error("Code Mode integration is shutting down"));
+            return false;
+          }
+          if (callerSignal?.aborted) {
+            fail(callerSignal.reason ?? new Error("Code Mode execution aborted"));
+            return false;
+          }
+          settled = true;
+          cleanup();
+          resolve(createSlot());
+          return true;
+        },
+        reject: fail,
+      };
+      waitQueue.push(waiter);
+      callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
+      shutdown.signal.addEventListener("abort", onShutdown, { once: true });
+    });
+  };
 
   const sandbox = new CodemodeSandbox({
     memoryLimitBytes: CODEMODE_BUDGETS.memoryLimitBytes,
     acquireWorker() {
       if (closed) throw new Error("Code Mode admission is closed");
+      const slot = admissionSlot.getStore();
+      if (slot !== undefined) {
+        if (slot.executeFinished || slot.released) {
+          throw new Error("Code Mode execution already finished");
+        }
+        if (slot.workerAcquired) {
+          throw new Error("Code Mode execution already acquired a worker");
+        }
+      }
       if (reservedWorkers >= CODEMODE_BUDGETS.maxWorkers) {
         throw new Error(`Code Mode worker capacity exhausted (limit ${CODEMODE_BUDGETS.maxWorkers})`);
       }
       reservedWorkers++;
+      if (slot !== undefined) slot.workerAcquired = true;
       let released = false;
       return () => {
         if (released) return;
         released = true;
         reservedWorkers--;
+        slot?.release();
       };
     },
     onWorkerStarted(exited) {
@@ -242,18 +365,54 @@ export function createCodeModeIntegration(options: CodeModeIntegrationOptions = 
           ...tool,
           description: classifierOnlyDescription(registration.description),
           async execute(args: { code: string }, api: ToolExecutionApi, context: Context) {
-            if (closed) throw new Error("Code Mode integration is closed");
-            // Invalid source/options retain the native tool's error path.
-            let code = args.code;
-            try {
-              code = boundSource(code, maxTimeoutMs);
-            } catch {
-              // createCodemodeTool parses the same source and returns its normal error result.
-            }
-            const scopedContext = withAbortSignal(shutdown.signal, context);
-            // Bound discovery to configured authority for the whole script execution.
-            const scopedApi = { ...api, models: restrictedCatalog(api.models, classifierKey) };
-            const running = Promise.resolve(execute({ ...args, code }, scopedApi, scopedContext));
+            const running = (async () => {
+              if (closed) throw new Error("Code Mode integration is closed");
+              context.abortSignal?.throwIfAborted();
+              // Invalid source/options retain the native tool's error path without consuming a worker slot.
+              let parsed: ParsedBoundSource | undefined;
+              try {
+                parsed = parseBoundedSource(args.code, maxTimeoutMs);
+              } catch {
+                // createCodemodeTool parses the same source and returns its normal error result.
+              }
+              const scopedContext = withAbortSignal(shutdown.signal, context);
+              // Bound discovery to configured authority for the whole script execution.
+              const scopedApi = { ...api, models: restrictedCatalog(api.models, classifierKey) };
+              if (parsed === undefined) {
+                return await execute(args, scopedApi, scopedContext);
+              }
+              const waitStartedAt = api.now();
+              const wallStartedAt = Date.now();
+              let slot: AdmissionSlot;
+              try {
+                slot = await acquireSlot(parsed.timeoutMs, context.abortSignal);
+              } catch (error) {
+                if (error instanceof QueueTimeoutError) {
+                  return { output: [{ type: "text" as const, text: error.message }], isError: true };
+                }
+                throw error;
+              }
+              try {
+                if (closed) throw new Error("Code Mode integration is closed");
+                context.abortSignal?.throwIfAborted();
+                const waitedMs = Math.max(0, api.now() - waitStartedAt, Date.now() - wallStartedAt);
+                const remainingTimeoutMs = Math.floor(parsed.timeoutMs - waitedMs);
+                if (remainingTimeoutMs <= 0) {
+                  return {
+                    output: [{
+                      type: "text" as const,
+                      text: `Code Mode timed out after ${parsed.timeoutMs} ms waiting for a worker slot`,
+                    }],
+                    isError: true,
+                  };
+                }
+                const code = formatBoundedSource(parsed, remainingTimeoutMs);
+                return await admissionSlot.run(slot, () => execute({ ...args, code }, scopedApi, scopedContext));
+              } finally {
+                slot.executeFinished = true;
+                if (!slot.workerAcquired) slot.release();
+              }
+            })();
             activeExecutions.add(running);
             try {
               return await running;
@@ -305,7 +464,11 @@ export function createCodeModeIntegration(options: CodeModeIntegrationOptions = 
   const stopAdmission = () => {
     if (closed) return;
     closed = true;
-    shutdown.abort(new Error("Code Mode integration is shutting down"));
+    const reason = new Error("Code Mode integration is shutting down");
+    shutdown.abort(reason);
+    while (waitQueue.length > 0) {
+      waitQueue.shift()!.reject(reason);
+    }
   };
 
   return {
