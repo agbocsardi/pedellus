@@ -107,6 +107,13 @@ append, and land at the bottom once when the replay finishes. Images too:
 inline image fills the column and keeps the list pinned once it loads, that the
 viewer fits it and a tap shows its actual size, and that Download as an iOS
 home-screen app opens the share sheet instead of stranding the app on the file.
+Offline compose has `node dev/offline-compose.mjs` (also
+`npm run test:offline-compose`): with a throwaway browser profile and temp
+data directory it verifies that an unsent draft is lost on reload (baseline),
+that a message sent with the gateway connection blocked survives reload as a
+queued outbox row and pending bubble, that reconnect sends it under the same
+key and admits it exactly once, and that the pending and durable receipt
+presentations stay distinct after reopening.
 All of these need Playwright; set `PLAYWRIGHT_MODULE` to its entry point when
 it is not installed here.
 
