@@ -178,7 +178,7 @@ test('/restart asks the host once, reports a second request, and reports a busy 
   try {
     await acceptedHarness.receive(say('251', '/restart'));
     await until(() => acceptedHarness.sent.length === 1, 'restart ack');
-    assert.equal(acceptedHarness.texts()[0], 'Restart requested; checking active work.');
+    assert.equal(acceptedHarness.texts()[0], 'Restarting gateway.');
     await until(() => restartAt.length === 1, 'host restart request');
     await acceptedHarness.receive(say('252', '/restart'));
     await until(() => acceptedHarness.sent.length === 2, 'second restart answer');
@@ -209,9 +209,8 @@ test('/restart asks the host once, reports a second request, and reports a busy 
   });
   try {
     await refusedHarness.receive(say('253', '/restart'));
-    await until(() => refusedHarness.sent.length === 2, 'ack plus busy refusal');
-    assert.equal(refusedHarness.texts()[0], 'Restart requested; checking active work.');
-    assert.match(refusedHarness.texts()[1], /restart refused/iu);
+    await until(() => refusedHarness.sent.length === 1, 'single busy refusal notice (no duplicate ack)');
+    assert.match(refusedHarness.texts()[0], /restart refused/iu);
     assert.deepEqual((await channelState(refused.gateway)).restart, undefined);
     // The refusal did not latch: a later request reaches the host again.
     await refusedHarness.receive(say('254', '/restart'));

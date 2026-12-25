@@ -25,7 +25,16 @@ const [
   { gatewaySocketPath, serveLocalGateway },
   { connectLocalGateway },
   { runTerminalConversation },
-  { createRestartCoordinator, RESTART_BUSY_MESSAGE, RestartBusyError },
+  {
+    createRestartCoordinator,
+    renderRestartDeferredMessage,
+    renderRestartExpiredMessage,
+    RESTART_ALREADY_SCHEDULED_MESSAGE,
+    RESTART_BUSY_MESSAGE,
+    RESTART_CANCELLED_MESSAGE,
+    RESTART_NOTHING_TO_CANCEL,
+    RestartBusyError,
+  },
 ] = await Promise.all([
   import(new URL('../dist/config.js', import.meta.url).href),
   import(new URL('../dist/runtime.js', import.meta.url).href),
@@ -129,31 +138,160 @@ function outputCapture() {
   return { output, text: () => chunks.join('') };
 }
 
-test('a busy restart is refused before any acknowledgement or teardown, and a later retry works', async () => {
+function manualTimers() {
+  let nextId = 1;
+  const scheduled = new Map();
+  return {
+    timers: {
+      set(callback, ms) {
+        const id = nextId++;
+        scheduled.set(id, { callback, ms });
+        return id;
+      },
+      clear(id) {
+        scheduled.delete(id);
+      },
+    },
+    size: () => scheduled.size,
+    async runNext() {
+      const first = scheduled.entries().next();
+      if (first.done) throw new Error('no scheduled restart timer');
+      const [id, entry] = first.value;
+      scheduled.delete(id);
+      entry.callback();
+      await Promise.resolve();
+      await Promise.resolve();
+    },
+  };
+}
+
+test('a busy restart is deferred and executes automatically once live work finishes', async () => {
   const events = [];
   let active = { interrupting: 2 };
+  let clock = 1_000;
+  const manual = manualTimers();
   const coordinator = createRestartCoordinator({
     activeWork: async () => active,
     context,
     teardown: () => events.push('teardown'),
+    pollIntervalMs: 500,
+    deferTimeoutMs: 5_000,
+    now: () => clock,
+    timers: manual.timers,
   });
 
-  await assert.rejects(coordinator.request(async () => { events.push('ack'); }), RestartBusyError);
-  assert.deepEqual(events, [], 'a busy refusal acknowledges nothing and tears nothing down');
-  assert.equal(coordinator.accepted(), false, 'a refusal is not a restart claim');
-  assert.equal(new RestartBusyError().message, RESTART_BUSY_MESSAGE);
-  assert.match(RESTART_BUSY_MESSAGE, /nothing was restarted/i, 'the fixed reason carries the no-effect guarantee');
-  assert.doesNotMatch(RESTART_BUSY_MESSAGE, /chat|conversation|task \d/, 'no chat or task identifier is named');
+  const first = await coordinator.request(async (outcome) => { events.push(`ack:${outcome.status}`); });
+  assert.equal(first.status, 'deferred');
+  assert.equal(first.activeTasks, 2);
+  assert.equal(first.alreadyPending, undefined);
+  assert.deepEqual(events, ['ack:deferred'], 'a deferred restart acknowledges once and does not tear down yet');
+  assert.equal(coordinator.accepted(), false, 'a deferred restart is not tearing down yet');
+  assert.equal(coordinator.state().status, 'deferred');
+  assert.equal(manual.size(), 1, 'a single bounded poll timer is armed');
 
-  // The same host gate may restart once the work settled: a refusal is not latched.
+  // A second request while deferred reports alreadyPending without arming a second timer or tearing down.
+  const second = await coordinator.request(async (outcome) => { events.push(`ack2:${outcome.status}:${outcome.alreadyPending}`); });
+  assert.equal(second.status, 'deferred');
+  assert.equal(second.alreadyPending, true);
+  assert.equal(manual.size(), 1);
+  assert.equal(coordinator.accepted(), false);
+
+  // Poll while still busy: stays deferred and updates active count.
+  clock += 500;
+  active = { interrupting: 1 };
+  await manual.runNext();
+  assert.equal(coordinator.state().status, 'deferred');
+  assert.equal(coordinator.state().activeTasks, 1);
+  assert.equal(coordinator.accepted(), false);
+
+  // Live work finishes: next poll executes teardown automatically without manual retry.
+  clock += 500;
+  active = { interrupting: 0 };
+  await manual.runNext();
+  assert.deepEqual(events, ['ack:deferred', 'ack2:deferred:true', 'teardown']);
+  assert.equal(coordinator.accepted(), true);
+  assert.equal(coordinator.state().status, 'restarting');
+  assert.equal(manual.size(), 0);
+
+  // A request after teardown started refuses without another ack or teardown.
+  await assert.rejects(coordinator.request(async () => { events.push('again'); }), /already in progress/);
+  assert.deepEqual(events, ['ack:deferred', 'ack2:deferred:true', 'teardown']);
+});
+
+test('a deferred restart can be cancelled cleanly and re-requested later', async () => {
+  const events = [];
+  const ended = [];
+  let active = { interrupting: 1 };
+  let clock = 1_000;
+  const manual = manualTimers();
+  const coordinator = createRestartCoordinator({
+    activeWork: async () => active,
+    context,
+    teardown: () => events.push('teardown'),
+    pollIntervalMs: 500,
+    deferTimeoutMs: 5_000,
+    now: () => clock,
+    timers: manual.timers,
+  });
+  coordinator.onDeferredEnd((end) => ended.push(end));
+
+  assert.equal(coordinator.cancel(), false, 'cancelling when idle is a no-op');
+  const deferredOutcome = await coordinator.request();
+  assert.equal(deferredOutcome.status, 'deferred');
+  assert.equal(manual.size(), 1);
+
+  assert.equal(coordinator.cancel(), true, 'cancelling a deferred restart succeeds');
+  assert.equal(manual.size(), 0, 'cancellation clears the poll timer');
+  assert.equal(coordinator.state().status, 'idle');
+  assert.equal(coordinator.accepted(), false);
+  assert.deepEqual(ended, [{ reason: 'cancelled' }]);
+  assert.deepEqual(events, [], 'cancellation tears nothing down');
+
+  // Once work finishes, a fresh /restart executes immediately.
+  active = { interrupting: 0 };
+  const immediate = await coordinator.request(async () => { events.push('ack'); });
+  assert.equal(immediate.status, 'restarting');
+  assert.deepEqual(events, ['ack', 'teardown']);
+  assert.equal(coordinator.accepted(), true);
+});
+
+test('a deferred restart expires cleanly when live work exceeds the timeout bound', async () => {
+  const events = [];
+  const ended = [];
+  let active = { interrupting: 2 };
+  let clock = 1_000;
+  const manual = manualTimers();
+  const coordinator = createRestartCoordinator({
+    activeWork: async () => active,
+    context,
+    teardown: () => events.push('teardown'),
+    pollIntervalMs: 500,
+    deferTimeoutMs: 1_000,
+    now: () => clock,
+    timers: manual.timers,
+  });
+  coordinator.onDeferredEnd((end) => ended.push(end));
+
+  const outcome = await coordinator.request();
+  assert.equal(outcome.status, 'deferred');
+  clock += 500;
+  await manual.runNext();
+  assert.equal(coordinator.state().status, 'deferred');
+
+  clock += 500;
+  await manual.runNext();
+  assert.equal(coordinator.state().status, 'idle');
+  assert.equal(coordinator.accepted(), false);
+  assert.equal(manual.size(), 0);
+  assert.deepEqual(events, [], 'an expired deferred restart tears nothing down');
+  assert.deepEqual(ended, [{ reason: 'expired', activeTasks: 2, timeoutMs: 1_000 }]);
+  assert.match(renderRestartExpiredMessage(2, 1_000), /2 active tasks still active.*nothing was restarted/i);
+
+  // Expiry leaves the coordinator reusable once work finishes.
   active = { interrupting: 0 };
   await coordinator.request(async () => { events.push('ack'); });
-  assert.deepEqual(events, ['ack', 'teardown'], 'the acknowledgement is flushed before the teardown');
-  assert.equal(coordinator.accepted(), true);
-
-  // A second request while the first is stopping the gateway refuses without another ack or teardown.
-  await assert.rejects(coordinator.request(async () => { events.push('again'); }), /already in progress/);
   assert.deepEqual(events, ['ack', 'teardown']);
+  assert.equal(coordinator.accepted(), true);
 });
 
 test('concurrent restart checks do not acknowledge or tear down twice', { timeout: 5_000 }, async () => {
@@ -214,9 +352,11 @@ test('a live generation blocks a restart, an armed timer does not, and idle succ
     activeWork: (ctx) => store.gateway.activeWork(ctx),
     context,
     teardown: () => events.push('teardown'),
+    pollIntervalMs: 25,
   });
+  t.after(() => coordinator.dispose());
 
-  // One generation is genuinely in flight: the restart would cut into it.
+  // One generation is genuinely in flight: the restart defers rather than interrupting or bouncing.
   const submission = await origin.submit({ type: 'input', content: 'hold this turn' }, context);
   await waitFor(() => store.calls.includes('hold this turn'), 'the held generation');
   await entered.promise;
@@ -229,9 +369,12 @@ test('a live generation blocks a restart, an armed timer does not, and idle succ
   assert.equal(JSON.stringify(busyStatus).includes('hold this turn'), false,
     'the status carries a count, never the turn text');
 
-  await assert.rejects(coordinator.request(async () => { events.push('ack'); }), RestartBusyError);
-  assert.deepEqual(events, [], 'a busy refusal claims no restart');
+  const deferredOutcome = await coordinator.request(async (outcome) => { events.push(`ack:${outcome.status}`); });
+  assert.equal(deferredOutcome.status, 'deferred');
+  assert.deepEqual(events, ['ack:deferred'], 'deferred restart acknowledges without tearing down');
   assert.equal(coordinator.accepted(), false);
+  // Cancel so we can also verify armed cron timer behavior before letting a restart execute.
+  assert.equal(coordinator.cancel(), true);
 
   // Idle again: nothing is active and the same gate may restart.
   release.resolve();
@@ -258,12 +401,12 @@ test('a live generation blocks a restart, an armed timer does not, and idle succ
   assert.doesNotMatch(renderBackgroundStatus(timerStatus).join('\n'), /^Restart:/m);
 
   await coordinator.request(async () => { events.push('ack'); });
-  assert.deepEqual(events, ['ack', 'teardown'], 'an armed timer does not block the restart');
+  assert.deepEqual(events, ['ack:deferred', 'ack', 'teardown'], 'an armed timer does not block the restart');
   assert.equal(coordinator.accepted(), true);
   assert.equal(store.calls.includes('deliver the reminder'), false, 'nothing fired a model call');
 });
 
-test('the local CLI /restart prints the fixed refusal and restarts once the work is done', { timeout: 60_000 }, async (t) => {
+test('the local CLI /restart defers while live work runs, supports /restart cancel, and executes automatically when work finishes', { timeout: 60_000 }, async (t) => {
   const entered = deferred();
   const release = deferred();
   const store = await syntheticGateway('socket', async (_request, options) => {
@@ -286,6 +429,7 @@ test('the local CLI /restart prints the fixed refusal and restarts once the work
     activeWork: (ctx) => store.gateway.activeWork(ctx),
     context,
     teardown: () => events.push('teardown'),
+    pollIntervalMs: 25,
   });
   const server = await serveLocalGateway({
     socketPath,
@@ -294,10 +438,15 @@ test('the local CLI /restart prints the fixed refusal and restarts once the work
     tools: ['read', 'write', 'edit'],
     contextRefresh: false,
     presets: false,
-    restart: { supported: true, request: (acknowledge) => coordinator.request(acknowledge) },
+    restart: {
+      supported: true,
+      request: (acknowledge) => coordinator.request(acknowledge),
+      cancel: () => coordinator.cancel(),
+    },
   });
   const client = await connectLocalGateway({ socketPath, conversation: 'restart-busy', context });
   t.after(() => cleanup(store, async () => {
+    coordinator.dispose();
     release.resolve();
     await client.close();
     await server.close();
@@ -307,32 +456,34 @@ test('the local CLI /restart prints the fixed refusal and restarts once the work
   const submission = await origin.submit({ type: 'input', content: 'hold this turn' }, context);
   await entered.promise;
 
-  const refused = outputCapture();
+  // First: /restart defers without bouncing or disconnecting; /restart cancel cancels it cleanly.
+  const cancelled = outputCapture();
+  await runTerminalConversation(client, context, {
+    input: (async function* () { yield '/restart'; yield '/restart cancel'; yield '/restart cancel'; })(),
+    output: cancelled.output,
+    restart: (opts) => client.restart(context, opts),
+  });
+  assert.match(cancelled.text(), /Restart scheduled: waiting for 1 active task to finish before restarting/);
+  assert.match(cancelled.text(), new RegExp(RESTART_CANCELLED_MESSAGE.replace('.', '\\.')));
+  assert.match(cancelled.text(), new RegExp(RESTART_NOTHING_TO_CANCEL.replace('.', '\\.')));
+  assert.deepEqual(events, [], 'cancelled deferred restart tore nothing down');
+  assert.equal(coordinator.accepted(), false);
+
+  // Second: /restart defers, and when the live turn completes it tears down automatically without manual retry.
+  const scheduled = outputCapture();
   await runTerminalConversation(client, context, {
     input: (async function* () { yield '/restart'; })(),
-    output: refused.output,
-    restart: () => client.restart(context),
+    output: scheduled.output,
+    restart: (opts) => client.restart(context, opts),
   });
-  assert.match(refused.text(), /Gateway restart refused: live work would be interrupted/);
-  assert.match(refused.text(), /nothing was restarted/i, 'the refusal carries the no-effect guarantee');
-  assert.doesNotMatch(refused.text(), /Gateway restarting/, 'no restart is claimed');
-  assert.deepEqual(events, [], 'the refusal tore nothing down');
+  assert.equal(scheduled.text().trim(), renderRestartDeferredMessage(1));
+  assert.deepEqual(events, [], 'still waiting while the generation is live');
   assert.equal(coordinator.accepted(), false);
-  assert.equal((await store.gateway.harness.inspect(context)).scheduling, 'running',
-    'the gateway is still serving after the refusal');
 
   release.resolve();
   assert.equal((await submission.wait(context)).status, 'done');
   await origin.waitForIdle(context);
-  await waitFor(async () => (await store.gateway.activeWork(context)).interrupting === 0, 'idle active work');
-
-  const accepted = outputCapture();
-  await runTerminalConversation(client, context, {
-    input: (async function* () { yield '/restart'; })(),
-    output: accepted.output,
-    restart: () => client.restart(context),
-  });
-  assert.match(accepted.text(), /Restarting; disconnecting\./);
-  assert.deepEqual(events, ['teardown'], 'the accepted restart tears down exactly once');
+  await waitFor(() => events.includes('teardown'), 'deferred restart executes automatically after live work finishes');
+  assert.deepEqual(events, ['teardown'], 'teardown runs exactly once');
   assert.equal(coordinator.accepted(), true);
 });

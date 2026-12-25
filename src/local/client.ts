@@ -43,6 +43,7 @@ import type {
 } from "../terminal/conversation.js";
 import {
   LOCAL_PROTOCOL_LIMITS,
+  type LocalRestartResult,
   LOCAL_RESULT_CHECKS,
   LocalGatewayError,
   asObject,
@@ -131,7 +132,7 @@ export interface LocalSessionClient extends TerminalConversation, LocalOperatorC
   readonly mcp: boolean;
   /** True only when the owner host supports whole-gateway process replacement. */
   readonly restartSupported: boolean;
-  restart(context: Context): Promise<void>;
+  restart(context: Context, options?: { readonly cancel?: boolean }): Promise<LocalRestartResult>;
   listModels(context: Context): Promise<GatewayModelList>;
   selectModel(selection: GatewayModelSelectionRequest, context: Context): Promise<GatewayModelSelection>;
   selectModelPreset(name: string, context: Context): Promise<GatewayModelSelection>;
@@ -463,9 +464,9 @@ class LocalGatewayConnection implements LocalAcpSessionClient {
     if (result.status === "busy") throw new RemoteConversationBusy("conversation is busy");
   }
 
-  async restart(context: Context): Promise<void> {
+  async restart(context: Context, options?: { readonly cancel?: boolean }): Promise<LocalRestartResult> {
     if (!this.restartSupported) throw new Error("gateway restart is unavailable");
-    await this.call("restart", {}, context);
+    return this.call("restart", options?.cancel === true ? { cancel: true } : {}, context);
   }
 
   listModels(context: Context): Promise<GatewayModelList> {

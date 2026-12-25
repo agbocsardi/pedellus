@@ -19,7 +19,16 @@ import { renderMemoryDigestStart, renderMemoryDigestStatus } from "../history/me
 import type { OwnerInputContent } from "../history/idle-rollover.js";
 import type { McpCallbackResult } from "../mcp/admin.js";
 import { boundedLabel } from "../media/outbound.js";
-import { RESTART_BUSY_MESSAGE, RestartBusyError } from "../restart.js";
+import {
+  renderRestartDeferredMessage,
+  renderRestartExpiredMessage,
+  RESTART_ALREADY_SCHEDULED_MESSAGE,
+  RESTART_BUSY_MESSAGE,
+  RESTART_CANCELLED_MESSAGE,
+  RESTART_NOTHING_TO_CANCEL,
+  RestartBusyError,
+  type RestartRequestOutcome,
+} from "../restart.js";
 import type { GatewayModelList } from "../runtime.js";
 import {
   projectConversationStatus,
@@ -51,7 +60,7 @@ export const CONTROL_ACK: Readonly<Record<ChannelMutation, string>> = Object.fre
   new: "Context reset.",
   abort: "Idle. Queue cleared.",
   model: "Model selected.",
-  restart: "Restart requested; checking active work.",
+  restart: "Restarting gateway.",
   digest: "Digest requested.",
 });
 
@@ -569,17 +578,30 @@ export function admitOwedRestartNotices<R>(
   return remaining;
 }
 
+/** Outcome of asking the host for a restart, used by the control coordinator to emit one notice. */
+export type RestartRequestSettlement =
+  | { readonly kind: "restarting" }
+  | { readonly kind: "deferred"; readonly text: string }
+  | { readonly kind: "refused"; readonly text: string; readonly busy: boolean };
+
 /**
- * The one host restart request of an adapter lifetime. A busy refusal is a known no-effect, so a
- * later `restart` may ask again; any other refusal latches, and further commands get a fixed
- * refusal instead of asking again. Every refusal is reported through `onRefused` with the text the
- * requesting scopes are owed.
+ * The one host restart controller of an adapter lifetime.
+ *
+ * - Idle host -> immediate restart (`restarting`); subsequent `/restart` gets `RESTART_ALREADY_REQUESTED`.
+ * - Busy host -> deferred restart (`deferred`); subsequent `/restart` gets `RESTART_ALREADY_SCHEDULED_MESSAGE`,
+ *   `/restart cancel` cancels it, and expiry/external cancellation notifies the owed scopes once.
+ * - Busy refusal from a legacy host -> resets to idle so the owner may retry.
+ * - Non-busy host refusal -> latches `failed`.
  */
 export interface RestartRequester {
   /** The fixed refusal for a new `restart` command, or `undefined` when it may be admitted. */
   admissionRefusal(): string | undefined;
-  /** Ask the host, at most once until a busy refusal re-opens it. */
-  request(): void;
+  /** Ask the host and return the single authoritative settlement for the requesting command's notice. */
+  request(acknowledge?: (outcome: RestartRequestOutcome) => Promise<void>): Promise<RestartRequestSettlement>;
+  /** Cancel a pending deferred restart from this channel. Returns the single authoritative notice text. */
+  cancel(): string;
+  /** Unsubscribe from host deferred-restart events on adapter shutdown. */
+  dispose(): void;
 }
 
 export function createRestartRequester(
@@ -587,36 +609,81 @@ export function createRestartRequester(
   options: {
     /** Channel name for the operator warning, such as `Telegram`. */
     readonly label: string;
-    onRefused(text: string, busy: boolean): void;
+    /** Clear owed restart confirmations without emitting a notice (refusal or local cancel already answers). */
+    onClearOwed(): void;
+    /** Clear owed restart confirmations and emit one notice (deferred expiry or external cancellation). */
+    onDeferredNotice(text: string): void;
     readonly warn?: (message: string) => void;
   },
 ): RestartRequester {
-  let requested = false;
-  let failed = false;
+  let phase: "idle" | "deferred" | "restarting" | "failed" = "idle";
+  let cancellingLocally = false;
   const warn = options.warn ?? ((message: string) => console.warn(message));
+
+  const unsubscribe = host?.onDeferredEnd?.((end) => {
+    phase = "idle";
+    if (cancellingLocally) return;
+    const text = end.reason === "cancelled"
+      ? RESTART_CANCELLED_MESSAGE
+      : renderRestartExpiredMessage(end.activeTasks, end.timeoutMs);
+    if (end.reason === "expired") {
+      warn(`${options.label} scheduled /restart expired while live work was still active; the gateway keeps running.`);
+    }
+    options.onDeferredNotice(text);
+  });
+
   return {
     admissionRefusal() {
-      if (!requested) return undefined;
-      return failed ? RESTART_REQUEST_FAILED : RESTART_ALREADY_REQUESTED;
+      if (phase === "idle") return undefined;
+      if (phase === "deferred") return RESTART_ALREADY_SCHEDULED_MESSAGE;
+      return phase === "failed" ? RESTART_REQUEST_FAILED : RESTART_ALREADY_REQUESTED;
     },
-    request() {
-      if (requested || host === undefined || !host.supported) return;
-      requested = true;
-      let started: Promise<void>;
-      try {
-        started = Promise.resolve(host.request());
-      } catch (error) {
-        started = Promise.reject(error);
+    async request(acknowledge) {
+      if (host === undefined || !host.supported) {
+        return { kind: "refused", text: RESTART_UNAVAILABLE_HOST, busy: false };
       }
-      void started.catch((error: unknown) => {
+      if (phase === "deferred") return { kind: "deferred", text: RESTART_ALREADY_SCHEDULED_MESSAGE };
+      if (phase === "restarting") return { kind: "restarting" };
+      if (phase === "failed") return { kind: "refused", text: RESTART_REQUEST_FAILED, busy: false };
+      phase = "restarting";
+      try {
+        const outcome = await host.request(acknowledge);
+        if (outcome?.status === "deferred") {
+          phase = "deferred";
+          return {
+            kind: "deferred",
+            text: outcome.alreadyPending
+              ? RESTART_ALREADY_SCHEDULED_MESSAGE
+              : renderRestartDeferredMessage(outcome.activeTasks),
+          };
+        }
+        return { kind: "restarting" };
+      } catch (error: unknown) {
         const busy = error instanceof RestartBusyError;
-        failed = !busy;
-        if (busy) requested = false;
+        phase = busy ? "idle" : "failed";
         warn(busy
           ? `${options.label} /restart was refused while live work is active; the gateway keeps running.`
           : `${options.label} /restart request was refused by the host; the gateway keeps running.`);
-        options.onRefused(busy ? RESTART_BUSY_MESSAGE : RESTART_FAILED, busy);
-      });
+        options.onClearOwed();
+        return { kind: "refused", text: busy ? RESTART_BUSY_MESSAGE : RESTART_FAILED, busy };
+      }
+    },
+    cancel() {
+      if (host?.cancel === undefined) return RESTART_NOTHING_TO_CANCEL;
+      cancellingLocally = true;
+      let cancelled = false;
+      try {
+        cancelled = host.cancel();
+      } finally {
+        cancellingLocally = false;
+      }
+      if (!cancelled) return RESTART_NOTHING_TO_CANCEL;
+      phase = "idle";
+      options.onClearOwed();
+      return RESTART_CANCELLED_MESSAGE;
+    },
+    dispose() {
+      unsubscribe?.();
     },
   };
 }
@@ -692,7 +759,9 @@ export interface ControlCoordinatorOptions<Key, Scope, R extends ControlRecord<K
   /** The native effect, normally {@link executeChannelControl}. */
   execute(record: R): Promise<ControlOutcome>;
   /** Ask the host to replace the process (normally {@link RestartRequester.request}). */
-  requestRestart(): void;
+  requestRestart(
+    acknowledge?: (outcome: RestartRequestOutcome) => Promise<void>,
+  ): void | Promise<RestartRequestSettlement | void>;
   /** A native or storage failure: the record stays admitted and a reopen reports it. */
   onFatal(error: unknown): void;
   /** Dispatch pending deliveries again (notices, other scopes). */
@@ -819,15 +888,43 @@ export function createControlCoordinator<Key, Scope, R extends ControlRecord<Key
       return;
     }
     ack.value = "applied";
+    const defaultAck = outcome.text ?? CONTROL_ACK[record.command];
+    if (outcome.requestRestart === true) {
+      let ackPublished = false;
+      const publishAck = async (text: string): Promise<void> => {
+        if (ackPublished) return;
+        ackPublished = true;
+        try {
+          if (late) await ledger.publishLate(record, text);
+          else await ledger.release(record.key, text);
+        } catch {
+          // A failed release leaves the held notice for the next open to report; the command is done.
+        }
+        if (options.active()) options.drain();
+      };
+      const settlement = await Promise.resolve(
+        options.requestRestart((hostOutcome) => publishAck(
+          hostOutcome.status === "deferred"
+            ? (hostOutcome.alreadyPending
+                ? RESTART_ALREADY_SCHEDULED_MESSAGE
+                : renderRestartDeferredMessage(hostOutcome.activeTasks))
+            : defaultAck,
+        )),
+      ).catch(() => undefined);
+      if (!ackPublished) {
+        const finalText = settlement !== null && typeof settlement === "object" && "kind" in settlement &&
+          settlement.kind !== "restarting"
+          ? settlement.text
+          : defaultAck;
+        await publishAck(finalText);
+      }
+      return;
+    }
     try {
-      if (late) await ledger.publishLate(record, outcome.text ?? CONTROL_ACK[record.command]);
+      if (late) await ledger.publishLate(record, defaultAck);
       else await ledger.release(record.key, outcome.text);
     } catch {
       // A failed release leaves the held notice for the next open to report; the command is done.
-    } finally {
-      // The record and acknowledgement are durable first; the host owns the replacement and is
-      // still asked when the acknowledgement commit itself failed.
-      if (outcome.requestRestart === true) options.requestRestart();
     }
   };
 

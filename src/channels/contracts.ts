@@ -25,6 +25,7 @@ import { conversationCommandNames, type ConversationSurface } from "../help/comm
 import type { OwnerInputContent } from "../history/idle-rollover.js";
 import type { McpSurfaceRegistry } from "../mcp/surface.js";
 import type { AskSurfaceRegistry } from "../questions/surface.js";
+import type { RestartDeferredEnd, RestartRequestOutcome } from "../restart.js";
 import type {
   GatewayMcpAdmin,
   GatewayMemoryDigest,
@@ -91,8 +92,15 @@ export interface HostRestartController {
   readonly supported: boolean;
   /** Fixed host-owned refusal used when `supported` is false; never user, model or provider input. */
   readonly unavailable?: string;
-  /** Called at most once per accepted request, only after its acknowledgement is durable. */
-  request(): Promise<void>;
+  /**
+   * Ask the host to replace the process, optionally flushing an acknowledgement before teardown.
+   * May return `void` (legacy immediate host) or a `RestartRequestOutcome` (`restarting` or `deferred`).
+   */
+  request(acknowledge?: (outcome: RestartRequestOutcome) => Promise<void>): Promise<void | RestartRequestOutcome>;
+  /** Cancel a pending deferred restart; returns `true` when one was pending and cancelled. */
+  cancel?(): boolean;
+  /** Subscribe to deferred-restart end events (`cancelled` or `expired`). */
+  onDeferredEnd?(listener: (end: RestartDeferredEnd) => void): () => void;
 }
 
 /** Which optional host operations a channel may advertise and apply, resolved once at start. */

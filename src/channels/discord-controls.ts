@@ -9,6 +9,7 @@
  * before it are placed ahead of it through the channel's shared submission order.
  */
 import type { Draft } from "@earendil-works/chord";
+import { withoutAbortSignal } from "@earendil-works/chord/context";
 import {
   DIGEST_UNAVAILABLE_HOST,
   MCP_UNAVAILABLE_HOST,
@@ -127,6 +128,8 @@ export interface DiscordControls {
   recoverInterrupted(): Promise<number>;
   /** Confirm a restart this store recorded that the process this one replaced requested. */
   confirmRestartLive(): Promise<void>;
+  /** Unsubscribe from host deferred-restart events on shutdown. */
+  dispose(): void;
 }
 
 export function createDiscordControls(
@@ -299,11 +302,16 @@ export function createDiscordControls(
    */
   const restartRequester = createRestartRequester(options.restart, {
     label: "Discord",
-    onRefused(text) {
+    onClearOwed() {
+      void session.state.mutate((doc) => {
+        delete doc.restart;
+      }, withoutAbortSignal(session.adapterContext)).catch(() => undefined);
+    },
+    onDeferredNotice(text) {
       void session.state.mutate((doc) => {
         admitRestartNotices(doc, text);
         delete doc.restart;
-      }, session.adapterContext).then(() => {
+      }, withoutAbortSignal(session.adapterContext)).then(() => {
         if (session.lifecycle.active()) deps.drain();
       }).catch(() => undefined);
     },
@@ -341,7 +349,7 @@ export function createDiscordControls(
     },
     order: session.order,
     execute: (record) => executeChannelControl(session.gateway, record, session.adapterContext, RENDER),
-    requestRestart: () => restartRequester.request(),
+    requestRestart: (acknowledge) => restartRequester.request(acknowledge),
     onFatal: (error) => deps.onFatal(error),
     drain: deps.drain,
     active: () => session.lifecycle.active(),
@@ -431,6 +439,10 @@ export function createDiscordControls(
         return;
       }
       if (parsed.args !== "") {
+        if (parsed.args.trim().toLowerCase() === "cancel") {
+          await admitNotice(target.key, target, restartRequester.cancel());
+          return;
+        }
         await admitNotice(target.key, target, usageNotice("restart"));
         return;
       }
@@ -594,6 +606,9 @@ export function createDiscordControls(
         if (remaining.length > 0) doc.restart = remaining;
         else delete doc.restart;
       }, session.adapterContext);
+    },
+    dispose() {
+      restartRequester.dispose();
     },
   };
 }

@@ -649,6 +649,7 @@ export async function runDiscord(
     await aborted(signal);
   } finally {
     lifecycle.stopping = true;
+    controls.dispose();
     // Stop accepting events, then abort and drain already-admitted ingress
     // before taking the active-task snapshot or closing the transport/store.
     unsubscribeMessage?.();

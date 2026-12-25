@@ -384,7 +384,8 @@ published once:
 - the native call returns: "Context reset.", "Idle. Queue cleared.",
   "Model set to preset <name>: <provider>/<model> (thinking: <level>) for this
   chat." (or "…the configured default preset…"), a short `/digest` admission, or
-  "Restart requested; checking active work.";
+  "Restarting gateway." (or, when live work is active, a single scheduled-restart notice
+  that waits for active work to finish and supports `/restart cancel`);
 - the native call proved that nothing changed (`/new` or `/model` on a busy chat,
   whether the host reports `busy` or throws `ConversationBusy`, an unknown or
   unavailable preset, a legacy direct config): the acknowledgement

@@ -48,7 +48,14 @@ import { CRON_OPERATOR_LIMITS, CronOperatorInputError, type CronOperator } from 
 import { CRON_INSPECT_LIMITS, CRON_INSPECT_SECTIONS, type CronInspectSection } from "../automation/cron-inspect.js";
 import { MAX_DATE_MS } from "../automation/cron-schedule.js";
 import { LocalEventInputError, parseLocalEventInput, type NormalizedLocalEvent } from "../automation/events.js";
-import { RestartBusyError } from "../restart.js";
+import {
+  renderRestartDeferredMessage,
+  RESTART_ALREADY_SCHEDULED_MESSAGE,
+  RESTART_CANCELLED_MESSAGE,
+  RESTART_NOTHING_TO_CANCEL,
+  RestartBusyError,
+  type RestartRequestOutcome,
+} from "../restart.js";
 import type { FollowUpMode } from "../config.js";
 import {
   inProcessTerminalConversation,
@@ -130,7 +137,8 @@ export interface LocalGatewayHostOptions {
   /** Host-owned process replacement; acknowledge the request before tearing down connections. */
   readonly restart?: {
     readonly supported: boolean;
-    request(acknowledge: () => Promise<void>): Promise<void>;
+    request(acknowledge: (outcome: RestartRequestOutcome) => Promise<void>): Promise<void | RestartRequestOutcome>;
+    cancel?(): boolean;
   };
 }
 
@@ -535,20 +543,56 @@ class LocalConnection {
     },
     reset: async (_raw, { sessionKey }) => this.options.gateway.resetSession(sessionKey, this.scope.context),
     restart: async (raw, { requestId }) => {
-      emptyParams(raw);
+      const params = optionalParams(raw, ["cancel"]);
+      if (params.cancel !== undefined && typeof params.cancel !== "boolean") {
+        throw new LocalRequestError("invalid", "cancel must be a boolean");
+      }
       if (!this.options.restart?.supported) {
         throw new LocalRequestError("unavailable", "gateway process restart is unavailable on this host");
       }
+      if (params.cancel === true) {
+        const cancelled = this.options.restart.cancel?.() === true;
+        const result = {
+          status: cancelled ? "cancelled" : "idle",
+          message: cancelled ? RESTART_CANCELLED_MESSAGE : RESTART_NOTHING_TO_CANCEL,
+        } as const;
+        this.send({ id: requestId, result });
+        return result;
+      }
+      let sent = false;
+      const sendReply = (result: Record<string, unknown>) => new Promise<void>((resolveSent, rejectSent) => {
+        sent = true;
+        const queued = this.send({ id: requestId, result }, (error) => {
+          if (error) rejectSent(error);
+          else resolveSent();
+        });
+        if (!queued) rejectSent(new Error("the local attachment is no longer connected"));
+      });
       try {
         // The acknowledgement goes through the same bounded `send` as every reply, and the host
         // waits for it to flush before tearing this connection down.
-        await this.options.restart.request(() => new Promise<void>((resolveSent, rejectSent) => {
-          const queued = this.send({ id: requestId, result: {} }, (error) => {
-            if (error) rejectSent(error);
-            else resolveSent();
-          });
-          if (!queued) rejectSent(new Error("the local attachment is no longer connected"));
-        }));
+        const outcome = await this.options.restart.request((hostOutcome) => sendReply(
+          hostOutcome.status === "deferred"
+            ? {
+                status: "deferred",
+                activeTasks: hostOutcome.activeTasks,
+                message: hostOutcome.alreadyPending
+                  ? RESTART_ALREADY_SCHEDULED_MESSAGE
+                  : renderRestartDeferredMessage(hostOutcome.activeTasks),
+              }
+            : { status: "restarting" },
+        ));
+        if (!sent) {
+          await sendReply(outcome?.status === "deferred"
+            ? {
+                status: "deferred",
+                activeTasks: outcome.activeTasks,
+                message: outcome.alreadyPending
+                  ? RESTART_ALREADY_SCHEDULED_MESSAGE
+                  : renderRestartDeferredMessage(outcome.activeTasks),
+              }
+            : { status: "restarting" });
+        }
       } catch (error) {
         // A busy refusal is a known no-effect before any acknowledgement; the terminal prints its
         // fixed reason instead of the generic protocol failure.

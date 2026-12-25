@@ -485,6 +485,11 @@ export function createTelegramIngress(options: TelegramIngressOptions): Telegram
         return;
       }
       if (parsed.args) {
+        if (parsed.args.trim().toLowerCase() === "cancel") {
+          await admitMessageNotice(update, message, sessionKey, restart.cancel());
+          delivery.drain();
+          return;
+        }
         await admitMessageNotice(update, message, sessionKey, usageNotice("restart"));
         delivery.drain();
         return;

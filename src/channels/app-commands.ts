@@ -103,6 +103,8 @@ export interface AppCommandsOptions {
   readonly controls: ControlCoordinator<string, string, AppControl>;
   /** Why a `restart` cannot be admitted right now; `undefined` offers it. */
   restartRefusal(): string | undefined;
+  /** Cancel a pending deferred restart and return the single owner-facing notice text. */
+  cancelRestart(): string;
 }
 
 export function createAppCommands(options: AppCommandsOptions): AppCommands {
@@ -1049,6 +1051,7 @@ export function createAppCommands(options: AppCommandsOptions): AppCommands {
         mutation = "digest";
         break;
       case "restart": {
+        if (args.toLowerCase() === "cancel") return notice(options.cancelRestart());
         if (args !== "") return notice(usageNotice("restart"));
         const refusal = options.restartRefusal();
         if (refusal !== undefined) return notice(refusal);

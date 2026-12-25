@@ -556,7 +556,7 @@ test('hello lists the app command catalogue and control routes args to the owner
     assert.equal(device.events('divider').length, 0, 'a usage refusal reset nothing');
 
     assert.match(await lastNotice('p1', { command: 'help' }, 'help listing'), /^Controls for this thread[\s\S]*\/model \[preset\]/u);
-    assert.match(await lastNotice('p2', { command: 'help', args: 'restart' }, 'help detail'), /^Usage: \/restart\n/u);
+    assert.match(await lastNotice('p2', { command: 'help', args: 'restart' }, 'help detail'), /^Usage: \/restart \[cancel\]\n/u);
     assert.match(await lastNotice('d1', { command: 'digest', args: 'status' }, 'digest status'), /\S/u);
 
     // `new` leaves the selection alone; an archived thread gets no model event on a later hello. A thread
@@ -576,7 +576,7 @@ test('hello lists the app command catalogue and control routes args to the owner
     assert.deepEqual(latest.map((event) => [event.thread, event.preset]), [['main', 'deep'], [sideB, 'fast']]);
 
     // Restart: durable acknowledgement first, then exactly one host request; a second is not re-requested.
-    assert.equal(await lastNotice('r1', { command: 'restart' }, 'restart ack'), 'Restart requested; checking active work.');
+    assert.equal(await lastNotice('r1', { command: 'restart' }, 'restart ack'), 'Restarting gateway.');
     await until(() => requests.length === 1, 'restart requested once');
     assert.deepEqual((await appState(store.gateway)).restart, ['main']);
     assert.match(await lastNotice('r2', { command: 'restart' }, 'second restart'), /already requested/u);
@@ -3191,7 +3191,7 @@ test('a control does not prepare or resubmit an earlier input that is already pl
     // `restart` flushes the thread's earlier inputs and has no conversation effect of its own.
     device.send({ type: 'req', id: 'c1', op: 'control', command: 'restart' });
     await device.wait(() => device.events('message').some((event) =>
-      event.role === 'notice' && event.text === 'Restart requested; checking active work.'), 'restart acknowledgement');
+      event.role === 'notice' && event.text === 'Restarting gateway.'), 'restart acknowledgement');
     assert.equal(submits, 1, 'the placed input was not submitted again');
     assert.deepEqual(requests, ['restart']);
     store.gate.release();
@@ -3354,6 +3354,116 @@ test('custom avatarDir serves allowlisted sprites, sandboxed SVGs, icon override
     assert.deepEqual(Buffer.from(await iconRes.arrayBuffer()), customIcon);
     assert.equal((await fetch(`${base}/icons/icon.png`)).status, 200);
   } finally {
+    await app.stop();
+    await store.close();
+  }
+});
+
+test('app /restart defers without duplicate cards, supports /restart cancel and expiry, and executes once live work ends', { timeout: 30_000 }, async () => {
+  const {
+    createRestartCoordinator,
+    RESTART_ALREADY_SCHEDULED_MESSAGE,
+    RESTART_CANCELLED_MESSAGE,
+    RESTART_NOTHING_TO_CANCEL,
+  } = await import(new URL('../dist/restart.js', import.meta.url).href);
+  const { BACKGROUND_CONTEXT } = await import(new URL('../node_modules/@earendil-works/chord/dist/context/index.js', import.meta.url).href);
+
+  const store = await openAppStore('deferred-restart-app', {});
+  let activeTasks = 1;
+  let clock = 10_000;
+  let nextTimerId = 1;
+  const scheduledTimers = new Map();
+  const teardowns = [];
+  const coordinator = createRestartCoordinator({
+    activeWork: async () => ({ interrupting: activeTasks }),
+    context: BACKGROUND_CONTEXT,
+    teardown: () => teardowns.push('teardown'),
+    pollIntervalMs: 500,
+    deferTimeoutMs: 1_000,
+    now: () => clock,
+    timers: {
+      set(cb, ms) {
+        const id = nextTimerId++;
+        scheduledTimers.set(id, { cb, ms });
+        return id;
+      },
+      clear(id) {
+        scheduledTimers.delete(id);
+      },
+    },
+  });
+  const runNextTimer = async () => {
+    const first = scheduledTimers.entries().next();
+    if (first.done) throw new Error('no scheduled timer');
+    const [id, entry] = first.value;
+    scheduledTimers.delete(id);
+    entry.cb();
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+  const restart = {
+    supported: true,
+    request: (ack) => coordinator.request(ack),
+    cancel: () => coordinator.cancel(),
+    onDeferredEnd: (listener) => coordinator.onDeferredEnd(listener),
+  };
+  const app = startApp(store, { restart });
+  try {
+    const base = `http://127.0.0.1:${await app.port}`;
+    const device = await openDevice(base, await pairedDevice(store, base));
+    const notices = () => device.events('message').filter((event) => event.role === 'notice').map((event) => event.text);
+
+    // 1. /restart while busy emits ONE scheduled card (no premature ack, no refusal bounce).
+    device.send({ type: 'req', id: 'r-defer', op: 'control', command: 'restart' });
+    await device.wait(() => notices().length === 1, 'single deferred restart notice');
+    assert.deepEqual(notices(), [
+      'Restart scheduled: waiting for 1 active task to finish before restarting. Send /restart cancel to cancel.',
+    ]);
+    assert.deepEqual(teardowns, []);
+    assert.deepEqual((await appState(store.gateway)).restart, ['main']);
+
+    // 2. A second /restart while deferred emits ONE already-scheduled card.
+    device.send({ type: 'req', id: 'r-again', op: 'control', command: 'restart' });
+    await device.wait(() => notices().length === 2, 'single already-scheduled notice');
+    assert.equal(notices().at(-1), RESTART_ALREADY_SCHEDULED_MESSAGE);
+
+    // 3. /restart cancel emits ONE cancellation card and clears owed restart state.
+    device.send({ type: 'req', id: 'r-cancel', op: 'control', command: 'restart', args: 'cancel' });
+    await device.wait(() => notices().length === 3, 'single cancel notice');
+    assert.equal(notices().at(-1), RESTART_CANCELLED_MESSAGE);
+    await until(async () => (await appState(store.gateway)).restart === undefined, 'owed restart cleared on cancel');
+    assert.deepEqual(teardowns, []);
+
+    // 4. /restart cancel when none pending emits ONE nothing-to-cancel card.
+    device.send({ type: 'req', id: 'r-cancel-2', op: 'control', command: 'restart', args: 'cancel' });
+    await device.wait(() => notices().length === 4, 'nothing-to-cancel notice');
+    assert.equal(notices().at(-1), RESTART_NOTHING_TO_CANCEL);
+
+    // 5. Deferred restart expiry emits ONE expiry card and clears owed restart state.
+    device.send({ type: 'req', id: 'r-expire', op: 'control', command: 'restart' });
+    await device.wait(() => notices().length === 5, 'deferred notice before expiry');
+    clock += 500;
+    await runNextTimer();
+    clock += 500;
+    await runNextTimer();
+    await device.wait(() => notices().length === 6, 'single expiry notice');
+    assert.match(notices().at(-1), /^Scheduled restart expired: 1 active task still active after 1s/u);
+    await until(async () => (await appState(store.gateway)).restart === undefined, 'owed restart cleared on expiry');
+    assert.deepEqual(teardowns, []);
+
+    // 6. Deferred restart executes automatically once active work drops to 0 without manual retry.
+    device.send({ type: 'req', id: 'r-exec', op: 'control', command: 'restart' });
+    await device.wait(() => notices().length === 7, 'deferred notice before auto-exec');
+    assert.equal(notices().length, 7, 'exact 1 notice per phase, no duplicates');
+    activeTasks = 0;
+    clock += 500;
+    await runNextTimer();
+    assert.deepEqual(teardowns, ['teardown'], 'deferred restart triggers teardown automatically');
+    assert.equal(coordinator.accepted(), true);
+    assert.deepEqual((await appState(store.gateway)).restart, ['main'], 'replacement process still owes Restarted.');
+    await device.close();
+  } finally {
+    coordinator.dispose();
     await app.stop();
     await store.close();
   }

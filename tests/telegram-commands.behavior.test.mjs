@@ -1010,10 +1010,10 @@ test('/restart is requested once after the durable acknowledgement and is never 
     // The chats owed a live confirmation are durable before the process is replaced.
     assert.deepEqual(doc.restart, [{ chatId: CHAT_ID, senderId: '501' }]);
     assert.ok(doc.pending.some((item) => item.notice === true &&
-      /^Restart requested; checking active work\.$/.test(item.text)),
+      /^Restarting gateway\.$/.test(item.text)),
     'the durable acknowledgement exists before the host request');
     await until(() => transport.sent.some((entry) =>
-      /^Restart requested; checking active work\.$/.test(entry.text)), 'short acknowledgement');
+      /^Restarting gateway\.$/.test(entry.text)), 'short acknowledgement');
     await flush();
 
     releaseSecond();
@@ -1162,20 +1162,19 @@ test('a refused host restart is reported honestly and never retried', { timeout:
   let harness;
   try {
     harness = start(store, transport, { restart });
-    // The acknowledgement is the short one: the live confirmation is a separate message.
-    await until(() => transport.sent.some((entry) => /^Restart requested; checking active work\.$/.test(entry.text)),
-      'request acknowledgement');
     await until(() => calls === 1, 'one host request');
+    // The single held acknowledgement is rewritten to the refusal (no duplicate ack + refusal).
+    await until(() => transport.sent.some((entry) =>
+      /^Restart refused\. Gateway still running\.$/.test(entry.text)),
+    'refused restart reported to the requesting chat');
+    assert.equal(transport.sent.filter((entry) => /Restarting gateway|Restart requested/i.test(entry.text)).length, 0,
+      'a refused restart emits no premature restarting acknowledgement');
     await flush();
     firstRefused.resolve();
     await until(() => transport.sent.some((entry) =>
       /A restart was already requested in this gateway and the host refused it/.test(entry.text)),
     'failed request reported honestly');
     assert.equal(calls, 1, 'a refused request is not retried by a later /restart');
-    // The refusal corrects the promised confirmation: the chats that asked are told nothing was restarted.
-    await until(() => transport.sent.some((entry) =>
-      /^Restart refused\. Gateway still running\.$/.test(entry.text)),
-    'refused restart reported to the requesting chat');
     assert.ok(!transport.sent.some((entry) => /^Restarted\.$/.test(entry.text)),
       'a refused restart claims no confirmation');
     assert.equal((await stateDoc(store.gateway)).restart, undefined,
@@ -1208,10 +1207,12 @@ test('a busy host restart is refused with its fixed reason and may be retried', 
   let harness;
   try {
     harness = start(store, transport, { restart });
-    await until(() => transport.sent.some((entry) => /^Restart requested; checking active work\.$/.test(entry.text)),
-      'request acknowledgement');
     await until(() => transport.sent.some((entry) => entry.text === RESTART_BUSY_MESSAGE),
       'busy refusal reported to the requesting chat');
+    assert.equal(transport.sent.filter((entry) => entry.text === RESTART_BUSY_MESSAGE).length, 1,
+      'busy refusal is emitted once');
+    assert.equal(transport.sent.filter((entry) => /Restarting gateway|Restart requested/i.test(entry.text)).length, 0,
+      'no premature restarting ack precedes the refusal');
     assert.equal(calls, 1);
     assert.ok(!transport.sent.some((entry) => /^Restarted\.$/.test(entry.text)),
       'a busy refusal claims no confirmation');
@@ -1310,10 +1311,10 @@ test('a deferred /restart publishes its late outcome and still asks the host onc
   try {
     harness = start(store, transport, { restart, host });
     await until(() => requested.length === 1, 'host restart request after the deferred flush');
-    await until(() => transport.sent.some((entry) => /^Restart requested; checking active work\.$/.test(entry.text)),
+    await until(() => transport.sent.some((entry) => /^Restarting gateway\.$/.test(entry.text)),
       'late completion notice');
     const texts = transport.sent.map((entry) => entry.text);
-    assert.ok(texts.indexOf('Restart pending.') < texts.findIndex((text) => text.startsWith('Restart requested')),
+    assert.ok(texts.indexOf('Restart pending.') < texts.findIndex((text) => text === 'Restarting gateway.'),
       'the completion follows the still-pending wording');
     // The host was asked only once the applied record and the owed confirmation were durable.
     assert.deepEqual(requested[0].controls.map((entry) => entry.status), ['applied']);
@@ -1470,7 +1471,7 @@ test('a late control outcome never rewrites a quarantined acknowledgement; it is
   let harness;
   try {
     harness = start(store, transport, { restart, host });
-    await until(() => transport.sent.some((entry) => /^Restart requested; checking active work\.$/.test(entry.text)),
+    await until(() => transport.sent.some((entry) => /^Restarting gateway\.$/.test(entry.text)),
       'completion on its own record');
     assert.equal(failPending, false, 'the pending notice was quarantined');
     await until(() => requested.length === 1, 'host restart request');
@@ -1482,7 +1483,7 @@ test('a late control outcome never rewrites a quarantined acknowledgement; it is
     assert.equal(original.deliveryStatus, 'unknown');
     assert.equal(original.sendIntent.text, 'Restart pending.', 'its write-ahead provenance is unchanged');
     assert.deepEqual(doc.controls.map((entry) => [entry.updateId, entry.status]), [[1651, 'applied']]);
-    assert.equal(transport.sent.filter((entry) => entry.text.startsWith('Restart requested')).length, 1);
+    assert.equal(transport.sent.filter((entry) => entry.text === 'Restarting gateway.').length, 1);
     assert.equal(requested.length, 1);
   } finally {
     globalThis.fetch = mockedFetch;

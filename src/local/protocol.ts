@@ -82,6 +82,12 @@ export const LOCAL_PROTOCOL_LIMITS = Object.freeze({
 /** Fixed error codes; the message never carries dependency or path text. */
 export type LocalErrorCode = "invalid" | "busy" | "unavailable" | "failed";
 
+export type LocalRestartResult = {
+  readonly status?: "restarting" | "deferred" | "cancelled" | "idle";
+  readonly activeTasks?: number;
+  readonly message?: string;
+};
+
 export class LocalRequestError extends Error {
   override name = "LocalRequestError";
   readonly code: LocalErrorCode;
@@ -237,7 +243,7 @@ export interface LocalProtocolMethods {
   compact: { params: LocalEmpty; result: { readonly taskId: number } };
   abort: { params: LocalEmpty; result: LocalEmpty };
   reset: { params: LocalEmpty; result: GatewaySessionReset };
-  restart: { params: LocalEmpty; result: LocalEmpty };
+  restart: { params: { readonly cancel?: boolean }; result: LocalRestartResult };
   listModels: { params: LocalEmpty; result: GatewayModelList };
   selectModel: { params: { readonly selection: GatewayModelSelectionRequest }; result: GatewayModelSelection };
   selectModelPreset: { params: { readonly name: string }; result: GatewayModelSelection };
@@ -913,7 +919,7 @@ export const LOCAL_RESULT_CHECKS: { readonly [M in LocalMethod]: (value: unknown
     if (result.status !== "reset" && result.status !== "busy") unexpected("reset result");
     return result as unknown as GatewaySessionReset;
   },
-  restart: objectResult<LocalEmpty>("restart result"),
+  restart: objectResult<LocalRestartResult>("restart result"),
   listModels: objectResult<GatewayModelList>("model list"),
   selectModel: objectResult<GatewayModelSelection>("model selection"),
   selectModelPreset: objectResult<GatewayModelSelection>("model selection"),

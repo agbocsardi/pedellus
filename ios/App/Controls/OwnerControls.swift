@@ -113,8 +113,7 @@ final class OwnerControls {
             case "new":
                 return "The agent starts fresh. Earlier messages stay above a divider."
             case "restart":
-                return "The gateway restarts and this app reconnects. Anything running stops. "
-                    + "A refusal is reported in the thread."
+                return "The gateway restarts once any active work finishes, and this app reconnects."
             case "abort", "stop":
                 return "The running turn stops and messages queued behind it are withdrawn."
             default:
