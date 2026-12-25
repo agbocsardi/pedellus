@@ -30,6 +30,13 @@ extension AppModel {
         }
     }
 
+    /// Queue a projection pass for `dirty` and await its completion so callers that mutate
+    /// the outbox (retry, discard) do not drop their busy guard before the row updates.
+    func projectNow(threads dirty: Set<String>) async {
+        scheduleProjection(full: false, threads: dirty)
+        await live.refreshTask?.value
+    }
+
     private func runProjectionPass(generation: Int) async {
         while live.fullRefresh || !live.dirtyThreads.isEmpty {
             guard !Task.isCancelled, live.generation == generation else { return }

@@ -27,7 +27,7 @@ public actor DurableStore {
     /// Fail closed: after one failed write, writes are refused until the store is reopened.
     private var failed = false
 
-    private static let schemaVersion = 1
+    private static let schemaVersion = 2
 
     public init(path: String, retention: StoreRetention = .default) throws {
         guard retention.totalEvents > 0, retention.messagesPerThread > 0 else {
@@ -186,17 +186,20 @@ public actor DurableStore {
         }
     }
 
-    /// Retry one refused send: replace it with a fresh queued row under a new idempotency key,
+    /// Retry one failed send: replace it with a fresh queued row under a new idempotency key,
     /// atomically, so the two rows never both exist.
     ///
-    /// Only a row still `failed` is replaced, because refusal is the one send outcome the gateway
-    /// provably never acted on. A row written with no reply is an unknown outcome and is never
-    /// requeued under a new key, and an admitted or settled row is already the thread's own
-    /// record; both return `.stale` and write nothing.
+    /// Handles both kinds of failed sends:
+    /// - A refused send (never echoed): keeps the old text and upload ids, because the gateway
+    ///   never admitted or consumed them, and removes the failed outbox row.
+    /// - An admitted send whose turn settled `failed` (model death): only retriable when it has
+    ///   no attachments (admitted uploads are spent once), marks its durable settlement
+    ///   `superseded` so the old bubble's failure card clears cleanly instead of reverting to
+    ///   "Received by gateway" or stacking, and removes any local outbox row for the old key.
     ///
-    /// The new row keeps the old text and upload ids: a refused send never reached admission, so
-    /// the gateway has not consumed those files. The owner's draft and composer picks are not
-    /// this method's to touch, so a retry never clears what was typed since the failure.
+    /// A row written with no reply (`.sent`), an already-retried failure (`superseded`), or an
+    /// answered/aborted row returns `.stale` and writes nothing. The owner's draft and composer
+    /// picks are never touched.
     public func retrySend(
         key: String, newKey: String,
         createdAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
@@ -205,7 +208,52 @@ public actor DurableStore {
             throw StoreError.invalidArgument("key")
         }
         return try write { () -> SendRecoveryOutcome in
-            guard let failed = try loadSend(key), failed.state == .failed else { return .stale }
+            let outboxRow = try loadSend(key)
+            let settlement = try loadSettlement(key: key)
+            let echoed = try loadEchoedOwnerMessage(key: key, thread: outboxRow?.thread ?? settlement?.thread)
+
+            if let echoed {
+                // Admitted-then-failed turn: must actually be failed and not already retried.
+                let isFailed = (settlement?.outcome == .failed && settlement?.superseded == false)
+                    || (settlement == nil && outboxRow?.state == .failed)
+                guard isFailed else { return .stale }
+                // Admitted uploads are consumed once by the gateway and cannot be retried as-is.
+                guard !echoed.hasAttachments, outboxRow?.attachments?.isEmpty ?? true else { return .stale }
+                let text = outboxRow?.text ?? echoed.text
+                guard !text.isEmpty else { return .stale }
+
+                try db.run(
+                    """
+                    INSERT OR IGNORE INTO outbox(send_key, thread, text, state, created_at, attachments, failure_reason)
+                    VALUES(?, ?, ?, ?, ?, NULL, NULL)
+                    """,
+                    [.text(newKey), .text(echoed.thread), .text(text),
+                     .text(StoredSend.State.queued.rawValue), .int(createdAt)]
+                )
+                guard db.changes > 0 else { return .stale }
+                try db.run("DELETE FROM outbox WHERE send_key = ?", [.text(key)])
+                if settlement != nil {
+                    try db.run(
+                        "UPDATE settlements SET superseded = 1 WHERE thread = ? AND send_key = ?",
+                        [.text(echoed.thread), .text(key)]
+                    )
+                } else {
+                    try db.run(
+                        """
+                        INSERT INTO settlements(thread, send_key, cursor, outcome, failure_reason, superseded)
+                        VALUES(?, ?, ?, 'failed', ?, 1)
+                        ON CONFLICT(thread, send_key) DO UPDATE SET superseded = 1
+                        """,
+                        [.text(echoed.thread), .text(key), .int(echoed.cursor),
+                         Self.sqlText(outboxRow?.failureReason?.rawValue)]
+                    )
+                }
+                guard let retried = try loadSend(newKey) else { return .stale }
+                return .queued(retried)
+            }
+
+            // Un-echoed refused send: only a row still `failed` in the outbox is replaced.
+            guard let failed = outboxRow, failed.state == .failed else { return .stale }
             try db.run(
                 """
                 INSERT OR IGNORE INTO outbox(send_key, thread, text, state, created_at, attachments, failure_reason)
@@ -224,14 +272,18 @@ public actor DurableStore {
         }
     }
 
-    /// Discard one refused send from this device.
+    /// Discard one refused (un-echoed) send from this device.
     ///
-    /// Failed-only for the same reason as `retrySend(key:newKey:createdAt:)`: an uncertain or
-    /// delivered row is not this device's to drop here. Any other state (or a row already gone)
-    /// returns `.stale` and writes nothing.
+    /// Only a failed row that was never echoed into durable `messages` can be discarded here:
+    /// an echoed message already belongs to the gateway's transcript, so deleting its outbox row
+    /// would not remove the message and would falsely erase its settled state.
     public func discardSend(key: String) throws -> SendRecoveryOutcome {
         guard Wire.validId(key) else { throw StoreError.invalidArgument("key") }
         return try write { () -> SendRecoveryOutcome in
+            guard let failed = try loadSend(key), failed.state == .failed else { return .stale }
+            if try loadEchoedOwnerMessage(key: key, thread: failed.thread) != nil {
+                return .stale
+            }
             try db.run("DELETE FROM outbox WHERE send_key = ? AND state = 'failed'", [.text(key)])
             return db.changes > 0 ? .discarded : .stale
         }
@@ -342,12 +394,12 @@ public actor DurableStore {
     }
 
     /// Forget everything: a new pairing must not inherit another device's or origin's
-    /// events, cursor, outbox or drafts. The schema stays.
+    /// events, cursor, outbox, settlements or drafts. The schema stays.
     public func resetAll() throws {
         try write {
             for table in [
                 "durable_events", "messages", "message_parts", "threads", "questions", "reactions",
-                "reads", "view_marks", "outbox", "drafts",
+                "reads", "view_marks", "outbox", "drafts", "settlements",
             ] {
                 try db.run("DELETE FROM \(table)")
             }
@@ -515,6 +567,30 @@ public actor DurableStore {
         return try loadSend(key)
     }
 
+    /// Durable settlements for one thread, keyed by each owner send's idempotency key.
+    public func settlements(thread: ThreadId) throws -> [StoredSettlement] {
+        guard Wire.validThreadId(thread) else { return [] }
+        return try db.query(
+            """
+            SELECT thread, send_key, cursor, outcome, failure_reason, superseded
+            FROM settlements WHERE thread = ?
+            """,
+            [.text(thread)], Self.decodeSettlement
+        )
+    }
+
+    /// Thread of a failed send that can still be retried (either a local outbox failure or an
+    /// unsuperseded durable failed settlement). `nil` when the key is stale or not failed.
+    public func recoverableSendThread(key: String) throws -> ThreadId? {
+        guard Wire.validId(key) else { return nil }
+        if let row = try loadSend(key), row.state == .failed { return row.thread }
+        if let settlement = try loadSettlement(key: key),
+           settlement.outcome == .failed, !settlement.superseded {
+            return settlement.thread
+        }
+        return nil
+    }
+
     public func draft(thread: ThreadId) throws -> String? {
         guard Wire.validThreadId(thread) else { return nil }
         return try db.scalar("SELECT text FROM drafts WHERE thread = ?", [.text(thread)]) { $0.text(0) }
@@ -639,13 +715,51 @@ public actor DurableStore {
             CREATE TABLE IF NOT EXISTS drafts (
                 thread TEXT PRIMARY KEY NOT NULL, text TEXT NOT NULL, updated_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS settlements (
+                thread TEXT NOT NULL, send_key TEXT NOT NULL, cursor INTEGER NOT NULL,
+                outcome TEXT NOT NULL, failure_reason TEXT, superseded INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (thread, send_key)
+            );
             """
         )
-        if try db.scalar("SELECT value FROM meta WHERE key = 'schema_version'", [], { $0.int(0) }) == nil {
+        let currentVersion = try db.scalar("SELECT value FROM meta WHERE key = 'schema_version'", [], { $0.int(0) })
+        if currentVersion == nil {
             try db.run(
                 "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
                 [.text(String(schemaVersion))]
             )
+        } else if let currentVersion, currentVersion < schemaVersion {
+            try db.transaction {
+                if currentVersion < 2 {
+                    let rows = try db.query(
+                        "SELECT json FROM durable_events WHERE event = 'settled' ORDER BY cursor ASC", []
+                    ) { $0.text(0) }
+                    for text in rows {
+                        guard let data = text.data(using: .utf8),
+                              let object = try? JSON.object(data),
+                              case .settled(let settled) = DurableEvent.parse(object) else { continue }
+                        try db.run(
+                            """
+                            INSERT INTO settlements(thread, send_key, cursor, outcome, failure_reason, superseded)
+                            VALUES(?, ?, ?, ?, ?, 0)
+                            ON CONFLICT(thread, send_key) DO UPDATE SET
+                                cursor = excluded.cursor,
+                                outcome = excluded.outcome,
+                                failure_reason = excluded.failure_reason
+                            WHERE excluded.cursor >= settlements.cursor
+                            """,
+                            [
+                                .text(settled.thread), .text(settled.key), .int(settled.cursor),
+                                .text(settled.outcome.rawValue), Self.sqlText(settled.reason?.rawValue),
+                            ]
+                        )
+                    }
+                }
+                try db.run(
+                    "UPDATE meta SET value = ? WHERE key = 'schema_version'",
+                    [.text(String(schemaVersion))]
+                )
+            }
         }
     }
 
@@ -720,7 +834,9 @@ public actor DurableStore {
             try project(reaction)
         case .read(let read):
             try project(read)
-        case .settled, .divider:
+        case .settled(let settled):
+            try project(settled)
+        case .divider:
             break
         }
     }
@@ -838,6 +954,24 @@ public actor DurableStore {
         )
     }
 
+    private func project(_ event: SettledEvent) throws {
+        try db.run(
+            """
+            INSERT INTO settlements(thread, send_key, cursor, outcome, failure_reason, superseded)
+            VALUES(?, ?, ?, ?, ?, 0)
+            ON CONFLICT(thread, send_key) DO UPDATE SET
+                cursor = excluded.cursor,
+                outcome = excluded.outcome,
+                failure_reason = excluded.failure_reason
+            WHERE excluded.cursor >= settlements.cursor
+            """,
+            [
+                .text(event.thread), .text(event.key), .int(event.cursor),
+                .text(event.outcome.rawValue), Self.sqlText(event.reason?.rawValue),
+            ]
+        )
+    }
+
     /// Move the outbox row this event changes, returning the stored row when it changed.
     private func reconcileOutbox(with event: DurableEvent) throws -> StoredSend? {
         if let echo = event.userEcho {
@@ -886,10 +1020,18 @@ public actor DurableStore {
                 guard count > retention.messagesPerThread else { break }
                 // Never split a message: an incomplete split stays so a replay can complete it.
                 guard try isMessageComplete(thread: thread, id: messageId) else { continue }
+                let sendKey = try db.scalar(
+                    "SELECT send_key FROM messages WHERE thread = ? AND message_id = ?",
+                    [.text(thread), .text(messageId)]
+                ) { $0.optionalText(0) } ?? nil
                 try db.run("DELETE FROM message_parts WHERE thread = ? AND message_id = ?",
                            [.text(thread), .text(messageId)])
                 try db.run("DELETE FROM messages WHERE thread = ? AND message_id = ?",
                            [.text(thread), .text(messageId)])
+                if let sendKey {
+                    try db.run("DELETE FROM settlements WHERE thread = ? AND send_key = ?",
+                               [.text(thread), .text(sendKey)])
+                }
                 count -= 1
                 messagesDropped += 1
             }
@@ -954,6 +1096,54 @@ public actor DurableStore {
         try db.query(
             "SELECT \(Self.outboxColumns) FROM outbox WHERE send_key = ?", [.text(key)], Self.decodeSend
         ).first
+    }
+
+    private func loadSettlement(key: String) throws -> StoredSettlement? {
+        try db.query(
+            """
+            SELECT thread, send_key, cursor, outcome, failure_reason, superseded
+            FROM settlements WHERE send_key = ? ORDER BY cursor DESC LIMIT 1
+            """,
+            [.text(key)], Self.decodeSettlement
+        ).first
+    }
+
+    private func loadEchoedOwnerMessage(key: String, thread: ThreadId?) throws -> (thread: ThreadId, cursor: Int64, text: String, hasAttachments: Bool)? {
+        let sql: String
+        let args: [SQLValue]
+        if let thread {
+            sql = """
+                SELECT thread, message_id, first_cursor, attachments FROM messages
+                WHERE thread = ? AND role = 'user' AND send_key = ? LIMIT 1
+                """
+            args = [.text(thread), .text(key)]
+        } else {
+            sql = """
+                SELECT thread, message_id, first_cursor, attachments FROM messages
+                WHERE role = 'user' AND send_key = ? ORDER BY first_cursor DESC LIMIT 1
+                """
+            args = [.text(key)]
+        }
+        guard let found = try db.query(sql, args, { (
+            thread: $0.text(0), id: $0.text(1), cursor: $0.int64(2), attachments: $0.optionalText(3)
+        ) }).first else { return nil }
+        let parts = try db.query(
+            "SELECT text FROM message_parts WHERE thread = ? AND message_id = ? ORDER BY part_index ASC",
+            [.text(found.thread), .text(found.id)]
+        ) { $0.text(0) }
+        let hasAttachments = !(Self.decodeAttachments(found.attachments)?.isEmpty ?? true)
+        return (found.thread, found.cursor, parts.joined(), hasAttachments)
+    }
+
+    private static func decodeSettlement(_ row: SQLiteStatement) -> StoredSettlement {
+        StoredSettlement(
+            thread: row.text(0),
+            key: row.text(1),
+            cursor: row.int64(2),
+            outcome: SettledOutcome(rawValue: row.text(3)) ?? .failed,
+            failureReason: row.optionalText(4).flatMap(ModelFailureReason.init(rawValue:)),
+            superseded: row.int(5) != 0
+        )
     }
 
     private static let threadColumns = """

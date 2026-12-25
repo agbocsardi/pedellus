@@ -50,11 +50,15 @@ private func message(
     return wire(object)
 }
 
-private func settled(cursor: Int64, key: String, outcome: String = "answered") -> Data {
-    wire([
+private func settled(
+    cursor: Int64, key: String, outcome: String = "answered", reason: String? = nil
+) -> Data {
+    var object: [String: Any] = [
         "type": "event", "event": "settled", "cursor": cursor, "thread": "main",
         "key": key, "outcome": outcome,
-    ])
+    ]
+    if let reason { object["reason"] = reason }
+    return wire(object)
 }
 
 /// The end-of-batch marker the gateway sends after a `hello` replay: `main`'s status.
@@ -545,6 +549,68 @@ private final class SessionHarness {
     // A request the session owns is never written by the caller.
     let outcome = await h.session.request(.ack(id: "r1", cursor: 1))
     #expect(outcome == .notSent)
+
+    await h.shutdown()
+}
+
+@Test @MainActor func retryAfterModelDeathSendsOnceAndClearsFailure() async throws {
+    let h = try SessionHarness()
+    var outboxNotifications: [String] = []
+    h.session.onOutboxChange = { outboxNotifications.append($0) }
+    let channel = try await h.open()
+
+    let initial = try await h.session.enqueue(text: "try this", thread: "main")
+    let firstSend = try await h.nextFrame(channel)
+    #expect(firstSend["op"] as? String == "send")
+    #expect(firstSend["key"] as? String == initial.key)
+    channel.deliver(wire(["type": "res", "id": firstSend["id"] as? String ?? "", "ok": true, "duplicate": false]))
+    channel.deliver(message(cursor: 1, role: "user", text: "try this", id: "send:\(initial.key)", key: initial.key))
+    channel.deliver(settled(cursor: 2, key: initial.key, outcome: "failed", reason: "model"))
+
+    #expect(await h.waitFor {
+        (try? await h.store.settlements(thread: "main").first(where: { $0.key == initial.key }))?.outcome == .failed
+    })
+
+    // Discard is refused for an echoed model-death message.
+    #expect(try await h.session.discardFailedSend(key: initial.key) == .stale)
+
+    // Retry sends exactly once under a fresh key and supersedes the failed settlement.
+    let outcome = try await h.session.retryFailedSend(key: initial.key)
+    guard case .queued(let retried) = outcome else {
+        Issue.record("expected retryFailedSend to queue a new send")
+        return
+    }
+    #expect(retried.key != initial.key)
+    #expect(outboxNotifications.contains("main"))
+    #expect(try await h.store.send(key: initial.key) == nil)
+    #expect(try await h.store.recoverableSendThread(key: initial.key) == nil)
+    #expect(try await h.store.settlements(thread: "main").first(where: { $0.key == initial.key })?.superseded == true)
+    #expect(try await h.session.retryFailedSend(key: initial.key) == .stale)
+
+    // Committed durable events (cursors 1 and 2) trigger `ack` frames before the retry `send`.
+    var secondSend: [String: Any] = [:]
+    for _ in 0..<5 {
+        let frame = try await h.nextFrame(channel)
+        if frame["op"] as? String == "ack" { continue }
+        secondSend = frame
+        break
+    }
+    #expect(secondSend["op"] as? String == "send")
+    #expect(secondSend["key"] as? String == retried.key)
+    #expect(secondSend["text"] as? String == "try this")
+
+    // When the retry succeeds, only the new key settles answered and the old key stays superseded.
+    channel.deliver(wire(["type": "res", "id": secondSend["id"] as? String ?? "", "ok": true, "duplicate": false]))
+    channel.deliver(message(cursor: 3, role: "user", text: "try this", id: "send:\(retried.key)", key: retried.key))
+    channel.deliver(message(cursor: 4, role: "assistant", text: "recovered", id: "answer:4", key: retried.key))
+    channel.deliver(settled(cursor: 5, key: retried.key, outcome: "answered"))
+
+    #expect(await h.waitFor {
+        (try? await h.store.settlements(thread: "main").first(where: { $0.key == retried.key }))?.outcome == .answered
+    })
+    let finalSettlements = try await h.store.settlements(thread: "main")
+    #expect(finalSettlements.first(where: { $0.key == initial.key })?.superseded == true)
+    #expect(finalSettlements.first(where: { $0.key == retried.key })?.superseded == false)
 
     await h.shutdown()
 }

@@ -190,9 +190,12 @@ extension AppModel {
             case .read(let read):
                 applySharedRead(thread: read.thread, upTo: read.upTo)
             case .settled(let settled):
-                // The turn is over: its preview and its tool steps are no longer live.
+                // The turn is over: its preview, tool steps and transient status are no longer live.
+                // Clearing status here prevents a missed or reordered `idle` frame from leaving
+                // Retry disabled (`thinking`/`queued`) or the header stuck on `"Something went wrong"`.
                 previews.removeValue(forKey: settled.thread)
                 activities.removeValue(forKey: settled.thread)
+                statuses.removeValue(forKey: settled.thread)
             case .message(let message):
                 switch message.role {
                 case .assistant:

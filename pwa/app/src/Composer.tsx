@@ -182,6 +182,7 @@ export function Composer({
       // An id the entry already carries is frozen on it now; one that finished uploading after
       // the snapshot stays with the uploader, which the outbox pass asks before uploading again.
       for (const file of sent ?? []) if (file.uploadId) releaseUpload(file.id);
+      if (!m) return;
       if (!retryKey) setDrafts((prev) => prev[thread] === text ? { ...prev, [thread]: "" } : prev);
       // The files now live in the outbox (blob and ids), so the composer row goes.
       if (attach?.length) dropPicks(thread, attach);

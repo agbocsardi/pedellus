@@ -55,6 +55,19 @@ public struct StoredReaction: Sendable, Equatable {
     public let cursor: Int64
 }
 
+/// Durable settlement of one echoed owner send (`settled` event), projected so
+/// failure and answer state survive outbox cleanup, relaunch and cross-device replay.
+public struct StoredSettlement: Sendable, Equatable {
+    public let thread: ThreadId
+    public let key: String
+    public let cursor: Int64
+    public let outcome: SettledOutcome
+    public let failureReason: ModelFailureReason?
+    /// True once this failed send has been replaced by a retry, so its failure card
+    /// clears instead of staying stuck or stacking with later attempts.
+    public let superseded: Bool
+}
+
 /// A queued or delivered owner send. The key is the gateway's idempotency key and never
 /// changes for one send, across relaunch and reconnect.
 public struct StoredSend: Sendable, Equatable {
