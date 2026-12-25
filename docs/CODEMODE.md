@@ -105,19 +105,22 @@ run document. The QuickJS sandbox and shared worker admission defaults are:
 | Script deadline | 60 seconds (`codemode.timeoutSeconds`, 1–3600, changes it), also the maximum accepted `timeout_ms`; wall clock, nested tool calls included |
 | Model-visible output | 4,000 tokens, also the maximum accepted `max_output_tokens` |
 | Native tool output | Durable's 4 MiB / 100,000-line output limit |
-| Worker capacity | Two workers per bundle; excess admission fails fast, no waiting queue |
+| Worker capacity | Two concurrent workers per bundle (`maxWorkers: 2`); excess calls wait in a bounded FIFO queue (`maxQueued: 16`) until an active worker exits, counting queue wait against the script deadline; once full, additional calls fail fast |
 | Shutdown | Stop admission, abort active Code Mode calls, close the native sandbox and wait for actual worker exit |
 
-All Code Mode executions from one bundle share its two-worker capacity. Create
-one bundle per Harness/runtime, not one per conversation, or each instance would
-have a separate allowance. A longer `codemode.timeoutSeconds` lets one script hold a
-worker slot that much longer. Native `CodemodeSandbox`
-can settle a cancelled result before the worker exits; this adapter holds each
-slot through the native `acquireWorker()` release callback and makes `close()`
+All Code Mode executions from one bundle share its two-worker capacity and bounded
+FIFO waiting queue (`maxQueued: 16`). Create one bundle per Harness/runtime, not one
+per conversation, or each instance would have a separate allowance. A longer
+`codemode.timeoutSeconds` lets one script hold a worker slot that much longer; any
+time spent waiting in the FIFO queue is deducted from the script's overall deadline,
+and caller cancellation or host shutdown aborts queued waiters promptly. Native
+`CodemodeSandbox` can settle a cancelled result before the worker exits; this adapter
+holds each admission slot through the native `acquireWorker()` release callback (so a
+queued waiter only starts after the previous worker actually exits) and makes `close()`
 await `onWorkerStarted(exited)`. A non-interruptible native worker operation can
-therefore delay shutdown. The QuickJS environment has no direct Node, filesystem,
-network, or timer globals; injected tools still carry their own authority and
-must be independently confined.
+therefore delay queued admission and shutdown. The QuickJS environment has no direct
+Node, filesystem, network, or timer globals; injected tools still carry their own
+authority and must be independently confined.
 
 `models: true` is an explicit opt-in for Durable's additional `models.*`
 capabilities. It is not enabled by default. Code Mode is model-only (scripts
