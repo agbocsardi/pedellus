@@ -205,6 +205,7 @@ minted once per row and survive relaunch and reconnect.
 
 ```sh
 ios/scripts/test-core.sh -j 2
+bash ios/scripts/check-markdown-table.sh  # macOS SwiftUI layout checks
 ios/scripts/check-protocol-fixtures.sh
 node ios/scripts/native-mock.mjs --self-check
 ```
