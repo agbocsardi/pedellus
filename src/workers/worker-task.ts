@@ -55,14 +55,10 @@ import {
 import { WORKER_LIMITS, WORKER_WORKSPACE_MODES, type WorkerWorkspaceMode } from "./limits.js";
 import type { WorkerWorkspace, WorkerWorkspaceInfo } from "./workspace.js";
 
+import { WORKER_INPUT_ENTRY_KIND, WORKER_RESULT_ENTRY_KIND, WORKER_STEER_ENTRY_KIND } from "../types/entry-kinds.js";
+
 export const WORKER_TASK_NAME = "nanobot.worker-run";
 export const WORKER_EXTENSION_NAME = "nanobot.workers";
-/** Entry kind of the bounded task prompt inside the worker's own conversation. */
-export const WORKER_INPUT_ENTRY_KIND = "nanobot.worker-task";
-/** Entry kind of the internal result event inside the spawning conversation. */
-export const WORKER_RESULT_ENTRY_KIND = "nanobot.worker-result";
-/** Entry kind of one steering message inside the worker's own conversation. */
-export const WORKER_STEER_ENTRY_KIND = "nanobot.worker-steer";
 /** Conversation-scoped submission request ID; makes result admission idempotent across a crash. */
 export const WORKER_RESULT_REQUEST_PREFIX = "nanobot.worker-result:";
 /** Conversation-scoped steering request ID, keyed by the worker and the host tool task. */

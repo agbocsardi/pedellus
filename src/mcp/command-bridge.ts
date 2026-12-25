@@ -1,3 +1,4 @@
+import type { McpServerConfig } from "../types/config.js";
 /**
  * Per-run MCP bridge for LLM-less cron `command` jobs.
  *
@@ -14,7 +15,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CallToolResult } from "@earendil-works/pi-mcp";
-import type { McpServerConfig } from "./config.js";
+
 
 export const MCP_COMMAND_BRIDGE_LIMITS = Object.freeze({
   /** Exact registrations one job may hold. */

@@ -1,9 +1,11 @@
+import type { McpConfig, McpServerConfig } from "../types/config.js";
 import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { chmod, open, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { dirname } from "node:path";
-import { parseConfig } from "../config.js";
-import { parseMcpConfig, type McpServerConfig } from "./config.js";
+
+import { parseMcpConfig } from "./config.js";
+
 
 /**
  * Owner-authorized writes to the `mcp` block of the gateway's own configuration file.
@@ -42,6 +44,8 @@ export interface McpConfigEdit {
   readonly configFile: string;
   /** Workspace used to validate a stdio server's `cwd`, exactly as at start. */
   readonly workspace: string;
+  /** The gateway's own full-configuration validator, used to refuse writes a start would reject. */
+  readonly validateConfig: (value: unknown, baseDir: string) => { readonly mcp?: McpConfig };
 }
 
 export interface McpConfigEditResult {
@@ -50,7 +54,7 @@ export interface McpConfigEditResult {
   /** Whether the block enables MCP after this edit. */
   readonly enabled: boolean;
   /** The validated configuration a running gateway applies after this write. */
-  readonly config: import("./config.js").McpConfig;
+  readonly config: McpConfig;
 }
 
 /**
@@ -174,7 +178,7 @@ async function writeDocument(
   document: Record<string, unknown>,
 ): Promise<void> {
   // Validate what a start would parse, so an approved edit cannot brick the gateway.
-  parseConfig(document, dirname(edit.configFile));
+  edit.validateConfig(document, dirname(edit.configFile));
   const temporary = `${edit.configFile}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
   try {
     await writeFile(temporary, `${JSON.stringify(document, null, 2)}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
@@ -237,7 +241,7 @@ export async function writeMcpServerEntry(
     }
     nextServers[name] = entry;
     const next = { ...block, enabled: true, servers: nextServers };
-    const validated = parseConfig({ ...document, mcp: next }, dirname(edit.configFile));
+    const validated = edit.validateConfig({ ...document, mcp: next }, dirname(edit.configFile));
     if (validated.mcp === undefined) throw new Error("The requested MCP entry did not validate");
     await writeDocument(edit, snapshot, { ...document, mcp: next });
     const names = sortedNames(validated.mcp.servers);
@@ -273,7 +277,7 @@ export async function removeMcpServerEntry(
     }
     const remaining = Object.fromEntries(Object.entries(servers).filter(([key]) => key !== name));
     const next = { ...block, servers: remaining };
-    const validated = parseConfig({ ...document, mcp: next }, dirname(edit.configFile));
+    const validated = edit.validateConfig({ ...document, mcp: next }, dirname(edit.configFile));
     await writeDocument(edit, snapshot, { ...document, mcp: next });
     const names = Object.keys(validated.mcp?.servers ?? {}).sort((left, right) => left.localeCompare(right, "en-US"));
     const mcp = validated.mcp;

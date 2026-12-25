@@ -13,7 +13,7 @@
  * When a query has no explicit operators/phrases/wildcards, the final word gets
  * a trailing `*` prefix to preserve existing last-term-prefix semantics.
  */
-import { HISTORY_INDEX_LIMITS } from "./index-db.js";
+import { HISTORY_INDEX_LIMITS } from "./types/history.js";
 
 const WORD_RE = /[\p{L}\p{N}\p{M}]+/gu;
 const MAX_NEAR_DISTANCE = 100;

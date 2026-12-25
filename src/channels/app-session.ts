@@ -10,7 +10,7 @@
  */
 import type { Context } from "@earendil-works/chord";
 import type { AppFiles } from "./app-files.js";
-import type { AppCore, AppOptions } from "./app.js";
+import type { AppCore, AppOptions } from "./app-state.js";
 import type { SubmissionOrderQueue } from "./turn-runtime.js";
 
 export interface AppSession extends AppCore {

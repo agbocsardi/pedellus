@@ -1,3 +1,4 @@
+import type { PortConfig } from "../types/config.js";
 import { createInterface } from "node:readline";
 import type { Interface as ReadlineInterface } from "node:readline";
 import type {
@@ -10,7 +11,7 @@ import type {
   Provider,
 } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai";
-import type { PortConfig } from "../config.js";
+
 import { createAuthModels, nativeProviderId } from "../providers.js";
 import { StartupDiagnosticError } from "../startup-diagnostics.js";
 import { prepareDataDirectory } from "../store.js";

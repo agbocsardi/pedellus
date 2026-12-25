@@ -1,3 +1,4 @@
+import { type PortConfig, modelKey } from "./types/config.js";
 /**
  * Terminal `models refresh|list`. Refresh is the only network path for the model catalog; list is
  * offline. Neither opens the gateway, reads a credential, changes configuration or grants a model.
@@ -5,8 +6,8 @@
  * the bundled catalog only, so it works before setup and creates nothing.
  */
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
-import type { PortConfig } from "./config.js";
-import { modelKey } from "./config.js";
+
+
 import {
   loadModelCatalog,
   refreshModelCatalog,

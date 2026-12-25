@@ -15,8 +15,8 @@ import {
   validOutboundFilePath,
   type OutboundRejection,
 } from "../media/outbound.js";
-import type { AppCore } from "./app.js";
-import { appendMessage, hasEventId } from "./app.js";
+import type { AppCore } from "./app-state.js";
+import { appendMessage, hasEventId } from "./app-state.js";
 import { AppFileRejected, APP_DEFAULT_TYPE, type AppFiles } from "./app-files.js";
 import { APP_LIMITS, APP_STATIC_TYPES } from "./app-protocol.js";
 import { openThread } from "./app-threads.js";

@@ -11,7 +11,7 @@ import {
   isLowSurrogate,
   sanitizePartialText,
   sanitizeTerminalText,
-} from "./text.js";
+} from "../types/text.js";
 
 /**
  * Live answer rendering of one attached terminal: committed partials stream as deltas, the final

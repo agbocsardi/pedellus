@@ -1,25 +1,5 @@
-/**
- * Explicit `web` configuration: a native Brave search client and/or a public
- * URL reader. Presence enables a capability; absence installs nothing and
- * exposes no tool. The coding `toolAllowlist` is unrelated authority and never
- * names these tools.
- */
+import type { WebConfig, WebSearchConfig } from "../types/config.js";
 
-export interface WebSearchConfig {
-  /**
-   * Environment variable holding the Brave Search subscription token. The
-   * variable is read once at gateway startup; its value is never logged,
-   * persisted or returned.
-   */
-  readonly keyEnv: string;
-}
-
-export interface WebConfig {
-  /** Brave web search, enabled by naming its credential variable. */
-  readonly search?: WebSearchConfig;
-  /** Public `http`/`https` page reading, enabled with `"fetch": true`. */
-  readonly fetch?: true;
-}
 
 function object(value: unknown, name: string): Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {

@@ -1,3 +1,4 @@
+import { type CronRouteConfig, type ModelReference, modelKey } from "../types/config.js";
 /**
  * Host side of internal scheduling: the cron foundation's per-run preparation and finalization, the
  * owner-scoped cron tool and operator, and the channel-neutral result outbox.
@@ -20,16 +21,8 @@ import {
   type Harness as HarnessType,
   type JsonObject,
 } from "@earendil-works/pi-durable";
-import {
-  CronJobsDoc,
-  CRON_CLASSIFY_TIMEOUT_MS,
-  CRON_RESULT_ENTRY_KIND,
-  createCronFoundation,
-  cronWatchExpiryText,
-  type CronClassifySettlement,
-  type CronFoundation,
-  type CronGateFailureClass,
-} from "../automation/cron.js";
+import { CronJobsDoc, CRON_CLASSIFY_TIMEOUT_MS, createCronFoundation, cronWatchExpiryText, type CronClassifySettlement, type CronFoundation, type CronGateFailureClass } from "../automation/cron.js";
+import { CRON_RESULT_ENTRY_KIND } from "../types/entry-kinds.js";
 import type { LocalEventEmitResult, LocalEventInput } from "../automation/events.js";
 import { automationConversationOf, CronConversationDoc } from "../automation/cron-conversations.js";
 import { createCronTool, type CronToolOrigin } from "../automation/cron-tool.js";
@@ -43,11 +36,11 @@ import {
   cronOutcomeNotice,
   recordCronDeliveryFault,
   type CronDeliveryOutbox,
-  type CronDeliveryRecord,
 } from "../automation/cron-delivery.js";
+import type { CronDeliveryRecord } from "../types/cron-delivery.js";
 import { createCronOperator } from "../automation/operator.js";
 import { clearCodeModeStore } from "../extensions/codemode.js";
-import { APP_CHAT_SESSION_KEY } from "../channels/app.js";
+import { APP_CHAT_SESSION_KEY } from "../channels/app-state.js";
 import { isAppSideThreadSessionKey } from "../channels/app-runtime.js";
 import { hasMemoryDigestTools, type MemoryDigest } from "../history/memory-digest.js";
 import { isChatSessionKey, type HistoryChatSession } from "../history/scope.js";
@@ -56,7 +49,8 @@ import { ConfigToolCaptureDoc } from "../tools/config-authority.js";
 import type { AuthorityPolicy, CommitEffects } from "./authority.js";
 import type { ContextHost } from "./context-host.js";
 import { CRON_ROUTE_NOT_CONFIGURED, cronRouteRefusal } from "./cron-router.js";
-import { modelKey, type CronRouteConfig, type ModelReference } from "../config.js";
+
+
 import type { ToolEnvironments } from "../tools/environment.js";
 import {
   mcpServerEnabled,

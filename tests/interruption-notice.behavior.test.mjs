@@ -37,7 +37,7 @@ const [
   load("config.js"),
   load("runtime.js"),
   load("automation/cron-delivery.js"),
-  load("recovery/interruption.js"),
+  load("tasks/interruption.js"),
   load("channels/telegram.js"),
   import(`${modules}/chord/dist/context/index.js`),
   import(`${modules}/pi-ai/dist/index.js`),

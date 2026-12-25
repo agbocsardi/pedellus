@@ -1,3 +1,4 @@
+import { type ModelReference, modelKey } from "../types/config.js";
 /**
  * Reopen restoration of the authority registry, before scheduling resumes.
  *
@@ -23,14 +24,15 @@ import { automationConversationOf, classifyAutomationConversation, CronConversat
 import { CONTEXT_LIMITS } from "../context/index.js";
 import { MEMORY_DIGEST_TASK_NAME, memoryDigestTaskPolicy, memoryDigestTaskTarget } from "../history/memory-digest.js";
 import { encodedSessionKey, readMappedSessions, type ChatScopeExclusion, type HistoryChatSession, type MappedSession } from "../history/scope.js";
-import { modelKey, type ModelReference } from "../config.js";
-import { preparedContextReplay, preparedTaskModel, type PreparedContextReplay } from "../recovery/prepared.js";
+
+
+import { preparedContextReplay, preparedTaskModel, type PreparedContextReplay } from "../tasks/prepared.js";
 import { boundedCapturedTools, ConfigToolCaptureDoc } from "../tools/index.js";
 import { WORKER_TASK_NAME, workerBackgroundTarget, workerChildPolicy } from "../workers/worker-task.js";
 import type { AuthorityPolicy, BackgroundRoleKind } from "./authority.js";
 import type { ContextHost } from "./context-host.js";
 import type { ModelHost } from "./model-host.js";
-import { SessionMap } from "./sessions.js";
+import { SessionMap } from "../history/scope.js";
 import { cronMcpGrantRevoked } from "./cron-host.js";
 import type { McpConfig } from "../mcp/index.js";
 

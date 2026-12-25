@@ -1,3 +1,4 @@
+import type { McpConfig, McpServerConfig } from "../types/config.js";
 import {
   defineExtension,
   hook,
@@ -8,7 +9,8 @@ import {
 } from "@earendil-works/pi-durable";
 import type { CodemodeNamespace } from "@earendil-works/pi-durable/codemode";
 import type { CallToolResult } from "@earendil-works/pi-mcp";
-import { MCP_LIMITS, mcpServerEnabled, mcpServerUsesOAuth, type McpConfig, type McpServerConfig } from "./config.js";
+import { MCP_LIMITS, mcpServerEnabled, mcpServerUsesOAuth } from "./config.js";
+
 import type { McpElicitationHandler } from "./elicitation.js";
 import { mcpNamespaceName, mcpToolNames, mcpToolPrefix, MCP_TOOL_PREFIX } from "./naming.js";
 import { mcpOAuthStatePath } from "./oauth-store.js";
@@ -39,14 +41,16 @@ export {
   mcpServerUsesOAuth,
   mcpTimeoutMs,
   parseMcpConfig,
-  type McpConfig,
-  type McpHttpOAuthConfig,
-  type McpHttpServerConfig,
-  type McpOAuthClientConfig,
-  type McpServerBase,
-  type McpServerConfig,
-  type McpStdioServerConfig,
 } from "./config.js";
+export type {
+  McpConfig,
+  McpHttpOAuthConfig,
+  McpHttpServerConfig,
+  McpOAuthClientConfig,
+  McpServerBase,
+  McpServerConfig,
+  McpStdioServerConfig,
+} from "../types/config.js";
 export { mcpNamespaceName, mcpToolNames, mcpToolPrefix, MCP_TOOL_NAME_MAX, MCP_TOOL_PREFIX } from "./naming.js";
 export {
   McpServerConnection,
@@ -81,7 +85,6 @@ export {
 export {
   createMcpAdmin,
   MCP_ADMIN_LIMITS,
-  MCP_ADMIN_TOOL_NAME,
   renderMcpListing,
   type McpAdmin,
   type McpAdminListing,
@@ -89,6 +92,7 @@ export {
   type McpAdminStatus,
   type McpCallbackResult,
 } from "./admin.js";
+export { MCP_ADMIN_TOOL_NAME } from "../types/tool-names.js";
 export {
   createMcpSurfaceRegistry,
   looksLikeOAuthCallback,

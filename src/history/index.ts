@@ -35,48 +35,47 @@ import {
   type HistoryIndexOptions,
   type OpenHistoryIndex,
 } from "./index-db.js";
-import { createMessageSchema, searchMessages, type HistoryPage, type HistoryQuery } from "./message-index.js";
+import { createMessageSchema, searchMessages } from "./message-index.js";
+import type { HistoryPage, HistoryQuery } from "../types/history.js";
 import {
   createSummarySchema,
   dropSummarySchema,
   searchSummaryIndex,
-  type HistorySummaryPage,
-  type HistorySummaryQuery,
 } from "./summary-index.js";
+import type { HistorySummaryPage, HistorySummaryQuery } from "../types/history.js";
 
 // The index is split by layer: the private SQLite file, the message/tool layer and the summary
 // layer. This facade keeps the whole public surface in one module.
 export {
   HISTORY_INDEX_FORMAT,
-  HISTORY_INDEX_LIMITS,
   HISTORY_INDEX_SCHEMA_VERSION,
   historyIndexPath,
   type HistoryIndexOptions,
   type HistorySession,
 } from "./index-db.js";
-export {
-  decodeHistoryCursor,
-  encodeHistoryCursor,
-  type HistoryCoverage,
-  type HistoryCursor,
-  type HistoryHit,
-  type HistoryPage,
-  type HistoryQuery,
-  type HistoryRole,
-  type HistoryScope,
-  type HistorySyncReport,
-} from "./message-index.js";
+export { HISTORY_INDEX_LIMITS } from "../types/history.js";
+export { decodeHistoryCursor, encodeHistoryCursor } from "./message-index.js";
 export {
   decodeHistorySummaryCursor,
   encodeHistorySummaryCursor,
   HISTORY_SUMMARY_LIMITS,
-  type HistorySummaryCoverage,
-  type HistorySummaryCursor,
-  type HistorySummaryHit,
-  type HistorySummaryPage,
-  type HistorySummaryQuery,
-  type HistorySummarySyncReport,
 } from "./summary-index.js";
+export type {
+  HistoryCoverage,
+  HistoryCursor,
+  HistoryHit,
+  HistoryPage,
+  HistoryQuery,
+  HistoryRole,
+  HistoryScope,
+  HistorySummaryCoverage,
+  HistorySummaryCursor,
+  HistorySummaryHit,
+  HistorySummaryPage,
+  HistorySummaryQuery,
+  HistorySummarySyncReport,
+  HistorySyncReport,
+} from "../types/history.js";
 
 export interface HistoryIndex {
   /**

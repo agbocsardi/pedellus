@@ -13,7 +13,7 @@
  */
 import { Buffer } from "node:buffer";
 import type { Context } from "@earendil-works/chord";
-import { isHighSurrogate, isLowSurrogate } from "../terminal/text.js";
+import { isHighSurrogate, isLowSurrogate } from "../types/text.js";
 import {
   CRON_CLASSIFY_LIMITS,
   CRON_GATE_FAILURE_CLASSES,
@@ -40,7 +40,7 @@ import {
   type CronExpireAction,
   type CronSchedule,
 } from "./cron-schedule.js";
-import { CRON_OPERATOR_LIMITS, cronOwnerFor, type CronOperatorOptions, type CronOperatorOrigin } from "./operator.js";
+import { CRON_OPERATOR_LIMITS, cronOwnerFor, type CronOperatorOptions, type CronOperatorOrigin } from "./operator-types.js";
 
 export const CRON_INSPECT_SECTIONS = ["all", "message", "command", "check", "classify"] as const;
 export type CronInspectSection = typeof CRON_INSPECT_SECTIONS[number];

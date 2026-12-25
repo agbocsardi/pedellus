@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { defaultConfigPath, loadConfig } from "./config.js";
+import { PROVIDER_ID_PATTERN } from "./types/config.js";
 import { createInterface } from "node:readline";
 import { resolve } from "node:path";
 import { stdin, stderr, stdout } from "node:process";
@@ -16,7 +18,8 @@ import {
   type CronInvocation,
 } from "./automation/operator-cli.js";
 import { CliUsageError, parseCliFlags, type CliFlagSpec, type CliFlags } from "./cli-flags.js";
-import { loadConfig, defaultConfigPath, PROVIDER_ID_PATTERN } from "./config.js";
+
+
 import {
   EventCommandError,
   EventUsageError,
@@ -42,7 +45,7 @@ import { SAFE_COMMAND_NAME } from "./help/commands.js";
 import { connectLocalGateway, LocalRemoteError, type LocalOperatorClient, type LocalSessionClient } from "./local/client.js";
 import { renderQuestionText, type AskQuestionView } from "./questions/index.js";
 import { gatewaySocketPath, probeSocket, serveLocalGateway } from "./local/server.js";
-import { runAcpAdapter } from "./acp/index.js";
+import { runAcpAdapter } from "./local/acp-adapter.js";
 import { CONVERSATION_NAME_PATTERN, LocalGatewayError } from "./local/protocol.js";
 import { createMediaStore } from "./media/attachments.js";
 import { LOCAL_ATTACHMENT_DIRECTORY } from "./media/local.js";

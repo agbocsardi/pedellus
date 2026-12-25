@@ -33,7 +33,7 @@ import {
   type CronScheduleRequest,
   type NormalizedWatchOptions,
 } from "./cron-schedule.js";
-import { sanitizeTerminalText } from "../terminal/text.js";
+import { sanitizeTerminalText } from "../types/text.js";
 import {
   formatEventSummary,
   matchesEventTrigger,
@@ -64,7 +64,6 @@ import {
   type ConversationCommitter,
 } from "../tasks/background.js";
 import {
-  CRON_GATE_FAILURE_CLASSES,
   CRON_MCP_REVOKED,
   CRON_SHELL_REVOKED,
   CronRequestError,
@@ -79,33 +78,9 @@ import {
   runShellGate,
   sanitizedCronFaultError,
   sanitizedCronOutcomeNote,
-  type CronClassifyDecision,
-  type CronClassifyTree,
-  type CronClassifier,
-  type CronGateFailureClass,
-  type ShellGatePurpose,
 } from "./pipeline.js";
-
-/**
- * The classifier tree and its bounds, the check-output formatting helpers, and the two gates over
- * them (shell, then optional classify) live in `./pipeline.ts`, so validation, the run phase and the
- * host share one implementation. They stay re-exported here, this module's public entry point.
- */
-export {
-  CRON_CHECK_MAX_OUTPUT_CHARS,
-  CRON_CLASSIFY_LIMITS,
-  CRON_CLASSIFY_TIMEOUT_MS,
+import {
   CRON_GATE_FAILURE_CLASSES,
-  CronRequestError,
-  boundCheckOutput,
-  classifyPathText,
-  classifyPresets,
-  classifyTreeOf,
-  messageWithCheckOutput,
-  messageWithClassifyPath,
-  resolveClassifyTree,
-  runClassifyGate,
-  runShellGate,
   type ClassifyGateOutcome,
   type CronClassifyAction,
   type CronClassifyActionKind,
@@ -117,19 +92,96 @@ export {
   type CronClassifyStep,
   type CronClassifyTree,
   type CronClassifier,
+  type CronCommandInvocation,
+  type CronCommandRunner,
+  type CronCommandSettlement,
+  type CronDisarmedReason,
+  type CronEventPayload,
+  type CronFailureTriagePreviousOutcome,
+  type CronFailureTriageState,
+  type CronFailureTriageStatus,
+  type CronFault,
   type CronGateFailureClass,
+  type CronIntent,
+  type CronJob,
+  type CronMode,
+  type CronOccurrenceInput,
+  type CronOutcome,
+  type CronOwner,
+  type CronRoute,
+  type CronRouteMode,
+  type CronRunCheckpoint,
+  type CronRunResult,
+  type CronSkip,
+  type GateRuntime,
   type ShellGateOutcome,
   type ShellGatePurpose,
+  type ShellGateRequest,
+} from "./cron-types.js";
+export { CRON_GATE_FAILURE_CLASSES } from "./cron-types.js";
+export type {
+  ClassifyGateOutcome,
+  CronClassifyAction,
+  CronClassifyActionKind,
+  CronClassifyChoice,
+  CronClassifyDecision,
+  CronClassifyInvocation,
+  CronClassifyNode,
+  CronClassifySettlement,
+  CronClassifyStep,
+  CronClassifyTree,
+  CronClassifier,
+  CronCommandInvocation,
+  CronCommandRunner,
+  CronCommandSettlement,
+  CronDisarmedReason,
+  CronEventPayload,
+  CronFailureTriagePreviousOutcome,
+  CronFailureTriageState,
+  CronFailureTriageStatus,
+  CronFault,
+  CronGateFailureClass,
+  CronIntent,
+  CronJob,
+  CronMode,
+  CronOccurrenceInput,
+  CronOutcome,
+  CronOwner,
+  CronRoute,
+  CronRouteMode,
+  CronRunCheckpoint,
+  CronRunResult,
+  CronSkip,
+  GateRuntime,
+  ShellGateOutcome,
+  ShellGatePurpose,
+  ShellGateRequest,
+} from "./cron-types.js";
+
+/**
+ * The classifier tree and its bounds, the check-output formatting helpers, and the two gates over
+ * them (shell, then optional classify) live in `./pipeline.ts`, so validation, the run phase and the
+ * host share one implementation. They stay re-exported here, this module's public entry point.
+ */
+export {
+  CRON_CHECK_MAX_OUTPUT_CHARS,
+  CRON_CLASSIFY_LIMITS,
+  CRON_CLASSIFY_TIMEOUT_MS,
+  CronRequestError,
+  boundCheckOutput,
+  classifyPathText,
+  classifyPresets,
+  classifyTreeOf,
+  messageWithCheckOutput,
+  messageWithClassifyPath,
+  resolveClassifyTree,
+  runClassifyGate,
+  runShellGate,
 } from "./pipeline.js";
 
+import { CRON_INPUT_ENTRY_KIND, CRON_RESULT_ENTRY_KIND } from "../types/entry-kinds.js";
+
 export const CRON_EXTENSION_NAME = "nanobot.cron";
-/** Entry kind for a scheduled input placed by the cron run. */
-export const CRON_INPUT_ENTRY_KIND = "nanobot.cron";
-/**
- * A background run's queued channel result, copied into its origin chat as a passive write so the
- * chat's own model context holds what the owner was sent there. It starts no run.
- */
-export const CRON_RESULT_ENTRY_KIND = "nanobot.cron-result";
 export const CRON_TIMER_TASK_NAME = "nanobot.cron.timer";
 export const CRON_RUN_TASK_NAME = "nanobot.cron.run";
 export const CRON_TRIAGE_TASK_NAME = "nanobot.cron.triage";
@@ -175,204 +227,6 @@ export const CRON_MAX_TIMEOUT_SECONDS = 600;
 /** Exact MCP registrations one `command` job or `check` gate may be granted. */
 export const CRON_MAX_MCP_TOOLS = 16;
 
-/** Host-authenticated identity captured when the job is created. */
-export interface CronOwner {
-  readonly [key: string]: JsonValue;
-  readonly ownerId: string;
-  readonly sessionKey: string;
-}
-export type CronMode = "background" | "origin";
-/**
- * One occurrence's explicit intent. Absent on historical job records means `message`. `notify` is
- * the event watch's own intent: the pushed payload itself is delivered, with no model turn at all.
- */
-export type CronIntent = "message" | "digest" | "command" | "notify";
-/**
- * A job's opt-in delivery route: the name of a route the host configuration defines, and whether
- * each queued result first probes the origin's reachability (`probe`) or goes straight to the
- * route's configured target (`direct`). The foundation stores only this choice; the host validates
- * the name and owns every routing decision. Absent on every historical record and on every job that
- * never chose one, which then delivers to its origin exactly as before.
- */
-export interface CronRoute {
-  readonly [key: string]: JsonValue;
-  readonly name: string;
-  readonly mode: CronRouteMode;
-}
-export type CronRouteMode = "probe" | "direct";
-
-export interface CronOutcome {
-  readonly [key: string]: JsonValue;
-  readonly scheduledAtMs: number;
-  readonly finishedAtMs: number;
-  /** `unknown` is an unresolved wait: the admitted input may still be answered after the run ended. */
-  readonly status: "ok" | "error" | "unknown";
-  readonly error: string | null;
-  readonly conversationId: number;
-}
-export interface CronSkip {
-  readonly [key: string]: JsonValue;
-  readonly scheduledAtMs: number;
-  readonly skippedAtMs: number;
-  readonly reason: string;
-  readonly executionTaskId: number | null;
-}
-export type CronDisarmedReason = "max_fires" | "expired" | "failure";
-export type CronFailureTriageStatus = "pending" | "running" | "completed" | "failed";
-
-/** Sanitized snapshot of the occurrence outcome recorded immediately before a gate failure. */
-export interface CronFailureTriagePreviousOutcome {
-  readonly [key: string]: JsonValue;
-  readonly status: "ok" | "error" | "unknown";
-  readonly finishedAtMs: number;
-  readonly note: string | null;
-}
-
-/**
- * Durable one-shot failure triage state for a failed shell gate (`command` or `check`).
- * Carries only allowlisted failure metadata — never raw stderr, stdout, source text or credentials.
- * Cleared when the job is explicitly resumed.
- */
-export interface CronFailureTriageState {
-  readonly [key: string]: JsonValue;
-  readonly runTaskId: number;
-  readonly scheduledAtMs: number;
-  readonly failedAtMs: number;
-  readonly gate: ShellGatePurpose;
-  readonly failureClass: CronGateFailureClass;
-  readonly exitCode?: number;
-  readonly error: string;
-  readonly status: CronFailureTriageStatus;
-  readonly triageTaskId: number | null;
-  readonly settledAtMs: number | null;
-  readonly previousOutcome?: CronFailureTriagePreviousOutcome | null;
-}
-export interface CronFault {
-  readonly [key: string]: JsonValue;
-  readonly taskId: number;
-  readonly scheduledAtMs: number;
-  readonly recordedAtMs: number;
-  readonly error: string;
-}
-
-/**
- * One job definition plus two live pointers, its newest outcome, and its newest skip.
- *
- * There is no stored next time, occurrence array, or job lifecycle state machine. The timer task's
- * immutable input carries the next slot; the execution task and its record carry the current run.
- */
-export interface CronJob {
-  readonly [key: string]: JsonValue;
-  readonly id: string;
-  readonly owner: CronOwner;
-  readonly name: string;
-  readonly message: string;
-  readonly mode: CronMode;
-  /**
-   * What one occurrence does. `message` (also the historical default when absent) submits the job
-   * message as a turn. `digest` calls the host's memory-digestion entry for this origin instead; it
-   * never submits the message and never runs in a task-owned background conversation. `command` runs
-   * a host-guarded shell command without starting a model turn.
-   */
-  readonly intent?: CronIntent;
-  /**
-   * Named model preset for a `message` job; absent inherits the origin chat's model. Re-resolved
-   * against the live configuration on every run (fails closed if removed). A background run is
-   * switched to it; an origin-mode run never changes the chat's model and instead fails closed unless
-   * the chat's current model and thinking level are exactly the preset's.
-   */
-  readonly preset?: string;
-  /** Shell command for `intent: "command"` jobs; executed through the host's guarded shell env. */
-  readonly command?: string;
-  /**
-   * Optional pre-check shell command for `intent: "message"` jobs. Runs before any model turn:
-   * exit 0 with empty stdout skips the model turn silently; exit 0 with non-empty stdout forwards
-   * the bounded output to the model turn; non-zero exit fails the occurrence without calling a model.
-   */
-  readonly check?: string;
-  /** Optional shell timeout in seconds (1..600) for `command` or `check`. */
-  readonly timeoutSeconds?: number;
-  /** Optional classifier decision tree run over non-empty `check` output before any model turn. */
-  readonly classify?: CronClassifyTree;
-  /** Classifier identity captured when a `classify` job was created; every run must still match it. */
-  readonly classifierModelKey?: string;
-  /**
-   * Permanently set when an open finds the configured classifier removed or changed while this
-   * `classify` job exists. Restoring the same classifier later never revives the job.
-   */
-  readonly classifierRevokedAtMs?: number | null;
-  /**
-   * Permanently set when `bash` is removed from configuration while this shell-using job exists.
-   * Re-enabling `bash` later never revives a revoked job; the owner must reschedule explicitly.
-   */
-  readonly shellRevokedAtMs?: number | null;
-  /**
-   * Exact MCP tool registrations (`mcp__<server>__<tool>`) a `command` job or a check-gated
-   * `message` job may call through its run's private bridge. Captured from the authenticated origin
-   * when the job was created.
-   */
-  readonly mcpTools?: string[];
-  /** Server name to configured-identity key for every server `mcpTools` named at creation. */
-  readonly mcpServers?: { readonly [server: string]: string };
-  /**
-   * Permanently set when a granted server is removed, disabled or re-pointed in configuration.
-   * Restoring the same entry later never revives the grant; the owner must reschedule explicitly.
-   */
-  readonly mcpRevokedAtMs?: number | null;
-  /**
-   * Silences this job's successful automatic channel delivery for every occurrence, including one
-   * whose answer is empty. A failure still queues its fixed sanitized notice. Optional so a job
-   * document written before silent delivery existed keeps working: an absent value means `false`.
-   */
-  readonly silent?: boolean;
-  /**
-   * Opt-in for a check-gated or event-triggered `message` job: a successful answer beginning with
-   * the leading `[QUIET]` marker queues no channel delivery for that occurrence. Absent means
-   * `false`. A failed run still notifies, and its notice carries the committed check output or
-   * event summary.
-   */
-  readonly allowQuiet?: boolean;
-  /** Opt-in delivery route; absent delivers every queued result to the origin chat. */
-  readonly route?: CronRoute;
-  /**
-   * Watch lifecycle, every field optional so a job document written before watches existed keeps
-   * working: an absent `maxFires` or `expiresAtMs` is an unbounded watch, an absent `firesCount` is
-   * zero, and an absent `disarmedReason` means the watch has not retired itself. `maxFires` bounds how
-   * many real fires (occurrences that actually told the owner something) may run; `expiresAtMs`
-   * retires the watch at a deadline; `onExpire` says whether that deadline is quiet or announced.
-   */
-  readonly maxFires?: number;
-  readonly firesCount?: number;
-  readonly expiresAtMs?: number;
-  readonly onExpire?: CronExpireAction;
-  readonly disarmedReason?: CronDisarmedReason | null;
-  /**
-   * One-shot failure triage state for a failed shell gate (`command` or `check`). Cleared when the
-   * job is explicitly resumed.
-   */
-  readonly failureTriage?: CronFailureTriageState | null;
-  readonly schedule: CronSchedule;
-  readonly idempotencyKey: string;
-  readonly createdAtMs: number;
-  /** Bumped by cancellation; every timer and run commit checks it. */
-  readonly generation: number;
-  /** The only timer allowed to arm the next slot, or `null` once cancelled/settled. */
-  readonly timerTaskId: number | null;
-  /** The newest execution task; a non-terminal one makes the next due slot skip. */
-  readonly executionTaskId: number | null;
-  readonly cancelledAtMs: number | null;
-  readonly lastOutcome: CronOutcome | null;
-  readonly lastSkip: CronSkip | null;
-  /** Newest execution-task fault seen by a timer before its pointer was replaced. */
-  readonly lastFault: CronFault | null;
-  /**
-   * This job's own automation conversation, once a run has created one. Optional so a job document
-   * written before automation conversations existed keeps working: an absent or stale value is
-   * simply recreated by the next run. Only a recurring job records one; a one-off job uses the
-   * origin's shared catch-all conversation below.
-   */
-  readonly conversationId?: number | null;
-}
 export interface CronJobsDocument {
   readonly [key: string]: JsonValue;
   readonly jobs: CronJob[];
@@ -429,60 +283,7 @@ export async function originOccurrencePending(tx: Tx, conversationId: Conversati
  * `events.ts`, declared as a type alias so it is plain JSON a stored task input can hold. Every read
  * re-validates it through `parseLocalEventInput` instead of trusting the stored record.
  */
-export type CronEventPayload = {
-  readonly source: string;
-  readonly kind?: string;
-  readonly key: string;
-  readonly payload: string;
-};
-
-/** Immutable input of both finite task kinds. */
-export interface CronOccurrenceInput {
-  readonly [key: string]: JsonValue;
-  readonly jobId: string;
-  readonly scheduledAtMs: number;
-  readonly generation: number;
-  /**
-   * Set on a timer whose wake-up is a watch's deadline instead of a clock slot, so a timer that
-   * wakes at (or after) its deadline retires the watch rather than running an occurrence.
-   */
-  readonly expire?: boolean;
-  /** The pushed event this run was admitted by; absent on every clock-driven occurrence. */
-  readonly event?: CronEventPayload;
-}
 export type CronTimerCheckpoint = { readonly phase: "fire" };
-/**
- * Two phases, because a run may have to wait for its shared conversation: `claim` resolves and
- * records the target conversation, chooses this run's place in the durable queue and prepares the
- * run's authority in one commit; `execute` submits the occurrence and records the result. A crash
- * before the claim commit reruns it, and a crash after it resumes at `execute` without preparing a
- * second time.
- */
-export type CronRunCheckpoint =
-  | {
-      readonly phase: "claim";
-      /** No target is chosen until this claim commits. */
-      readonly targetConversationId: null;
-    }
-  | {
-      readonly phase: "execute";
-      /** Chosen once, in the same commit as host preparation, then reused after a crash. */
-      readonly targetConversationId: ConversationId;
-      /** First deferred origin admission, persisted so a reopen cannot restart the wait bound. */
-      readonly originWaitStartedAtMs?: number;
-      /**
-       * Durable replay fence for shell execution (`intent: "command"` or `check` gate):
-       * - `"dispatched"` is committed *before* spawning the shell process; if the gateway restarts
-       *   in this state, the command is never blindly replayed and the occurrence settles `unknown`.
-       * - `"completed"` is committed after a `check` gate succeeds with output, so a crash during
-       *   the subsequent model turn reattaches to the model submission without re-running `check`.
-       */
-      readonly commandState?: "dispatched" | "completed";
-      /** Bounded stdout captured from a `check` gate that triggered the model turn. */
-      readonly checkOutput?: string;
-      /** The resolved `classify` tree, committed before acting so a crash never re-routes. */
-      readonly classifyDecision?: CronClassifyDecision;
-    };
 export interface CronTimerResult {
   readonly [key: string]: JsonValue;
   readonly jobId: string;
@@ -490,15 +291,6 @@ export interface CronTimerResult {
   readonly outcome: "admitted" | "skipped" | "expired" | "cancelled" | "superseded" | "missing";
   readonly reason: string | null;
 }
-export interface CronRunResult {
-  readonly [key: string]: JsonValue;
-  readonly jobId: string;
-  readonly scheduledAtMs: number;
-  /** `unknown` is an unresolved wait: the admitted input may still be answered after the run ended. */
-  readonly outcome: "ok" | "error" | "unknown" | "cancelled" | "superseded" | "missing";
-  readonly error: string | null;
-}
-
 /** Immutable input of one per-origin failure-triage task. */
 export interface CronTriageInput {
   readonly [key: string]: JsonValue;
@@ -878,30 +670,6 @@ export interface CronFoundationOptions {
    */
   readonly originIdleWaitMs?: number;
 }
-
-/** One shell command or pre-check invocation, handed to the host's guarded execution backend. */
-export interface CronCommandInvocation {
-  readonly job: CronJob;
-  readonly occurrence: CronOccurrenceInput;
-  readonly originConversationId: ConversationId;
-  readonly targetConversationId: ConversationId;
-  readonly command: string;
-  readonly timeoutSeconds?: number;
-}
-export type CronCommandSettlement =
-  | { readonly status: "ok"; readonly stdout: string }
-  | {
-      readonly status: "error";
-      readonly error: string;
-      /** Structured runtime failure class, or `"authority_refusal"` to fail closed without triage. */
-      readonly failureClass?: CronGateFailureClass | "authority_refusal";
-      /** Integer exit code when `failureClass === "nonzero_exit"`. */
-      readonly exitCode?: number;
-    };
-export type CronCommandRunner = (
-  invocation: CronCommandInvocation,
-  context: Context,
-) => CronCommandSettlement | Promise<CronCommandSettlement>;
 
 /** One `digest` occurrence, handed to the host without any model or channel work here. */
 export interface CronDigestInvocation {

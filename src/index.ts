@@ -1,6 +1,5 @@
+export { loadConfig, parseConfig } from "./config.js";
 export {
-  loadConfig,
-  parseConfig,
   CUSTOM_PROVIDER_APIS,
   FOLLOW_UP_MODES,
   TOOL_CLASSIFIER_DEFAULTS,
@@ -14,7 +13,7 @@ export {
   type PortConfig,
   type ToolClassifierConfig,
   type WorkspaceSkillsConfig,
-} from "./config.js";
+} from "./types/config.js";
 export {
   StartupDiagnosticError,
   type StartupDiagnosticCode,
@@ -86,9 +85,9 @@ export {
   openGateway,
   type Gateway,
   type GatewayContextRefresh,
-  type GatewayContextSnapshotProvider,
   type GatewayMcpStatus,
   type OpenGatewayOptions,
 } from "./runtime.js";
+export type { GatewayContextSnapshotProvider } from "./context/workspace.js";
 export type { ModelReloadResult } from "./model-reload.js";
 export { main } from "./cli.js";

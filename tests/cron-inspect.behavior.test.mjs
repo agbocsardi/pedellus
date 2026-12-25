@@ -39,7 +39,7 @@ const [
   import(new URL("../dist/local/server.js", import.meta.url).href),
   import(new URL("../dist/local/client.js", import.meta.url).href),
   import(new URL("../dist/automation/operator-cli.js", import.meta.url).href),
-  import(new URL("../dist/runtime/sessions.js", import.meta.url).href),
+  import(new URL("../dist/history/scope.js", import.meta.url).href),
   import(new URL("../dist/history/scope.js", import.meta.url).href),
   import(`${modules}/pi-ai/dist/index.js`),
   import(`${modules}/pi-ai/dist/providers/typesafe.js`),

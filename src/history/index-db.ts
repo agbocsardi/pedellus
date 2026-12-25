@@ -12,50 +12,13 @@ import type { ConversationId, EntryId, Tx } from "@earendil-works/pi-durable";
 import type { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { canonicalFuturePath } from "../store.js";
 import { CHANNEL_STATE_SESSION_SUFFIX, EMAIL_STATE_SESSION_KEY } from "./scope.js";
-import type { HistorySummaryView } from "./summary-view.js";
+import { HISTORY_INDEX_LIMITS } from "../types/history.js";
+import type { HistorySummaryView } from "../types/history.js";
 
 export const HISTORY_INDEX_FORMAT = "nanobot-history-index" as const;
 
 export const HISTORY_INDEX_SCHEMA_VERSION = 5 as const;
 
-export const HISTORY_INDEX_LIMITS = Object.freeze({
-  /** Normalized query text bound in Unicode code points. */
-  maxQueryChars: 500,
-  /** Distinct FTS terms considered from one query. */
-  maxQueryTerms: 16,
-  /** Longest one FTS term after extraction. */
-  maxQueryTermChars: 64,
-  defaultPageSize: 20,
-  maxPageSize: 50,
-  /** Mapped chat sessions accepted by one search. */
-  maxMappedSessions: 256,
-  /** FTS chunk size in JavaScript UTF-16 code units. */
-  chunkChars: 8_000,
-  /** Overlap between adjacent chunks, reducing (not eliminating) boundary misses. */
-  chunkOverlapChars: 256,
-  /** Bounded canonical JSON for tool arguments; larger arguments are visibly truncated. */
-  maxToolArgumentChars: 1_000_000,
-  /** Bounded canonical content used only for the source-entry fingerprint. */
-  maxFingerprintChars: 1_000_000,
-  /** Searchable chunks extracted from one entry; later chunks are counted as truncated. */
-  maxDocumentsPerEntry: 64,
-  /** Entries requested from one Durable scan. */
-  entriesPerScan: 5,
-  /** Entries examined by one search's reconciliation pass. */
-  maxEntriesPerSync: 500,
-  /** Approximate UTF-16 bytes prepared for one reconciliation pass. */
-  maxPassBytes: 8 * 1024 * 1024,
-  /** Wall-clock budget for one reconciliation pass before it yields a lagging result. */
-  maxPassMs: 1_500,
-  /** Unindexed entries counted for the lag report before reporting a lower bound. */
-  maxPendingScanEntries: 100,
-  /** Excerpt size for an empty (browse) query. */
-  excerptChars: 280,
-  /** Opaque cursor token accepted from a host or model-facing caller. */
-  maxCursorTokenChars: 4_096,
-  /** FTS snippet token window for a matched query. */
-  snippetTokens: 24,
-});
 
 /** A currently mapped session, already authenticated and classified by the host. */
 export interface HistorySession {

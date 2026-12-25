@@ -1,3 +1,4 @@
+import { TELEGRAM_TOOL_NAME } from "../types/tool-names.js";
 /**
  * The model-facing `telegram` action tool.
  *
@@ -38,7 +39,6 @@ import {
   type TelegramObservedTarget,
 } from "./telegram-interactions.js";
 
-export const TELEGRAM_TOOL_NAME = "telegram";
 
 export type TelegramReplyRequest = { readonly kind: "reply"; readonly messageId: number; readonly text: string };
 export type TelegramReactRequest = { readonly kind: "react"; readonly messageId: number; readonly emoji: string };

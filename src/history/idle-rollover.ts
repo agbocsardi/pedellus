@@ -1,3 +1,4 @@
+import type { ModelReference } from "../types/config.js";
 /**
  * Idle episode rollover: once a mapped chat has stayed fully idle for the configured time, the owner's
  * next message is classified by the configured classifier against the newest owner/assistant text of
@@ -22,7 +23,7 @@ import {
   type Harness as HarnessType,
   type Tx,
 } from "@earendil-works/pi-durable";
-import type { ModelReference } from "../config.js";
+
 import { clearCodeModeStore } from "../extensions/codemode.js";
 import { journalEvent } from "../observability.js";
 import { AskQuestionsDoc, pendingQuestionViews } from "../questions/index.js";

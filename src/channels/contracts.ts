@@ -7,6 +7,7 @@
  */
 
 import type { Context } from "@earendil-works/chord";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import {
   AgentDoc,
   InboxDoc,
@@ -23,16 +24,67 @@ import type { CronDeliveryOutbox } from "../automation/cron-delivery.js";
 import type { BackgroundStatus } from "../background-status.js";
 import { conversationCommandNames, type ConversationSurface } from "../help/commands.js";
 import type { OwnerInputContent } from "../history/idle-rollover.js";
+import type { MemoryDigestStartResult, MemoryDigestStatus, MemoryDigestWriter } from "../history/memory-digest.js";
+import type { McpAdminListing, McpCallbackResult } from "../mcp/admin.js";
+import type { ModelReference } from "../types/config.js";
 import type { McpSurfaceRegistry } from "../mcp/surface.js";
 import type { AskSurfaceRegistry } from "../questions/surface.js";
 import type { RestartDeferredEnd, RestartRequestOutcome } from "../restart.js";
-import type {
-  GatewayMcpAdmin,
-  GatewayMemoryDigest,
-  GatewayModelList,
-  GatewayModelSelection,
-  GatewaySessionReset,
-} from "../runtime.js";
+
+/** One allowed model choice as the host catalog reports it. */
+export interface GatewayModelChoice {
+  provider: string;
+  modelId: string;
+  name: string;
+  thinkingLevels: readonly ModelThinkingLevel[];
+}
+
+export interface GatewayModelSelectionRequest extends ModelReference {
+  thinkingLevel?: ModelThinkingLevel;
+}
+
+export interface GatewayModelSelection extends ModelReference {
+  thinkingLevel: ModelThinkingLevel;
+}
+
+/** One named preset from config, using the provider spelling accepted by Gateway selection. */
+export interface GatewayModelPreset {
+  readonly name: string;
+  readonly provider: string;
+  readonly modelId: string;
+  readonly thinkingLevel?: ModelThinkingLevel;
+}
+
+export interface GatewayModelPresets {
+  readonly presets: readonly GatewayModelPreset[];
+  readonly defaultPreset: string;
+}
+
+export interface GatewayModelList {
+  models: readonly GatewayModelChoice[];
+  selected: GatewayModelSelection;
+  /** Named presets; absent in legacy direct-model mode. Omitting thinking means `off` when selected. */
+  presets?: readonly GatewayModelPreset[];
+  /** Configured default preset in named-preset mode. */
+  defaultPreset?: string;
+}
+
+/** Authenticated host surface for MCP management. */
+export interface GatewayMcpAdmin {
+  list(context: Context): Promise<McpAdminListing>;
+  submitCallback(sessionKey: string, text: string, context: Context): Promise<McpCallbackResult>;
+}
+
+/** The host entry point for memory digestion. */
+export interface GatewayMemoryDigest {
+  start(writer: MemoryDigestWriter, context: Context): Promise<MemoryDigestStartResult>;
+  status(writer: MemoryDigestWriter, context: Context): Promise<MemoryDigestStatus>;
+}
+
+/** Outcome of `Gateway.resetSession`; `busy` means nothing was reset and nothing was rebuilt. */
+export type GatewaySessionReset =
+  | { readonly status: "reset"; readonly skills: number; readonly promptRebuilt: boolean }
+  | { readonly status: "busy" };
 
 /** What one channel calls the place an owner talks in, for host-generated notice wording. */
 export type ChannelScopeNoun = "chat" | "channel" | "thread";

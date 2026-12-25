@@ -1,3 +1,5 @@
+import { defaultConfigPath, parseConfig } from "../config.js";
+import type { PortConfig } from "../types/config.js";
 /**
  * `pedellus init`: guided first-run setup.
  *
@@ -26,7 +28,7 @@ import type {
 import { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { chooseLogin, interactiveChoices, loginWithChoice, terminalInteraction } from "../auth/cli.js";
 import { authStorePath, FileCredentialStore } from "../auth/store.js";
-import { defaultConfigPath, parseConfig, type PortConfig } from "../config.js";
+
 import { loadWorkspaceContextSnapshot } from "../context/workspace.js";
 import { createAuthModels, resolveModelChoices } from "../providers.js";
 import { StartupDiagnosticError } from "../startup-diagnostics.js";

@@ -2,7 +2,7 @@ import {
   AssistantEntry, LiveDoc, UserEntry,
   type CommitPublication, type ConversationId, type EntryId, type LiveState, type SubmissionId,
 } from "@earendil-works/pi-durable";
-import type { AppChannelState } from "./app.js";
+import type { AppChannelState } from "./app-state.js";
 import type { VoiceCalls } from "./app-voice.js";
 import { APP_MAIN_THREAD } from "./app-protocol.js";
 import { CALL_SUMMARY_SCAN_ENTRIES, callExcerpt, type CallExcerpt } from "./app-call-handback.js";

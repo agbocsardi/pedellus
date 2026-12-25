@@ -7,7 +7,7 @@
  * Every chunk has its own durable intent, so a crash mid-send leaves one ambiguous chunk instead of
  * a later scan sending an earlier one twice. Nothing here polls or admits owner input.
  */
-import type { CronDeliveryRecord } from "../automation/cron-delivery.js";
+import type { CronDeliveryRecord } from "../types/cron-delivery.js";
 import {
   createOutboxDrainer,
   type OriginAuthorization,

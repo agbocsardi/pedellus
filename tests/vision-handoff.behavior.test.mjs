@@ -11,7 +11,8 @@ const pkg = process.env.PI_MODEL_CANDIDATE ?? resolve(import.meta.dirname, "..")
 const ai = `${pkg}/node_modules/@earendil-works/pi-ai/dist`;
 const chord = `${pkg}/node_modules/@earendil-works/chord/dist`;
 const { openGateway } = await import(pathToFileURL(`${pkg}/dist/runtime.js`).href);
-const { parseConfig, modelKey } = await import(pathToFileURL(`${pkg}/dist/config.js`).href);
+const { parseConfig } = await import(pathToFileURL(`${pkg}/dist/config.js`).href);
+const { modelKey } = await import(pathToFileURL(`${pkg}/dist/types/config.js`).href);
 const { createVisionHandoffExtension } = await import(pathToFileURL(`${pkg}/dist/media/vision-hook.js`).href);
 const { VisionHandoff, VISION_HANDOFF_LIMITS, VISION_HANDOFF_DEFAULTS } = await import(
   pathToFileURL(`${pkg}/dist/media/vision.js`).href

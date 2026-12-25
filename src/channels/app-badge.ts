@@ -1,3 +1,4 @@
+import type { ModelReference } from "../types/config.js";
 /**
  * App side-thread badges: the fixed emoji and verb lists, the one classifier request that picks one
  * of each from a thread's title and first owner message, and the guard that only ever accepts a
@@ -11,7 +12,7 @@
 import type { Context } from "@earendil-works/chord";
 import type { ClassifierAnswer, ClassifierQuestion } from "@earendil-works/pi-ai";
 import type { Models } from "@earendil-works/pi-ai/models";
-import type { ModelReference } from "../config.js";
+
 import { journalEvent } from "../observability.js";
 import type { AppThreadBadge } from "./app-protocol.js";
 

@@ -1,3 +1,4 @@
+import { modelKey } from "../types/config.js";
 /**
  * The gateway's one authority registry and the single policy built from it.
  *
@@ -39,16 +40,16 @@ import {
 } from "@earendil-works/pi-durable";
 import type { CronOwner } from "../automation/cron.js";
 import type { CronConversationClass } from "../automation/cron-conversations.js";
-import { EMAIL_TOOL_NAME } from "../channels/email-tool.js";
-import { SKILL_TOOL_NAME } from "../context/skill-tool.js";
+import { EMAIL_TOOL_NAME } from "../types/tool-names.js";
+import { SKILL_TOOL_NAME } from "../types/tool-names.js";
 import { CLASSIFIER_MODEL_TOOL_NAME, CODEMODE_TOOL_NAME, type CodeModeIntegration } from "../extensions/codemode.js";
 import type { DigestRunLimits } from "../history/digest-limits.js";
 import { memoryDigestCurationTools } from "../history/memory-digest.js";
 import { isChatSessionKey } from "../history/scope.js";
 import type { McpAdmin, McpIntegration } from "../mcp/index.js";
 import type { SessionMcpManager } from "../acp/session-mcp.js";
-import { MEMORY_TOOL_NAMES } from "../memory/contracts.js";
-import { modelKey } from "../config.js";
+import { MEMORY_TOOL_NAMES } from "../types/tool-names.js";
+
 import { ConfigToolCaptureDoc, validCapturedToolNames, verifyCapturedTool } from "../tools/config-authority.js";
 
 /** The durable class of one cron automation conversation, as this host recorded it. */

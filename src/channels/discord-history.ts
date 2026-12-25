@@ -1,3 +1,4 @@
+import { DISCORD_HISTORY_TOOL_NAME } from "../types/tool-names.js";
 /**
  * Bounded, read-only Discord history as a model-facing capability.
  *
@@ -17,7 +18,6 @@ import { Type } from "typebox";
 import { defineExtension, defineTool, type ConversationId, type Extension } from "@earendil-works/pi-durable";
 import { createSingleHostRegistry, type SingleHostRegistry } from "./contracts.js";
 
-export const DISCORD_HISTORY_TOOL_NAME = "discord_history";
 
 export const DISCORD_HISTORY_LIMITS = {
   defaultMessages: 500,

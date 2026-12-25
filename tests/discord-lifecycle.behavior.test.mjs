@@ -33,7 +33,7 @@ const { createDiscordJsTransport } = await import(
   new URL('../dist/channels/discord-js.js', import.meta.url).href
 );
 const discord = await import('discord.js');
-const { DiscordState } = await import(new URL('../dist/channels/discord.js', import.meta.url).href);
+const { DiscordState } = await import(new URL('../dist/channels/discord-state.js', import.meta.url).href);
 
 /** A Collection-like wrapper, as discord.js exposes `.values()`/`.map()` on these. */
 function collection(items) {

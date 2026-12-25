@@ -1,3 +1,4 @@
+import type { AppVoiceConfig } from "../types/config.js";
 /**
  * Voice calls on the app channel (docs/VOICE.md).
  *
@@ -8,7 +9,7 @@
  */
 
 import { randomBytes } from "node:crypto";
-import type { AppVoiceConfig } from "../config.js";
+
 import { looksLikeOAuthCallback, OAUTH_CALLBACK_MAX_CHARS } from "../mcp/surface.js";
 import { journalEvent } from "../observability.js";
 import type { AppVoiceHooks, AppVoiceSocket } from "./app-listener.js";

@@ -1,9 +1,5 @@
-export {
-  ACP_CONFIG_LIMITS,
-  parseAcpConfig,
-  type AcpClientMcpConfig,
-  type AcpConfig,
-} from "./config.js";
+export { ACP_CONFIG_LIMITS, parseAcpConfig } from "./config.js";
+export type { AcpClientMcpConfig, AcpConfig } from "../types/config.js";
 export {
   ACP_PROJECT_CONTEXT_LIMITS,
   AcpProjectPathError,
@@ -52,4 +48,3 @@ export {
   type AcpToolKind,
 } from "./protocol.js";
 export { createAcpStdioTransport, type AcpStdioHandlers, type AcpStdioTransport } from "./stdio.js";
-export { runAcpAdapter, type RunAcpAdapterOptions } from "./adapter.js";

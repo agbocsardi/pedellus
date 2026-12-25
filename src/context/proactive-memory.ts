@@ -1,13 +1,15 @@
+import { type ModelReference, PROACTIVE_MEMORY_DEFAULTS, type ProactiveMemoryConfig } from "../types/config.js";
 import { awaitWithContext, withAbortSignal, type Context } from "@earendil-works/chord/context";
 import type { ClassifierAnswer, ClassifierQuestion, Message, UserMessage } from "@earendil-works/pi-ai";
 import {
   GenerationTask, UserEntry, defineDoc, defineExtension, hook,
   type ContextView, type ConversationId, type EntryId, type Extension, type Harness, type HookApi,
 } from "@earendil-works/pi-durable";
-import { PROACTIVE_MEMORY_DEFAULTS, type ModelReference, type ProactiveMemoryConfig } from "../config.js";
+
+
 import { reportFailure } from "../failure-diagnostics.js";
 import { journalEvent } from "../observability.js";
-import { preparedContextReplay } from "../recovery/prepared.js";
+import { preparedContextReplay } from "../tasks/prepared.js";
 import { loadMemoryContext, type MemoryTopicEntry } from "./memory.js";
 
 type Topic = Pick<MemoryTopicEntry, "path" | "description" | "updatedAt">;

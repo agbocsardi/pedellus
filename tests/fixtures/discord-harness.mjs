@@ -20,7 +20,6 @@ export const {
   DISCORD_HISTORY_PROVENANCE,
   DISCORD_HISTORY_REFUSALS,
   DISCORD_HISTORY_SESSION_DENIED,
-  DISCORD_HISTORY_TOOL_NAME,
   parseDiscordHistoryArguments,
   parseDiscordHistoryBound,
   renderDiscordHistory,
@@ -29,9 +28,11 @@ export const { inProcessTerminalConversation } = await import(new URL('../../dis
 export const { getCurrentSystemPrompt } = await import(`${modules}/pi-ai/dist/utils/transcript.js`);
 export const { parseConfig, loadConfig } = await import(new URL('../../dist/config.js', import.meta.url).href);
 export const { openGateway } = await import(new URL('../../dist/runtime.js', import.meta.url).href);
-export const { runDiscord, DiscordState, validateOptions, decodeDiscordSessionKey } = await import(
+export const { runDiscord, validateOptions, decodeDiscordSessionKey } = await import(
   new URL('../../dist/channels/discord.js', import.meta.url).href
 );
+export const { DiscordState } = await import(new URL('../../dist/channels/discord-state.js', import.meta.url).href);
+export const { DISCORD_HISTORY_TOOL_NAME } = await import(new URL('../../dist/types/tool-names.js', import.meta.url).href);
 export const {
   DISCORD_TEXT_LIMIT,
   DiscordTransportError,

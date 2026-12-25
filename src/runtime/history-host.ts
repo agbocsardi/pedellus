@@ -1,3 +1,4 @@
+import type { ModelReference } from "../types/config.js";
 /**
  * History host wiring of one gateway open: the store identity, the episode catalog and its optional
  * summary pass, the derived search index, the memory-recall host and every read-only history method
@@ -19,25 +20,28 @@ import {
   type Harness as HarnessType,
   type Tx,
 } from "@earendil-works/pi-durable";
-import { createDigestSource, type DigestSource } from "./digestion.js";
-import type { DigestRunLimits } from "./digest-limits.js";
-import { EpisodeDoc, createEpisodeCatalog, type EpisodeCatalog, type HistoryEpisode } from "./episodes.js";
-import { createHistoryIndex, HISTORY_INDEX_LIMITS, historyIndexPath, type HistoryIndex, type HistorySession } from "./index.js";
-import { runMemorySqlQuery } from "./sql-query.js";
-import { EPISODE_SUMMARY_QUEUE_LIMITS, EpisodeSummaryDoc, episodeSummaryKey } from "./summary-queue.js";
-import { createEpisodeSummaries, type EpisodeSummaries } from "./summary-task.js";
-import { normalizeReadySummary, readEpisodeDocument, type HistorySummaryView } from "./summary-view.js";
-import { readChatSessions, type ChatScopeExclusion, type HistoryChatSession } from "./scope.js";
-import { ensureStoreIdentity, type StoreIdentity } from "./store-identity.js";
+import { createDigestSource, type DigestSource } from "../history/digestion.js";
+import type { DigestRunLimits } from "../history/digest-limits.js";
+import { EpisodeDoc, createEpisodeCatalog, type EpisodeCatalog, type HistoryEpisode } from "../history/episodes.js";
+import { createHistoryIndex, HISTORY_INDEX_LIMITS, historyIndexPath, type HistoryIndex, type HistorySession } from "../history/index.js";
+import { runMemorySqlQuery } from "../history/sql-query.js";
+import { EPISODE_SUMMARY_QUEUE_LIMITS, EpisodeSummaryDoc, episodeSummaryKey } from "../history/summary-queue.js";
+import { createEpisodeSummaries, type EpisodeSummaries } from "../history/summary-task.js";
+import { normalizeReadySummary, readEpisodeDocument } from "../history/summary-view.js";
+import type { HistorySummaryView } from "../types/history.js";
+import { readChatSessions, type ChatScopeExclusion, type HistoryChatSession } from "../history/scope.js";
+import { ensureStoreIdentity, type StoreIdentity } from "../history/store-identity.js";
 import { createHistoryBackend } from "../memory/history.js";
 import { createNotesBackend } from "../memory/notes.js";
 import { createMemoryService } from "../memory/service.js";
-import { MEMORY_TOOL_NAMES, type MemoryHost, type MemoryService } from "../memory/contracts.js";
+import { type MemoryHost, type MemoryService } from "../memory/contracts.js";
+import { MEMORY_TOOL_NAMES } from "../types/tool-names.js";
 import { ConfigToolCaptureDoc, verifyCapturedTool } from "../tools/config-authority.js";
-import type { ModelReference } from "../config.js";
-import type { ConversationRegistry } from "../runtime/authority.js";
-import { SessionMap, type SessionScope } from "../runtime/sessions.js";
-import type { Gateway, HistoryEntryQuery, OpenGatewayOptions } from "../runtime/types.js";
+
+import type { ConversationRegistry } from "./authority.js";
+import { SessionMap } from "../history/scope.js";
+import type { SessionScope } from "./sessions.js";
+import type { Gateway, HistoryEntryQuery, OpenGatewayOptions } from "./types.js";
 
 export interface EpisodeSummaryPassOptions {
   /** The validated effective summary model; `undefined` disables the pass. */

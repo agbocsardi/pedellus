@@ -1,5 +1,5 @@
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { CONTEXT_SECTION_KEYS } from "../context/index.js";
+import { CONTEXT_SECTION_KEYS } from "../types/context.js";
 
 /**
  * Prepared provider dispatches are the only task phases that replay pinned

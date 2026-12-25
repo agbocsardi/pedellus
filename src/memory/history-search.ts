@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Context } from "@earendil-works/chord";
 import { ResetEntry, type EntryId, type EntryRecord } from "@earendil-works/pi-durable";
-import type { HistoryHit, HistorySummaryHit } from "../history/index.js";
+import type { HistoryHit, HistorySummaryHit } from "../types/history.js";
 import type { MemoryBackend, MemoryHit, MemoryHost, MemoryPage, MemoryQuery, MemoryScope } from "./contracts.js";
 import { episodeFilters, matchesEpisode, matchesPart, partHit, projectEntry, queryKey } from "./history-source.js";
 import { encodeRef, hash } from "./validation.js";

@@ -30,7 +30,7 @@ import {
   RestartInProgressError,
   type RestartRequestOutcome,
 } from "../restart.js";
-import type { GatewayModelList } from "../runtime.js";
+import type { GatewayModelList } from "./contracts.js";
 import {
   projectConversationStatus,
   type ChannelGateway,

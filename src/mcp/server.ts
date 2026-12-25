@@ -1,3 +1,4 @@
+import type { McpHttpServerConfig, McpServerConfig } from "../types/config.js";
 import {
   McpClient,
   McpTimeoutError,
@@ -9,12 +10,8 @@ import {
   type Tool as McpTool,
 } from "@earendil-works/pi-mcp";
 import { McpOAuthProvider, adaptOAuthProvider } from "@earendil-works/pi-mcp/oauth";
-import {
-  mcpServerUsesOAuth,
-  mcpTimeoutMs,
-  type McpHttpServerConfig,
-  type McpServerConfig,
-} from "./config.js";
+import { mcpServerUsesOAuth, mcpTimeoutMs } from "./config.js";
+
 import {
   MCP_ELICITATION_MAX_ROUNDS,
   MCP_ELICITATION_PROTOCOL_VERSION,

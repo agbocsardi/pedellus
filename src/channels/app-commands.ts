@@ -21,7 +21,7 @@ import {
 import {
   AskQuestionsDoc, claimOutcomeText, claimQuestionAnswer, claimTypedQuestionAnswer,
 } from "../questions/index.js";
-import type { GatewayModelSelection } from "../runtime.js";
+import type { GatewayModelSelection } from "./contracts.js";
 import type { ControlCoordinator } from "./controls.js";
 import {
   handleOAuthCallback, matchingPresetName, MCP_UNAVAILABLE_HOST, MODEL_LISTING_UNAVAILABLE,
@@ -50,8 +50,8 @@ import {
   appendEvent, appendMessage, boundNotice, findDurableMessage, hasEventId, latestReaction,
   MAX_LATE_CONTROL_CHARS, MAX_NOTICE_CHARS, pruneEvents, pruneKeys, publishQuestionEvents, QUEUE_FULL,
   queueNotice, sessionForThread,
-} from "./app.js";
-import type { AppChannelState, AppControl, AppGateway, SendAdmission } from "./app.js";
+} from "./app-state.js";
+import type { AppChannelState, AppControl, AppGateway, SendAdmission } from "./app-state.js";
 import type { AppDelivery } from "./app-delivery.js";
 
 type LiveSocket = {

@@ -889,7 +889,7 @@ test('a reopen reports interrupted controls, releases held acknowledgements and 
   // with its held acknowledgement, one applied command whose acknowledgement never went out, and
   // one turn admitted before the process died without ever being submitted.
   const store = await openAppStore('recovery', {});
-  const { AppState } = await import(new URL('../dist/channels/app.js', import.meta.url).href);
+  const { AppState } = await import(new URL('../dist/channels/app-state.js', import.meta.url).href);
   const stateConversation = await store.gateway.conversationFor('app:channel-state', context);
   await stateConversation.commit(async (tx) => {
     const doc = await tx.doc(AppState, stateConversation.id);
@@ -1041,7 +1041,7 @@ test('scheduled results are delivered through the channel-neutral outbox as curs
   // as an earlier session would have left them; the startup scan then delivers without a tick.
   const store = await openAppStore('scheduled', {});
   const { CronDeliveriesDoc } = await import(new URL('../dist/automation/cron-delivery.js', import.meta.url).href);
-  const { AppState } = await import(new URL('../dist/channels/app.js', import.meta.url).href);
+  const { AppState } = await import(new URL('../dist/channels/app-state.js', import.meta.url).href);
   const stateConversation = await store.gateway.conversationFor('app:channel-state', context);
   await stateConversation.commit(async (tx) => {
     const doc = await tx.doc(AppState, stateConversation.id);
@@ -1198,7 +1198,7 @@ test('thread registry is durable, creation is idempotent, and only open side thr
 
 test('threads lists only the 200 most recently active archives without deleting older ones', { timeout: 15_000 }, async () => {
   const store = await openAppStore('archive-list');
-  const { AppState } = await import('../dist/channels/app.js');
+  const { AppState } = await import('../dist/channels/app-state.js');
   try {
     // Seed the full registry before the listener takes its in-memory snapshot.
     const state = await store.gateway.conversationFor('app:channel-state', context);
@@ -1648,7 +1648,7 @@ test('a replayed side-thread add from before the redirect reports only the job i
 
 test('a stored map that aliases Main to a side thread is refused without adopting the alias', { timeout: 20_000 }, async () => {
   const { CronJobsDoc } = await import(new URL('../dist/automation/cron.js', import.meta.url).href);
-  const { SessionMap } = await import(new URL('../dist/runtime/sessions.js', import.meta.url).href);
+  const { SessionMap } = await import(new URL('../dist/history/scope.js', import.meta.url).href);
   const { encodedSessionKey } = await import(new URL('../dist/history/scope.js', import.meta.url).href);
   await withChannel('side-cron-alias', { cron: true }, async ({ base, store }) => {
     const device = await connectV2(base, await pairedDevice(store, base));
@@ -1771,7 +1771,7 @@ test('a registered app fork inherits only the prefix through its anchor and reop
     const wrong = await request(device, 'fork-wrong', 'thread.create', { key: 'fork-wrong', from });
     assert.equal(wrong.ok, true);
     const wrongChat = await original.gateway.conversationFor(`${APP_CHAT_SESSION_KEY}:${wrong.thread}`, context);
-    const { AppState } = await import('../dist/channels/app.js');
+    const { AppState } = await import('../dist/channels/app-state.js');
     const appDoc = await original.gateway.conversationFor('app:channel-state', context);
     await main.reset(undefined, context);
     const resetAt = await main.commit((tx) => tx.latestEntryId(main.id), context);
@@ -1822,7 +1822,7 @@ test('capacity-blocked side deliveries neither take dispatch slots nor replay a 
   const store = await openAppStore('cron-capacity');
   let app;
   try {
-    const { AppState } = await import('../dist/channels/app.js');
+    const { AppState } = await import('../dist/channels/app-state.js');
     const { CronDeliveriesDoc } = await import('../dist/automation/cron-delivery.js');
     const sideKey = `${APP_CHAT_SESSION_KEY}:t_blocked`;
     const side = await store.gateway.conversationFor(sideKey, context);
@@ -1897,7 +1897,7 @@ test('snapshot-blocked archived deliveries neither take dispatch slots nor delay
   const store = await openAppStore('cron-snapshot-cap', { gatewayOptions });
   let app;
   try {
-    const { AppState } = await import('../dist/channels/app.js');
+    const { AppState } = await import('../dist/channels/app-state.js');
     const { CronDeliveriesDoc } = await import('../dist/automation/cron-delivery.js');
     const { defineDoc } = await import('@earendil-works/pi-durable');
     const { encodedSessionKey } = await import('../dist/history/scope.js');
@@ -1981,7 +1981,7 @@ test('archived mappings do not pin snapshot slots or force a restart below the s
   const free = `${APP_CHAT_SESSION_KEY}:t_free`;
   const cold = `${APP_CHAT_SESSION_KEY}:t_cold`;
   try {
-    const { AppState } = await import('../dist/channels/app.js');
+    const { AppState } = await import('../dist/channels/app-state.js');
     const { defineDoc } = await import('@earendil-works/pi-durable');
     const { encodedSessionKey } = await import('../dist/history/scope.js');
     const mapToken = defineDoc({ kind: 'nanobot.session-map', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({ sessions: {} }), checkpointWhen: () => true });
@@ -2609,7 +2609,7 @@ async function seedQuestion(store, thread, record, { open = false } = {}) {
   }, context);
   if (!open) return record;
   const stateConversation = await store.gateway.conversationFor('app:channel-state', context);
-  const { AppState } = await import(new URL('../dist/channels/app.js', import.meta.url).href);
+  const { AppState } = await import(new URL('../dist/channels/app-state.js', import.meta.url).href);
   await stateConversation.commit(async (tx) => {
     const doc = await tx.doc(AppState, stateConversation.id);
     const cursor = doc.nextCursor;
@@ -3190,7 +3190,7 @@ test('a later notice never overtakes a held control acknowledgement in the same 
 });
 
 test('an applied control commits its effects once: one divider per /new, one owed restart', async () => {
-  const { commitControlApplied } = await import(new URL('../dist/channels/app.js', import.meta.url).href);
+  const { commitControlApplied } = await import(new URL('../dist/channels/app-state.js', import.meta.url).href);
   const at = new Date(0).toISOString();
   const doc = {
     nextCursor: 1, floor: 0, events: [], pending: [], devices: [], pairings: [], acks: {},
@@ -3213,7 +3213,7 @@ test('an applied control commits its effects once: one divider per /new, one owe
 test('an interrupted or unplaceable restart reports the restart wording and is never requested', { timeout: 30_000 }, async () => {
   // A reopen reports a restart recorded but never confirmed, with or without its held acknowledgement.
   const reopened = await openAppStore('restart-recovery', {});
-  const { AppState } = await import(new URL('../dist/channels/app.js', import.meta.url).href);
+  const { AppState } = await import(new URL('../dist/channels/app-state.js', import.meta.url).href);
   const stateConversation = await reopened.gateway.conversationFor('app:channel-state', context);
   await stateConversation.commit(async (tx) => {
     const doc = await tx.doc(AppState, stateConversation.id);
@@ -3268,7 +3268,7 @@ test('an interrupted or unplaceable restart reports the restart wording and is n
 
 test('a replayed request id of a recovered /restart is answered from its record, never run', { timeout: 30_000 }, async () => {
   const store = await openAppStore('restart-replay', {});
-  const { AppState } = await import(new URL('../dist/channels/app.js', import.meta.url).href);
+  const { AppState } = await import(new URL('../dist/channels/app-state.js', import.meta.url).href);
   const stateConversation = await store.gateway.conversationFor('app:channel-state', context);
   await stateConversation.commit(async (tx) => {
     const doc = await tx.doc(AppState, stateConversation.id);
@@ -3339,7 +3339,7 @@ test('a control does not prepare or resubmit an earlier input that is already pl
 
 test('callback receipts and interruption notices wait behind a held control acknowledgement', { timeout: 30_000 }, async () => {
   const store = await openAppStore('held-other-notices', {});
-  const { AppState } = await import(new URL('../dist/channels/app.js', import.meta.url).href);
+  const { AppState } = await import(new URL('../dist/channels/app-state.js', import.meta.url).href);
   const { CronDeliveriesDoc } = await import(new URL('../dist/automation/cron-delivery.js', import.meta.url).href);
   const stateConversation = await store.gateway.conversationFor('app:channel-state', context);
   await stateConversation.commit(async (tx) => {

@@ -1,3 +1,4 @@
+import type { McpConfig, McpHttpOAuthConfig, McpHttpServerConfig, McpOAuthClientConfig, McpServerBase, McpServerConfig, McpStdioServerConfig } from "../types/config.js";
 import { resolve } from "node:path";
 import { isPathWithin } from "../execution/policy.js";
 
@@ -12,73 +13,7 @@ import { isPathWithin } from "../execution/policy.js";
  * value, matching `credentials` and `telegram.tokenEnv`. Values are resolved from the host
  * environment at connect time and never appear in diagnostics or documentation examples.
  */
-export interface McpServerBase {
-  /** Keep the entry without connecting it. Default true. */
-  readonly enabled?: boolean;
-  /** One line describing what the server offers; used as the Code Mode namespace summary. */
-  readonly description?: string;
-  /** Per-request timeout in seconds. Default 60. */
-  readonly timeoutSeconds?: number;
-}
 
-/** A local server launched as one executable with its own argument vector (never a shell string). */
-export interface McpStdioServerConfig extends McpServerBase {
-  readonly command: string;
-  readonly args?: readonly string[];
-  /** Working directory; absolute or relative to the workspace, and confined to it. */
-  readonly cwd?: string;
-  /** Child environment: variable name -> host environment variable name that supplies its value. */
-  readonly env?: Readonly<Record<string, string>>;
-}
-
-/**
- * Pre-registered OAuth 2.0 client configuration for a Streamable HTTP MCP server whose provider
- * does not support dynamic client registration (for example Google Workspace MCP servers).
- *
- * Credentials are referenced by host environment variable name, never raw values.
- */
-export interface McpOAuthClientConfig {
-  /** Host environment variable name supplying the OAuth `client_id`. */
-  readonly clientIdEnv: string;
-  /** Optional host environment variable name supplying the OAuth `client_secret`. */
-  readonly clientSecretEnv?: string;
-  /** Optional explicit OAuth scopes (space-joined in authorization requests). */
-  readonly scopes?: readonly string[];
-  /** Optional fixed loopback port on `127.0.0.1` for `/callback` (1–65535). Default: ephemeral port. */
-  readonly callbackPort?: number;
-}
-
-export type McpHttpOAuthConfig = boolean | McpOAuthClientConfig;
-
-/** A remote Streamable HTTP server. Legacy HTTP+SSE is not supported. */
-export interface McpHttpServerConfig extends McpServerBase {
-  /** `https:` URL, or `http:` on a loopback host. */
-  readonly url: string;
-  /** Request headers: header name -> host environment variable name that supplies its value. */
-  readonly headers?: Readonly<Record<string, string>>;
-  /**
-   * Use an OAuth bearer token from this runtime's private MCP token store instead of a configured
-   * `Authorization` header. The token is obtained by an owner-approved browser login; the gateway
-   * only reads it, and never prints it, at connect time. `true` uses dynamic client registration;
-   * an object configures a pre-registered client via host environment variable names. `false` or
-   * absent requires a static header or an unauthenticated server.
-   */
-  readonly oauth?: McpHttpOAuthConfig;
-  /**
-   * Enable stateless MCP 2026-07-28 form elicitation (MRTR) on `tools/call` for servers such as
-   * Google Workspace `/mcp/v1` endpoints. Approval prompts are rendered via the chat's owner
-   * question surface and replayed with `requestState` and `inputResponses`.
-   */
-  readonly elicitation?: boolean;
-}
-
-export type McpServerConfig = McpStdioServerConfig | McpHttpServerConfig;
-
-export interface McpConfig {
-  /** Config-level opt-in. False installs no MCP client, no MCP tools and no product Code Mode. */
-  readonly enabled: boolean;
-  readonly servers: Readonly<Record<string, McpServerConfig>>;
-}
 
 /** Bounds that keep untrusted server metadata from reaching a prompt or a schema unbounded. */
 export const MCP_LIMITS = Object.freeze({

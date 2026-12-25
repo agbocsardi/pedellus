@@ -2,7 +2,7 @@ import type { WebTransport } from "./fetch.js";
 import type { WebResolver } from "./resolver.js";
 import type { WebSearchTransport } from "./search.js";
 
-export type { WebConfig, WebSearchConfig } from "./config.js";
+export type { WebConfig, WebSearchConfig } from "../types/config.js";
 export { parseWebConfig } from "./config.js";
 export {
   PublicWebFetcher,

@@ -24,7 +24,7 @@ import {
   consumeInterruptedRunReport,
   InterruptedRunReportsDoc,
   interruptedRunReportPending,
-} from "../recovery/interruption.js";
+} from "./interruption.js";
 
 /** A committing handle: a Harness, a Session conversation or a host's session line. */
 export interface Committer {

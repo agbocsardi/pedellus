@@ -1,3 +1,4 @@
+import type { FollowUpMode } from "../types/config.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmod, unlink } from "node:fs/promises";
 import { connect, createServer, type Server, type Socket } from "node:net";
@@ -27,14 +28,15 @@ import {
   validateAcpClientMcpServers,
   type AcpClientMcpServerSpec,
 } from "../acp/session-mcp.js";
-import type { AppConsole } from "../channels/app.js";
+import type { AppConsole } from "../channels/app-state.js";
 import {
   LocalAttachmentError,
   prepareLocalAttachment,
   type LocalAttachment,
   type LocalAttachmentRejection,
 } from "../media/local.js";
-import type { Gateway, GatewayMcpAdmin, GatewayModelSelectionRequest } from "../runtime.js";
+import type { GatewayMcpAdmin, GatewayModelSelectionRequest } from "../channels/contracts.js";
+import type { Gateway } from "../runtime.js";
 import {
   AskQuestionsDoc,
   claimQuestionAnswer,
@@ -43,8 +45,9 @@ import {
   type AskOptionId,
   type AskQuestionView,
 } from "../questions/index.js";
-import { isTurnInterruptionNotice } from "../recovery/interruption.js";
-import { CRON_OPERATOR_LIMITS, CronOperatorInputError, type CronOperator } from "../automation/operator.js";
+import { isTurnInterruptionNotice } from "../tasks/interruption.js";
+import { CRON_OPERATOR_LIMITS } from "../automation/operator-types.js";
+import { CronOperatorInputError, type CronOperator } from "../automation/operator.js";
 import { CRON_INSPECT_LIMITS, CRON_INSPECT_SECTIONS, type CronInspectSection } from "../automation/cron-inspect.js";
 import { MAX_DATE_MS } from "../automation/cron-schedule.js";
 import { LocalEventInputError, parseLocalEventInput, type NormalizedLocalEvent } from "../automation/events.js";
@@ -58,7 +61,7 @@ import {
   type RestartDeferredEnd,
   type RestartRequestOutcome,
 } from "../restart.js";
-import type { FollowUpMode } from "../config.js";
+
 import {
   inProcessTerminalConversation,
   projectEntry,

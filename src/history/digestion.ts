@@ -117,7 +117,7 @@ import {
   isDigestEntriesBound,
   type DigestBatchLimits,
 } from "./digest-limits.js";
-import { CRON_INPUT_ENTRY_KIND } from "../automation/cron.js";
+import { CRON_INPUT_ENTRY_KIND } from "../types/entry-kinds.js";
 import { validateMappedSessions } from "./index-db.js";
 import type { HistoryChatSession } from "./scope.js";
 import {
@@ -133,7 +133,7 @@ import {
   joinedParts,
   jsonText,
   messageText,
-} from "./transcript.js";
+} from "../transcript.js";
 
 // Shared transcript primitives keep their historical digestion export names.
 export { COMPACT_PREVIEW_MARKER, clipPreview, cutsSurrogatePair, evidenceSlice, messageText };

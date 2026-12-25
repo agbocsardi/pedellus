@@ -22,7 +22,8 @@ const chord = `${pkg}/node_modules/@earendil-works/chord/dist`;
 const durable = `${pkg}/node_modules/@earendil-works/pi-durable/dist`;
 const load = (path) => import(pathToFileURL(path).href);
 
-const { CRON_INPUT_ENTRY_KIND, CRON_JOBS_KIND, CronJobsDoc, createCronFoundation } = await load(
+const { CRON_INPUT_ENTRY_KIND } = await load(`${pkg}/dist/types/entry-kinds.js`);
+const { CRON_JOBS_KIND, CronJobsDoc, createCronFoundation } = await load(
   `${pkg}/dist/automation/cron.js`,
 );
 const { CronConversationDoc } = await load(`${pkg}/dist/automation/cron-conversations.js`);

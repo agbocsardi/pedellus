@@ -17,7 +17,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync, constants as SQLITE } from "node:sqlite";
 import { pathToFileURL } from "node:url";
-import type { MemoryCoverage, MemoryScope } from "../memory/contracts.js";
+import type { MemoryCoverage, MemoryScope, MemorySqlResult, SqlViewDescription } from "../memory/contracts.js";
 import { hash } from "../memory/validation.js";
 
 export const SQL_QUERY_LIMITS = Object.freeze({
@@ -26,26 +26,6 @@ export const SQL_QUERY_LIMITS = Object.freeze({
   maxRows: 200,
   maxCellChars: 4_000,
 });
-
-export interface SqlViewDescription {
-  readonly name: string;
-  readonly scope: "mapped-chats" | "owner-diagnostics";
-  readonly description: string;
-  readonly columns: readonly string[];
-  readonly sampleRows: readonly Record<string, unknown>[];
-}
-
-export interface MemorySqlResult {
-  readonly mode: "describe" | "sql";
-  readonly columns?: readonly string[];
-  readonly rows?: readonly Record<string, unknown>[];
-  readonly rowCount?: number;
-  readonly truncated?: boolean;
-  readonly views?: readonly SqlViewDescription[];
-  readonly diagnosticsEnabled: boolean;
-  readonly coverage: MemoryCoverage;
-  readonly freshness: Readonly<Record<string, unknown>>;
-}
 
 type AuthorizerFn = (
   action: number,

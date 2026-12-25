@@ -1,10 +1,11 @@
+import type { EmailImapConfig } from "../types/config.js";
 /**
  * Durable IMAP polling watermark and bounded dedupe state stored in the `email:state`
  * channel-state conversation (never an ordinary chat, never granted tool authority).
  */
 import { createHash } from "node:crypto";
 import { defineDoc } from "@earendil-works/pi-durable";
-import type { EmailImapConfig } from "./email-config.js";
+
 
 export { EMAIL_STATE_SESSION_KEY } from "../history/scope.js";
 

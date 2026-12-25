@@ -31,8 +31,9 @@ import { clearCodeModeStore } from "../extensions/codemode.js";
 import { appendIdleRolloverReset, type IdleRolloverReset } from "../history/idle-rollover.js";
 import { AskQuestionsDoc, cancelPendingQuestions } from "../questions/index.js";
 import type { CommitEffects, ContextOverlay } from "./authority.js";
-import { SessionMap } from "./sessions.js";
-import type { GatewayContextSnapshotProvider, GatewaySessionReset } from "./types.js";
+import { SessionMap } from "../history/scope.js";
+import type { GatewayContextSnapshotProvider } from "../context/workspace.js";
+import type { GatewaySessionReset } from "../channels/contracts.js";
 
 function bindContextSnapshot(value: object | undefined, conversationId: ConversationId): ConversationContextSnapshot {
   const snapshot: Record<string, unknown> = Object.create(null) as Record<string, unknown>;

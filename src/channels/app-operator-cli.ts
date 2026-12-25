@@ -9,7 +9,8 @@
  * one-time pairing code itself.
  */
 import type { Context } from "@earendil-works/chord";
-import type { LocalGatewayClient } from "../local/client.js";
+import type { AppDeviceListing, AppPairingCreated, AppPairingRefusal } from "./app-state.js";
+import type { AppShortcutCreated, AppShortcutListing, AppShortcutRefusal } from "./app-shortcuts.js";
 import { CliCommandError, CliUsageError, parseCliFlags, type CliFlagSpec, type CliFlags } from "../cli-flags.js";
 import { commandUsage, findCommandHelp, renderCommandHelp } from "../help/cli.js";
 import { generatePushKeys } from "./app-push.js";
@@ -148,9 +149,22 @@ export async function runAppPushKeys(output: NodeJS.WriteStream): Promise<void> 
   ].join("\n"));
 }
 
+type AppPairingResult = AppPairingCreated | { readonly refused: AppPairingRefusal };
+type AppShortcutResult = AppShortcutCreated | { readonly refused: AppShortcutRefusal };
+
+/** The narrow operator port an app command needs from its transport client. */
+export interface AppCommandClient {
+  appPair(label: string | undefined, context: Context): Promise<AppPairingResult>;
+  appDevices(context: Context): Promise<readonly AppDeviceListing[]>;
+  appRevoke(label: string, context: Context): Promise<"revoked" | "missing">;
+  appShortcutAdd(label: string, context: Context): Promise<AppShortcutResult>;
+  appShortcutList(context: Context): Promise<readonly AppShortcutListing[]>;
+  appShortcutRevoke(label: string, context: Context): Promise<"revoked" | "missing">;
+}
+
 /** Render one command's bounded answer; the caller owns the connection's lifecycle. */
 export async function runAppCommand(options: {
-  readonly client: LocalGatewayClient;
+  readonly client: AppCommandClient;
   readonly command: AppCommand;
   readonly output: NodeJS.WriteStream;
   readonly context: Context;

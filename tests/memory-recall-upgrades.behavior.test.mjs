@@ -8,7 +8,7 @@ import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from "
 import { parseConfig } from "../dist/config.js";
 import { loadMemoryContext } from "../dist/context/memory.js";
 import { formatProactiveMemoryHint } from "../dist/context/proactive-memory.js";
-import { compileFtsQuery } from "../dist/history/fts-query.js";
+import { compileFtsQuery } from "../dist/fts-query.js";
 import { openGateway } from "../dist/runtime.js";
 
 function extractMemoryOutput(request, toolName) {

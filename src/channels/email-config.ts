@@ -1,3 +1,4 @@
+import type { EmailAttachmentConfig, EmailConfig, EmailImapConfig, EmailInboundConfig, EmailPostAction, EmailSmtpConfig } from "../types/config.js";
 /**
  * Explicit opt-in configuration for the owner email channel:
  * - Outbound host-pinned SMTP `email` tool (always delivers to `ownerAddress`).
@@ -7,58 +8,7 @@
  * IMAP (no cleartext fallback), and absent `email` leaves every email path disabled.
  */
 
-export type EmailPostAction = "seen" | "none" | "move";
 
-export interface EmailSmtpConfig {
-  readonly host: string;
-  readonly port: number;
-  readonly secure: boolean;
-  /** STARTTLS is required when `secure` is false; cleartext submission is refused. */
-  readonly requireTls: boolean;
-  readonly user: string;
-  /** Environment variable name holding the SMTP password; never stored in config. */
-  readonly passwordEnv: string;
-  /** Single `addr` or `Name <addr>` From value for outbound owner emails. */
-  readonly from: string;
-}
-
-export interface EmailImapConfig {
-  readonly host: string;
-  readonly port: number;
-  readonly secure: boolean;
-  readonly user: string;
-  /** Environment variable name holding the IMAP password; never stored in config. */
-  readonly passwordEnv: string;
-  readonly mailbox: string;
-}
-
-export interface EmailAttachmentConfig {
-  /** Exact `type/subtype` patterns, `type/*`, or `*`; empty stores nothing. */
-  readonly allowedTypes: readonly string[];
-  readonly maxBytes: number;
-  readonly maxCount: number;
-}
-
-export interface EmailInboundConfig {
-  readonly imap: EmailImapConfig;
-  /** Exact lowercase sender addresses; defaults to `[ownerAddress]`. No wildcards or duplicates. */
-  readonly allowFrom: readonly string[];
-  readonly pollIntervalSeconds: number;
-  readonly maxBodyChars: number;
-  readonly postAction: EmailPostAction;
-  /** Required exactly when `postAction` is `"move"`; must differ from `imap.mailbox`. */
-  readonly postActionMailbox?: string;
-  /** Optional attachment storage rules; requires top-level `media`. */
-  readonly attachments?: EmailAttachmentConfig;
-}
-
-export interface EmailConfig {
-  /** Host-pinned single owner recipient address (lowercase normalized). */
-  readonly ownerAddress: string;
-  readonly smtp: EmailSmtpConfig;
-  /** Absent leaves inbound polling completely disabled. */
-  readonly inbound?: EmailInboundConfig;
-}
 
 export const EMAIL_LIMITS = Object.freeze({
   pollIntervalDefaultSeconds: 30,

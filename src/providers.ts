@@ -1,3 +1,4 @@
+import { type CustomProviderApi, type CustomProviderConfig, type ModelReference, type PortConfig, modelKey } from "./types/config.js";
 import { access, constants } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -19,13 +20,8 @@ import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generati
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import type { Api, ModelThinkingLevel } from "@earendil-works/pi-ai";
-import {
-  modelKey,
-  type CustomProviderApi,
-  type CustomProviderConfig,
-  type ModelReference,
-  type PortConfig,
-} from "./config.js";
+
+
 import { withCatalogOverlay, type CatalogOverlay } from "./model-catalog.js";
 import { StartupDiagnosticError } from "./startup-diagnostics.js";
 

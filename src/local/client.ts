@@ -2,11 +2,13 @@ import { connect } from "node:net";
 import type { Socket } from "node:net";
 import { StringDecoder } from "node:string_decoder";
 import type { Context } from "@earendil-works/chord";
+import { LocalRemoteError } from "../types/local-error.js";
+export { LocalRemoteError } from "../types/local-error.js";
 import type { Cursor } from "@earendil-works/pi-durable";
 import type { HistoryEpisode, HistoryEpisodePage, HistoryEpisodeQuery } from "../history/episodes.js";
 import type { HistoryPage, HistoryQuery } from "../history/index.js";
 import type { MemoryDigestStartResult, MemoryDigestStatusView } from "../history/memory-digest.js";
-import type { GatewayModelList, GatewayModelSelection, GatewayModelSelectionRequest } from "../runtime.js";
+import type { GatewayModelList, GatewayModelSelection, GatewayModelSelectionRequest } from "../channels/contracts.js";
 import type { ModelReloadResult } from "../model-reload.js";
 import type { McpAdminListing, McpCallbackResult } from "../mcp/index.js";
 import type { McpAuthorizationLink } from "../mcp/surface.js";
@@ -23,7 +25,7 @@ import type { CronScheduleInput } from "../automation/cron.js";
 import type { CronDiagnosticResult, CronDiagnosticSelector } from "../automation/cron-diagnostics.js";
 import type { CronInspectOptions, CronJobInspectResult } from "../automation/cron-inspect.js";
 import type { LocalEventEmitResult, LocalEventInput } from "../automation/events.js";
-import type { AppDeviceListing, AppPairingCreated, AppPairingRefusal } from "../channels/app.js";
+import type { AppDeviceListing, AppPairingCreated, AppPairingRefusal } from "../channels/app-state.js";
 import type {
   AppShortcutCreated,
   AppShortcutListing,
@@ -64,18 +66,6 @@ class RemoteConversationBusy extends Error {
   override name = "ConversationBusy";
 }
 
-/**
- * A refusal the gateway itself sent, as opposed to a transport that stopped answering. The code
- * distinguishes a request the host rejected (`invalid`, `unavailable`) from work that merely failed
- * (`failed`), so an operator command can report a definitive refusal separately from an unknown
- * outcome after a lost response.
- */
-export class LocalRemoteError extends Error {
-  override name = "LocalRemoteError";
-  constructor(readonly code: LocalErrorCode, message: string) {
-    super(message);
-  }
-}
 
 /** Owner pairing outcome: one created code, or one fixed refusal reason. */
 export type AppPairingResult = AppPairingCreated | { readonly refused: AppPairingRefusal };

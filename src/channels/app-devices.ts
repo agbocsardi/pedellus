@@ -11,7 +11,9 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Draft } from "@earendil-works/chord";
 import { looksLikeOAuthCallback } from "../mcp/surface.js";
 import { journalEvent } from "../observability.js";
-import type { AppChannelState, AppCore, SendAdmission } from "./app.js";
+import type {
+  AppChannelState, AppConsole, AppCore, AppDeviceListing, AppPairingCreated, AppPairingRefusal, SendAdmission,
+} from "./app-state.js";
 import { APP_LIMITS, APP_MAIN_THREAD, APP_PAIR_ALPHABET, validAppLabel } from "./app-protocol.js";
 import {
   APP_SHORTCUT_LIMITS,
@@ -28,26 +30,6 @@ import {
   type AppShortcutListing,
   type AppShortcutRefusal,
 } from "./app-shortcuts.js";
-
-/** Terminal pairing console results, rendered by `src/channels/app-operator-cli.ts`. */
-export type AppPairingCreated = { readonly code: string; readonly expiresAtMs: number };
-export type AppDeviceListing = {
-  readonly label: string;
-  readonly createdAtMs: number;
-  readonly revokedAtMs?: number;
-};
-export type AppPairingRefusal = "label-in-use" | "device-limit" | "pairing-limit" | "invalid-label";
-
-/** The operator console this adapter serves over the gateway's private local socket. */
-export interface AppConsole {
-  pair(label?: string): Promise<AppPairingCreated | { readonly refused: AppPairingRefusal }>;
-  devices(): Promise<readonly AppDeviceListing[]>;
-  revoke(label: string): Promise<"revoked" | "missing" | "invalid-label">;
-  /** Create one shortcut token; it is returned once and only its hash is stored. */
-  shortcutAdd(label: string): Promise<AppShortcutCreated | { readonly refused: AppShortcutRefusal }>;
-  shortcuts(): Promise<readonly AppShortcutListing[]>;
-  shortcutRevoke(label: string): Promise<"revoked" | "missing" | "invalid-label">;
-}
 
 export type AppPairRedeem =
   | { readonly status: "created"; readonly token: string }

@@ -1,3 +1,4 @@
+import type { AcpClientMcpConfig, AcpConfig } from "../types/config.js";
 import { isAbsolute, resolve } from "node:path";
 
 /**
@@ -18,47 +19,7 @@ export const ACP_CONFIG_LIMITS = Object.freeze({
   maxRuleChars: 512,
 });
 
-export interface AcpClientMcpConfig {
-  /** Opt-in to accept session-scoped MCP servers passed in ACP `session/new` and `session/load`. */
-  readonly enabled: boolean;
-  /**
-   * Optional allowlist of stdio MCP executables (exact basename or absolute path).
-   * Absent allows any non-empty stdio command when `enabled` is true.
-   */
-  readonly allowedCommands?: readonly string[];
-  /**
-   * Optional allowlist of HTTP MCP URL prefixes (`https:` or loopback `http:`).
-   * Absent allows any `https:` or loopback `http:` URL when `enabled` is true.
-   */
-  readonly allowedUrlPrefixes?: readonly string[];
-  /** Maximum number of client-supplied MCP servers per ACP session (1-16, default 8). */
-  readonly maxServersPerSession: number;
-}
 
-export interface AcpConfig {
-  /** Master switch for the ACP local surface. */
-  readonly enabled: boolean;
-  /**
-   * Optional directory roots under which a client-supplied `cwd` is accepted as session project
-   * context. When present, any `cwd` outside these roots is rejected. Pedellus's permanent
-   * configured `workspace` is never replaced.
-   */
-  readonly allowedProjectRoots?: readonly string[];
-  /** Optional policy for client-supplied session-scoped MCP servers (e.g. Sesh orchestration MCP). */
-  readonly clientMcp?: AcpClientMcpConfig;
-  /**
-   * Optional path to Sesh's `sessions/` directory (e.g. `~/.local/share/sesh/sessions`).
-   * When configured, archiving or deleting a Sesh session automatically closes its Pedellus ACP
-   * episode (`pi.reset`) so episode summaries and memory digest process it. Off by default.
-   */
-  readonly seshSessionsDir?: string;
-  /**
-   * Optional path to T3 Code's read-only state SQLite database (e.g. `~/.t3/userdata/statev2.sqlite`).
-   * When configured, settling, archiving, or deleting a T3 Code thread automatically closes its
-   * Pedellus ACP episode (`pi.reset`) so episode summaries and memory digest process it. Off by default.
-   */
-  readonly t3StateDbPath?: string;
-}
 
 const ACP_KEYS = ["enabled", "allowedProjectRoots", "clientMcp", "seshSessionsDir", "t3StateDbPath"] as const;
 const ACP_CLIENT_MCP_KEYS = ["enabled", "allowedCommands", "allowedUrlPrefixes", "maxServersPerSession"] as const;

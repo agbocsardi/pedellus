@@ -1,10 +1,36 @@
+import { MEMORY_TOOL_NAMES } from "../types/tool-names.js";
+export interface SqlViewDescription {
+  readonly name: string;
+  readonly scope: "mapped-chats" | "owner-diagnostics";
+  readonly description: string;
+  readonly columns: readonly string[];
+  readonly sampleRows: readonly Record<string, unknown>[];
+}
+
+export interface MemorySqlResult {
+  readonly mode: "describe" | "sql";
+  readonly columns?: readonly string[];
+  readonly rows?: readonly Record<string, unknown>[];
+  readonly rowCount?: number;
+  readonly truncated?: boolean;
+  readonly views?: readonly SqlViewDescription[];
+  readonly diagnosticsEnabled: boolean;
+  readonly coverage: MemoryCoverage;
+  readonly freshness: Readonly<Record<string, unknown>>;
+}
+
+
 import type { Context } from "@earendil-works/chord";
 import type { ConversationId, Cursor, EntryId, EntryRecord } from "@earendil-works/pi-durable";
-import type { HistoryPage, HistoryQuery, HistorySummaryPage, HistorySummaryQuery } from "../history/index.js";
-import type { HistorySummaryView } from "../history/summary-view.js";
-import type { MemorySqlResult } from "../history/sql-query.js";
+import type {
+  HistoryPage,
+  HistoryQuery,
+  HistorySummaryPage,
+  HistorySummaryQuery,
+  HistorySummaryView,
+} from "../types/history.js";
 
-export const MEMORY_TOOL_NAMES = ["memory_search", "memory_browse", "memory_read"] as const;
+
 export type MemoryTarget = "notes" | "episodes" | "messages" | "tools" | "sql";
 export type MemoryProvenance = "native" | "imported" | "unknown";
 export interface MemoryTimeFilter { readonly from?: string; readonly to?: string }

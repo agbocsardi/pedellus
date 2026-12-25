@@ -1,6 +1,7 @@
+import type { PortConfig } from "./types/config.js";
 import { chmod, lstat, mkdir, realpath, stat } from "node:fs/promises";
 import { relative, resolve } from "node:path";
-import type { PortConfig } from "./config.js";
+
 import { isPathWithin } from "./execution/policy.js";
 
 /** `path` is `root` or lexically below it; the one shared containment check. */

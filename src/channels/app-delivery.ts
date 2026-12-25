@@ -17,11 +17,11 @@ import type { Context, Draft } from "@earendil-works/chord";
 import { withTelemetry } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { AssistantEntry, InboxDoc, LiveDoc } from "@earendil-works/pi-durable";
-import { EMAIL_INBOUND_ENTRY_KIND } from "./email-message.js";
+import { EMAIL_INBOUND_ENTRY_KIND } from "../types/entry-kinds.js";
 import type { Conversation, ConversationId, EntryId, Submission } from "@earendil-works/pi-durable";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { journalEvent, observeOperation } from "../observability.js";
-import { recoverMediaRejection } from "../runtime/context-repair.js";
+import { recoverMediaRejection } from "../media/context-repair.js";
 import { activityForWire, absorbActivity, emptyActivity, type ActivityTally } from "./app-activity.js";
 import { CALL_NOTES_PER_THREAD } from "./app-call-handback.js";
 import { APP_LIMITS, APP_MAIN_THREAD, type AppActivityStep, type AppPendingInput } from "./app-protocol.js";
@@ -30,8 +30,8 @@ import { openThread } from "./app-threads.js";
 import {
   appendEvent, appendMessage, boundNotice, hasEventId, MAX_NOTICE_CHARS, pruneAppControls, QUEUE_FULL,
   queueNotice, rememberAnswer, requestIdFor, sessionForThread, threadOf,
-} from "./app.js";
-import type { AppChannelState } from "./app.js";
+} from "./app-state.js";
+import type { AppChannelState } from "./app-state.js";
 import type { ModelFailureReason } from "./generated/protocol-v2.js";
 import { DeliveryTracker, MAX_DELIVERY_FAILURES } from "./session-runtime.js";
 import {

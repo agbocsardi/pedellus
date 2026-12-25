@@ -1,3 +1,4 @@
+import { SKILL_TOOL_NAME } from "../types/tool-names.js";
 /**
  * Per-conversation progressive skill loading for the gateway.
  *
@@ -58,7 +59,6 @@ export interface SkillTool {
   removeConversation(conversationId: ConversationId): void;
 }
 
-export const SKILL_TOOL_NAME = "skill";
 const LISTING_PREFIX = "Available skills (call this tool with a name to load one):";
 
 function ownValue(value: unknown, key: string): unknown {

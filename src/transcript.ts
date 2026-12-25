@@ -11,9 +11,9 @@
  * entries are untyped JSON, so nothing here trusts a shape or throws on one.
  */
 import { AssistantEntry, ToolResultEntry, UserEntry } from "@earendil-works/pi-durable";
-import { CRON_INPUT_ENTRY_KIND, CRON_RESULT_ENTRY_KIND } from "../automation/cron.js";
-import { EMAIL_INBOUND_ENTRY_KIND } from "../channels/email-message.js";
-import { WORKER_INPUT_ENTRY_KIND, WORKER_STEER_ENTRY_KIND } from "../workers/worker-task.js";
+import { CRON_INPUT_ENTRY_KIND, CRON_RESULT_ENTRY_KIND } from "./types/entry-kinds.js";
+import { EMAIL_INBOUND_ENTRY_KIND } from "./types/entry-kinds.js";
+import { WORKER_INPUT_ENTRY_KIND, WORKER_STEER_ENTRY_KIND } from "./types/entry-kinds.js";
 
 /** Plain JSON-object check for stored entry payloads (arrays and null excluded). */
 export function isRecord(value: unknown): value is Record<string, unknown> {

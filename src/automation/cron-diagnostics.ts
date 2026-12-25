@@ -8,10 +8,11 @@ import {
   type TaskId,
   type TaskRecord,
 } from "@earendil-works/pi-durable";
-import { completePrefix, sanitizeTerminalText } from "../terminal/text.js";
+import { completePrefix, sanitizeTerminalText } from "../types/text.js";
 import { extractAssistantText } from "../tasks/background.js";
 import { classifyAutomationConversation, CronConversationDoc } from "./cron-conversations.js";
-import { CRON_INPUT_ENTRY_KIND, CRON_RUN_TASK_NAME, CronJobsDoc, type CronJob, type CronJobsDocument } from "./cron.js";
+import { CRON_RUN_TASK_NAME, CronJobsDoc, type CronJob, type CronJobsDocument } from "./cron.js";
+import { CRON_INPUT_ENTRY_KIND } from "../types/entry-kinds.js";
 import { MAX_DATE_MS } from "./cron-schedule.js";
 import {
   CRON_FAILURE_REASON_MAX_CHARS,
@@ -19,7 +20,7 @@ import {
   CRON_ONE_OFF_QUEUE_MALFORMED_REASON,
   sanitizedCronFailureReason,
 } from "./pipeline.js";
-import type { CronOperatorOptions, CronOperatorOrigin } from "./operator.js";
+import type { CronOperatorOptions, CronOperatorOrigin } from "./operator-types.js";
 
 export { sanitizedCronFailureReason } from "./pipeline.js";
 

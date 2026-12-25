@@ -9,7 +9,7 @@
 
 import type { Cursor } from "@earendil-works/pi-durable";
 import type { CronOperatorCancelOutcome, CronOperatorCreateOutcome, CronOperatorJob, CronOperatorListing, CronOperatorResumeOutcome } from "../automation/operator.js";
-import { CRON_OPERATOR_LIMITS } from "../automation/operator.js";
+import { CRON_OPERATOR_LIMITS } from "../automation/operator-types.js";
 import { CRON_DIAGNOSTIC_LIMITS, CRON_DIAGNOSTIC_REFUSALS, type CronDiagnosticResult, type CronDiagnosticSelector } from "../automation/cron-diagnostics.js";
 import {
   CRON_INSPECT_LIMITS,
@@ -20,11 +20,11 @@ import {
   type CronJobInspectResult,
 } from "../automation/cron-inspect.js";
 import type { LocalEventEmitResult, LocalEventInput } from "../automation/events.js";
-import { sanitizeTerminalText } from "../terminal/text.js";
+import { sanitizeTerminalText } from "../types/text.js";
 import { CRON_MAX_FIRES_LIMIT, MAX_DATE_MS, type CronSchedule } from "../automation/cron-schedule.js";
 import { CRON_GATE_FAILURE_CLASSES, type CronClassifyTree, type CronScheduleInput } from "../automation/cron.js";
 import type { BackgroundStatus } from "../background-status.js";
-import type { AppDeviceListing, AppPairingCreated, AppPairingRefusal } from "../channels/app.js";
+import type { AppDeviceListing, AppPairingCreated, AppPairingRefusal } from "../channels/app-state.js";
 import type { AppShortcutCreated, AppShortcutListing, AppShortcutRefusal } from "../channels/app-shortcuts.js";
 import type { HistoryEpisode, HistoryEpisodePage, HistoryEpisodeQuery } from "../history/episodes.js";
 import type { HistoryPage, HistoryQuery } from "../history/index.js";
@@ -38,7 +38,7 @@ import type {
   GatewayModelSelection,
   GatewayModelSelectionRequest,
   GatewaySessionReset,
-} from "../runtime.js";
+} from "../channels/contracts.js";
 import type {
   TerminalAnswerText,
   TerminalEntryPage,

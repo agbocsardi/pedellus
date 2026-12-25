@@ -1918,9 +1918,9 @@ test("a fresh start beyond the verification bound is refused loudly and skips no
 });
 
 test("transcript projections share one user-input kind set, including cron and inbound email input", async () => {
-  const { CRON_INPUT_ENTRY_KIND } = await load(`${pkg}/dist/automation/cron.js`);
-  const { EMAIL_INBOUND_ENTRY_KIND } = await load(`${pkg}/dist/channels/email-message.js`);
-  const transcript = await load(`${pkg}/dist/history/transcript.js`);
+  const { CRON_INPUT_ENTRY_KIND } = await load(`${pkg}/dist/types/entry-kinds.js`);
+  const { EMAIL_INBOUND_ENTRY_KIND } = await load(`${pkg}/dist/types/entry-kinds.js`);
+  const transcript = await load(`${pkg}/dist/transcript.js`);
   const { renderEntry } = await load(`${pkg}/dist/history/summary-source.js`);
   const { projectEntry } = await load(`${pkg}/dist/memory/history-source.js`);
   const { browsedEntry } = await load(`${pkg}/dist/history/entry-view.js`);

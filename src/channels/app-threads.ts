@@ -15,8 +15,8 @@ import { clearCodeModeStore } from "../extensions/codemode.js";
 import { journalEvent } from "../observability.js";
 import { AskQuestionsDoc, cancelPendingQuestions } from "../questions/index.js";
 import { isThreadBadge } from "./app-badge.js";
-import type { AppChannelState, AppCore } from "./app.js";
-import { appendEvent, publishQuestionEvents, pruneKeys, requestIdFor, sessionForThread, threadOf } from "./app.js";
+import type { AppChannelState, AppCore } from "./app-state.js";
+import { appendEvent, publishQuestionEvents, pruneKeys, requestIdFor, sessionForThread, threadOf } from "./app-state.js";
 import {
   APP_LIMITS,
   APP_MAIN_THREAD,

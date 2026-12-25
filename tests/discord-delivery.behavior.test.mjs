@@ -28,8 +28,8 @@ import {
 } from './fixtures/discord-harness.mjs';
 
 const { superviseChannels } = await import(new URL('../dist/cli.js', import.meta.url).href);
-const { DiscordState } = await import(new URL('../dist/channels/discord.js', import.meta.url).href);
-const { turnInterruptionDelivery } = await import(new URL('../dist/recovery/interruption.js', import.meta.url).href);
+const { DiscordState } = await import(new URL('../dist/channels/discord-state.js', import.meta.url).href);
+const { turnInterruptionDelivery } = await import(new URL('../dist/tasks/interruption.js', import.meta.url).href);
 
 function delivery(id, overrides = {}) {
   return {

@@ -18,15 +18,26 @@ import {
   type EntryRecord,
 } from "@earendil-works/pi-durable";
 import type { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { HISTORY_INDEX_LIMITS } from "../types/history.js";
+import type {
+  HistoryCoverage,
+  HistoryCursor,
+  HistoryHit,
+  HistoryPage,
+  HistoryQuery,
+  HistoryRole,
+  HistoryScope,
+  HistorySearchOrder,
+  HistorySyncReport,
+} from "../types/history.js";
 import {
   boundedCanonicalJson as boundedJson,
   isRecord,
   isUserInputKind,
   messageText,
-} from "./transcript.js";
-import { compileFtsQuery } from "./fts-query.js";
+} from "../transcript.js";
+import { compileFtsQuery } from "../fts-query.js";
 import {
-  HISTORY_INDEX_LIMITS,
   HISTORY_INDEX_SCHEMA_VERSION,
   SHA256_HEX,
   loadSessions,
@@ -38,156 +49,6 @@ import {
   type OpenHistoryIndex,
 } from "./index-db.js";
 
-export type HistoryScope = "messages" | "tools" | "all";
-
-export type HistoryRole = "user" | "assistant";
-
-/**
- * Opaque continuation state, not authorization.
- *
- * It is bound to the normalized query, index generation, caller-supplied store
- * identity, mapped conversation-ID set, source coverage boundary, and the last
- * indexed document. A continuation is rejected when the query/scope changes, the
- * derived index or store identity is replaced, the session mapping changes, the
- * mapped set no longer contains the source, or the source entry at the boundary
- * no longer matches its fingerprint. Entries appended after the first page have
- * higher entry IDs and are excluded from that continuation; start a fresh query
- * to include them.
- */
-export interface HistoryCursor {
-  readonly version: 1;
-  readonly querySha256: string;
-  readonly generation: string;
-  /** Hash of the mapped conversation-ID set captured on the first page. */
-  readonly mappingSha256: string;
-  /** Highest indexed source entry ID that this chain may return. */
-  readonly boundaryEntryId: number;
-  readonly lastEntryId: number;
-  readonly lastDocumentId: number;
-  readonly lastEntryFingerprint: string;
-  /** BM25 score of the boundary row when `order === "relevance"`. */
-  readonly lastScore?: number;
-}
-
-export type HistorySearchOrder = "relevance" | "newest" | "oldest";
-
-export interface HistoryQuery {
-  /**
-   * Token/prefix terms; FTS `unicode61` tokenization applies, and the last term
-   * may extend to a longer word beginning with it. This is not literal substring
-   * matching. Terms must occur in the same chunk; the 256-unit overlap reduces but
-   * does not eliminate chunk-boundary misses. Contiguous CJK runs are one token,
-   * so only a full run or a prefix of it matches. Overlapping chunks can yield
-   * multiple hits for one part; dedupe with `(entryId, partIndex)` and treat each
-   * excerpt as a chunk fragment. Chunks are cut on code-unit boundaries, so a
-   * prefix match can be a fragment of a longer word that the cut split. Empty text
-   * browses the scope.
-   */
-  readonly text?: string;
-  /** Default `messages`. `tools` is tools only; `all` is messages plus tools. */
-  readonly scope?: HistoryScope;
-  /**
-   * Message roles to include; rejected for `tools`. In `all`, this filters message
-   * records only and tool records are always included.
-   */
-  readonly roles?: readonly HistoryRole[];
-  /** Result ordering: `newest` (default), `oldest`, or `relevance` (BM25, text queries only). */
-  readonly order?: HistorySearchOrder;
-  /** Enable safe FTS5 operators (`"phrase"`, `OR`, `AND`, `NOT`, `NEAR(...)`, `prefix*`). */
-  readonly operators?: boolean;
-  readonly limit?: number;
-  readonly cursor?: HistoryCursor;
-}
-
-export interface HistoryHit {
-  readonly conversationId: ConversationId;
-  readonly sessionKey: string;
-  readonly entryId: EntryId;
-  readonly entryKind: string;
-  readonly role: HistoryRole | "tool";
-  readonly toolName?: string;
-  /** Tool call identity, when this hit came from a tool call or its result. */
-  readonly toolCallId?: string;
-  readonly timestamp?: number;
-  /** Entry ID that begins the reset-delimited episode containing this record. */
-  readonly episodeStartEntryId: EntryId;
-  /** Bounded excerpt from one indexed chunk; matches are wrapped in `[...]`. */
-  readonly excerpt: string;
-  readonly excerptTruncated: boolean;
-  /** Full source body length in UTF-16 code units before chunking. */
-  readonly bodyLength: number;
-  /** Message/tool part ordinal within the source entry. */
-  readonly partIndex: number;
-  /** Chunk ordinal within this message/tool part. */
-  readonly chunkIndex: number;
-  /** UTF-16 code-unit offset of this chunk's start in the full body. */
-  readonly charStart: number;
-  /** True when indexing omitted part of this message/tool text (chunks or argument cap). */
-  readonly bodyTruncated: boolean;
-}
-
-export interface HistorySyncReport {
-  /** Source entries examined by this search's reconciliation pass. */
-  readonly entriesScanned: number;
-  /** Source entries newly indexed by this pass (entries, not documents). */
-  readonly entriesIndexed: number;
-  readonly entryLimit: number;
-  /** Approximate UTF-16 bytes prepared for indexed documents. */
-  readonly bytesPrepared: number;
-  readonly byteLimit: number;
-  readonly elapsedMs: number;
-  readonly timeLimitMs: number;
-  /** False when a bound stopped reconciliation before the source caught up. */
-  readonly caughtUp: boolean;
-}
-
-export interface HistoryCoverage {
-  /** Mapped sessions considered after task-owned/forked exclusions. */
-  readonly sessions: number;
-  /** Host cap on mapped sessions accepted by one search. */
-  readonly sessionLimit: number;
-  /** Sessions with at least one indexed message or tool record, i.e. chat history. */
-  readonly chatSessions: number;
-  /** Sessions with committed index progress. */
-  readonly indexedSessions: number;
-  /** Source entries represented by the index, summed over mapped sessions. */
-  readonly indexedEntries: number;
-  /** Message/tool parts with omitted text (chunk cap or bounded tool arguments). */
-  readonly truncatedParts: number;
-  /** Entries carrying ContextEdit overrides; raw-entry search does not project them. */
-  readonly editsUnsupported: number;
-  /** Committed reset boundaries recorded for mapped sessions. */
-  readonly resetBoundaries: number;
-  /** Entries at or below this ID were eligible for this page. */
-  readonly boundaryEntryId: number;
-  /** Lag count only, bounded by `maxPendingScanEntries`; zero does not imply `complete`. */
-  readonly pendingEntries: number;
-  /** False when the pending count hit its bound and is a lower bound. */
-  readonly pendingComplete: boolean;
-  /**
-   * The authoritative completeness signal. True only when reconciliation caught
-   * up, no lag was observed, no text was omitted and no unsupported edits exist.
-   * `pendingEntries === 0` alone is not sufficient (pending may be capped at zero,
-   * or omitted text/edits may remain).
-   */
-  readonly complete: boolean;
-  readonly malformedEntries: number;
-  readonly malformedMessages: number;
-  readonly sync: HistorySyncReport;
-}
-
-export interface HistoryPage {
-  readonly hits: readonly HistoryHit[];
-  readonly next?: HistoryCursor;
-  readonly coverage: HistoryCoverage;
-}
-
-/**
- * Serialize a continuation as one opaque, copyable token. The token is host state,
- * not authorization: `decodeHistoryCursor` validates its shape and the search
- * re-checks every binding (query, index generation, store identity, mapping,
- * source entry) before using it.
- */
 export function encodeHistoryCursor(cursor: HistoryCursor): string {
   return Buffer.from(JSON.stringify(cursor), "utf8").toString("base64url");
 }

@@ -7,8 +7,9 @@
  * own exact key — while it is a registered app thread fork (`forkAdmissible`).
  */
 import type { Context } from "@earendil-works/chord";
-import { defineDoc, type Conversation, type ConversationId, type Harness as HarnessType, type Tx } from "@earendil-works/pi-durable";
+import type { Conversation, ConversationId, Harness as HarnessType, Tx } from "@earendil-works/pi-durable";
 import {
+  SessionMap,
   chatScopeMessage,
   encodedSessionKey,
   isChatSessionKey,
@@ -19,11 +20,6 @@ import {
   type ChatScopeExclusion,
   type HistoryChatSession,
 } from "../history/scope.js";
-
-export const SessionMap = defineDoc<{ sessions: Record<string, number> }>({
-  kind: "nanobot.session-map", version: 1, scope: "conversation", history: "latest", fork: "initial",
-  initial: () => ({ sessions: {} }), checkpointWhen: () => true,
-});
 
 export interface SessionScopeOptions {
   readonly harness: HarnessType;

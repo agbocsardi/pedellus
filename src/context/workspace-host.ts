@@ -1,15 +1,21 @@
+import type { PortConfig } from "../types/config.js";
 import { tmpdir } from "node:os";
-import type { PortConfig } from "../config.js";
+
 import { defaultShellEnvironment } from "../execution/policy.js";
-import type { OpenGatewayOptions } from "../runtime.js";
 import { loadSkillsContext, type SkillsContextRequest } from "./skills.js";
 import { loadMemoryContext } from "./memory.js";
 import {
   createWorkspaceContextSnapshotProvider,
   loadWorkspaceContextSnapshot,
+  type GatewayContextSnapshotProvider,
   type WorkspaceContextRequest,
   type WorkspaceContextSnapshot,
 } from "./workspace.js";
+
+/** The gateway options this host contributes; `openGateway` accepts them structurally. */
+export interface WorkspaceContextGatewayOptions {
+  readonly contextSnapshotProvider?: GatewayContextSnapshotProvider;
+}
 
 export type WorkspaceContextHostConfig = Pick<PortConfig, "workspace" | "workspaceContext">;
 
@@ -47,7 +53,7 @@ const PROACTIVE_MEMORY_NOTICE = Object.freeze({
  */
 export function workspaceContextGatewayOptions(
   config: WorkspaceContextHostConfig,
-): OpenGatewayOptions {
+): WorkspaceContextGatewayOptions {
   if (config.workspaceContext === undefined) return {};
   const workspace: WorkspaceContextRequest = Object.freeze({
     workspaceRoot: config.workspace,

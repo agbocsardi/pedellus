@@ -1,3 +1,4 @@
+import type { PortConfig } from "../types/config.js";
 import { createHash } from "node:crypto";
 import { isChordError } from "@earendil-works/chord";
 import { processLock } from "@earendil-works/chord/node";
@@ -16,7 +17,7 @@ import {
   type Storage,
   type TaskId,
 } from "@earendil-works/pi-durable";
-import type { PortConfig } from "../config.js";
+
 import { assertExistingDatabaseFileForRecovery, prepareDataDirectory } from "../store.js";
 import { openFullSyncNodeSqliteStorage } from "../storage/sqlite.js";
 import {
@@ -25,7 +26,7 @@ import {
   preparedResponseEvidence,
   type PreparedContextReplay,
   type PreparedResponseEvidence,
-} from "./prepared.js";
+} from "../tasks/prepared.js";
 
 /**
  * Stopped-store inspection and explicit cancellation of prepared dispatches.
@@ -38,7 +39,7 @@ import {
  */
 const RECOVERY_FINGERPRINT_VERSION = "nanobot.prepared-context-recovery.v2";
 
-export type { PreparedResponseEvidence } from "./prepared.js";
+export type { PreparedResponseEvidence } from "../tasks/prepared.js";
 
 /** Expected failure of owner-driven recovery, safe to show without suppressing context. */
 export class PreparedContextRecoveryError extends Error {

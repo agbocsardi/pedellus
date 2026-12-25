@@ -1,3 +1,4 @@
+import type { EmailImapConfig, EmailSmtpConfig } from "../types/config.js";
 /**
  * SMTP/IMAP transport wrappers over `nodemailer` and `imapflow`, behind injectable interfaces.
  *
@@ -12,7 +13,7 @@
  */
 import { ImapFlow } from "imapflow";
 import { createTransport, type Transporter } from "nodemailer";
-import type { EmailImapConfig, EmailSmtpConfig } from "./email-config.js";
+
 
 export interface EmailMailboxState {
   readonly uidValidity: string;

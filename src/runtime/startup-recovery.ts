@@ -38,8 +38,8 @@ import {
   type InterruptionSurface,
   type TurnInterruptionMark,
   type TurnInterruptionOrigin,
-} from "./interruption.js";
-import { hasPersistedNanobotContext, type PreparedContextReplay } from "./prepared.js";
+} from "../tasks/interruption.js";
+import { hasPersistedNanobotContext, type PreparedContextReplay } from "../tasks/prepared.js";
 
 export interface StartupRecoveryOptions {
   readonly harness: HarnessType;

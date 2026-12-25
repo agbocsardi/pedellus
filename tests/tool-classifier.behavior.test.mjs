@@ -7,7 +7,8 @@ import { test } from "node:test";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { typesafeProvider } from "../node_modules/@earendil-works/pi-ai/dist/providers/typesafe.js";
-import { parseConfig, TOOL_CLASSIFIER_DEFAULTS } from "../dist/config.js";
+import { parseConfig } from "../dist/config.js";
+import { TOOL_CLASSIFIER_DEFAULTS } from "../dist/types/config.js";
 import { runDoctor } from "../dist/doctor/index.js";
 import { createExecutionPolicy } from "../dist/execution/policy.js";
 import { modelReloadCompatibility } from "../dist/model-reload.js";
@@ -886,8 +887,8 @@ test("classifier strips untrusted cron payloads and keeps only emailInbound.owne
   const gateway = await fx.open();
   const chat = await gateway.conversationFor(SESSION, fx.context);
   const { UserEntry } = await import("@earendil-works/pi-durable");
-  const { CRON_INPUT_ENTRY_KIND } = await import("../dist/automation/cron.js");
-  const { EMAIL_INBOUND_ENTRY_KIND } = await import("../dist/channels/email-message.js");
+  const { CRON_INPUT_ENTRY_KIND } = await import("../dist/types/entry-kinds.js");
+  const { EMAIL_INBOUND_ENTRY_KIND } = await import("../dist/types/entry-kinds.js");
 
   await chat.commit(async (tx) => {
     await tx.appendEntry(chat.id, {

@@ -11,11 +11,20 @@ import { randomUUID } from "node:crypto";
 import type { Context } from "@earendil-works/chord";
 import type { ConversationId, EntryId } from "@earendil-works/pi-durable";
 import type { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { isRecord } from "./transcript.js";
-import { HISTORY_SUMMARY_READ_LIMITS, type HistorySummaryView } from "./summary-view.js";
-import { compileFtsQuery } from "./fts-query.js";
+import { HISTORY_INDEX_LIMITS } from "../types/history.js";
+import type {
+  HistorySummaryCoverage,
+  HistorySummaryCursor,
+  HistorySummaryHit,
+  HistorySummaryPage,
+  HistorySummaryQuery,
+  HistorySummarySyncReport,
+} from "../types/history.js";
+import { isRecord } from "../transcript.js";
+import { HISTORY_SUMMARY_READ_LIMITS } from "./summary-view.js";
+import type { HistorySummaryView } from "../types/history.js";
+import { compileFtsQuery } from "../fts-query.js";
 import {
-  HISTORY_INDEX_LIMITS,
   SHA256_HEX,
   loadSessions,
   resolveStoreId,
@@ -77,130 +86,6 @@ export const HISTORY_SUMMARY_LIMITS = Object.freeze({
  * eligible, so rows indexed or replaced after the first page cannot enter that continuation. The
  * boundary row's fingerprint is re-checked before every continuation.
  */
-export interface HistorySummaryCursor {
-  readonly version: 1;
-  readonly querySha256: string;
-  readonly generation: string;
-  readonly mappingSha256: string;
-  readonly snapshotSummaryId: number;
-  /** Rows eligible in the captured snapshot; a later deletion or replacement changes this count. */
-  readonly snapshotRows: number;
-  readonly lastSummaryId: number;
-  readonly lastStartEntryId: number;
-  readonly lastConversationId: number;
-  readonly lastFingerprint: string;
-  /** BM25 score of the boundary row when `order === "relevance"`. */
-  readonly lastScore?: number;
-}
-
-export interface HistorySummaryQuery {
-  /**
-   * Token/prefix terms over readiness-checked summary titles and bodies. Empty browses the newest
-   * ready summaries. Same FTS `unicode61` tokenizer and last-term-prefix rule as raw search; this
-   * is not substring matching.
-   */
-  readonly text?: string;
-  /** Result ordering: `newest` (default), `oldest`, or `relevance` (BM25, text queries only). */
-  readonly order?: "relevance" | "newest" | "oldest";
-  /** Enable safe FTS5 operators (`"phrase"`, `OR`, `AND`, `NOT`, `NEAR(...)`, `prefix*`). */
-  readonly operators?: boolean;
-  readonly limit?: number;
-  readonly cursor?: HistorySummaryCursor;
-}
-
-/** One ready derived episode summary discovered across mapped chat conversations. */
-export interface HistorySummaryHit {
-  readonly conversationId: ConversationId;
-  readonly sessionKey: string;
-  readonly startEntryId: EntryId;
-  readonly endEntryId: EntryId;
-  readonly resetEntryId: EntryId | null;
-  readonly summarizerVersion: number;
-  readonly title: string | null;
-  /** Bounded excerpt from the indexed title/body; matches are wrapped in `[...]`. */
-  readonly excerpt: string;
-  readonly excerptTruncated: boolean;
-  /** Indexed summary body length in UTF-16 code units. */
-  readonly summaryLength: number;
-  readonly completedAtMs: number | null;
-  readonly sourceEntries: number;
-  readonly sourceMessages: number;
-  readonly sourceToolResults: number;
-  readonly sourceTruncatedEntries: number;
-  readonly coverageComplete: boolean;
-  /** The index stored only the leading text of an oversize summary. */
-  readonly summaryTruncated: boolean;
-}
-
-export interface HistorySummarySyncReport {
-  /** False when the bounded message/episode reconciliation did not catch up before the sweep. */
-  readonly caughtUp: boolean;
-  /** Closed episodes known to the index for mapped chats (current open episodes excluded). */
-  readonly episodesKnown: number;
-  /** Episodes whose stored summary state was re-read by this pass. */
-  readonly episodesChecked: number;
-  readonly summariesReady: number;
-  readonly summariesNotReady: number;
-  /** No stored episode/summary record: an empty episode or a catalog that has not recorded it yet. */
-  readonly summariesMissing: number;
-  readonly summariesMalformed: number;
-  /** Stored summary documents that could not be read at all; their last good row is kept. */
-  readonly summariesUnreadable: number;
-  /** Indexed summary rows removed because the authoritative record is no longer ready/readable. */
-  readonly summariesRemoved: number;
-  /** Summaries whose indexed text was clamped by the index bounds. */
-  readonly summariesTruncated: number;
-  /** New rows not stored because the whole-index byte budget was reached. */
-  readonly summariesOmitted: number;
-  readonly sessionsSwept: number;
-  /** Sessions whose known closed episodes were not all re-checked in this pass. */
-  readonly sessionsPending: number;
-  readonly readLimit: number;
-  readonly byteLimit: number;
-  readonly elapsedMs: number;
-  readonly timeLimitMs: number;
-  /** False when this host did not wire a summary source; no summary rows are read or written. */
-  readonly available: boolean;
-  /** False when the summary tables could not be created; message search still works. */
-  readonly indexReady: boolean;
-}
-
-export interface HistorySummaryCoverage {
-  readonly sessions: number;
-  readonly sessionLimit: number;
-  readonly chatSessions: number;
-  /** Ready summary rows indexed for mapped chat conversations. */
-  readonly summariesIndexed: number;
-  /** Closed episodes known to the index, excluding each conversation's current open episode. */
-  readonly episodesKnown: number;
-  /**
-   * True only when this pass re-checked every known closed episode, no indexed summary text was
-   * clamped or omitted, no stored summary was unreadable or malformed and episode reconciliation
-   * caught up. A bounded sweep never claims completeness; `episodesChecked` reports its coverage.
-   */
-  readonly complete: boolean;
-  readonly available: boolean;
-  /** False when summary tables could not be created; raw message/tool search is unaffected. */
-  readonly indexReady: boolean;
-  /** True when no summary row was indexed or replaced after this page's snapshot. */
-  readonly snapshotCurrent: boolean;
-  /** Rows written after this snapshot and therefore excluded from this page/continuation. */
-  readonly summariesAfterSnapshot: number;
-  /** UTF-8 bytes of indexed summary bodies. */
-  readonly indexBytes: number;
-  /** True when the whole-index budget is reached, so new summaries cannot be added until a rebuild. */
-  readonly indexFull: boolean;
-  readonly sync: HistorySummarySyncReport;
-}
-
-export interface HistorySummaryPage {
-  /** Newest episode first by start entry ID, then conversation ID. */
-  readonly hits: readonly HistorySummaryHit[];
-  readonly next?: HistorySummaryCursor;
-  readonly coverage: HistorySummaryCoverage;
-}
-
-/** Serialize a summary-search continuation as one opaque, copyable token. */
 export function encodeHistorySummaryCursor(cursor: HistorySummaryCursor): string {
   return Buffer.from(JSON.stringify(cursor), "utf8").toString("base64url");
 }

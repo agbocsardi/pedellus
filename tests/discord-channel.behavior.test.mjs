@@ -634,7 +634,8 @@ test('typing shows while the model generates and pauses during a tool round', { 
 });
 
 test('a failed startup recovery detaches the ask and MCP surfaces and stops the transport', { timeout: 30_000 }, async () => {
-  const { runDiscord, DiscordState } = await import(new URL('../dist/channels/discord.js', import.meta.url).href);
+  const { runDiscord } = await import(new URL('../dist/channels/discord.js', import.meta.url).href);
+  const { DiscordState } = await import(new URL('../dist/channels/discord-state.js', import.meta.url).href);
   const { withCancel } = await import('./fixtures/discord-harness.mjs');
   const store = await openDiscordStore('recovery-fails', { configFile: true });
   try {

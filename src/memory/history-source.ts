@@ -6,7 +6,7 @@ import {
   ToolResultEntry,
   type EntryRecord,
 } from "@earendil-works/pi-durable";
-import { isRecord, isUserInputKind, jsonText as transcriptJson, toolCallBlocks } from "../history/transcript.js";
+import { isRecord, isUserInputKind, jsonText as transcriptJson, toolCallBlocks } from "../transcript.js";
 import type {
   MemoryHit,
   MemoryProvenance,

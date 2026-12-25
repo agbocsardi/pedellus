@@ -1,3 +1,5 @@
+import { defaultConfigPath, parseConfig } from "../config.js";
+import type { PortConfig } from "../types/config.js";
 /**
  * `pedellus doctor`: a read-only setup and health check.
  *
@@ -13,7 +15,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { AuthCheck, Credential, CredentialInfo, CredentialStore, Models } from "@earendil-works/pi-ai";
 import { authStorePath } from "../auth/store.js";
-import { defaultConfigPath, parseConfig, type PortConfig } from "../config.js";
+
 import { loadWorkspaceContextSnapshot, WorkspaceContextFileError, WorkspaceContextInputError, WorkspaceContextPlatformError } from "../context/workspace.js";
 import { probeSocket, type SocketProbeState } from "../local/server.js";
 import { createAuthModels, nativeProviderId } from "../providers.js";

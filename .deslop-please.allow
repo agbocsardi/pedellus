@@ -1,11 +1,5 @@
 # Existing architectural debt suppressed by `deslop-please --allow`.
 # Fixing an entry here never fails CI; new issues not listed here fail.
-module-cycle pedellus/src/acp,pedellus/src/auth,pedellus/src/automation,pedellus/src/background-status,pedellus/src/channels,pedellus/src/config,pedellus/src/context,pedellus/src/extensions,pedellus/src/history,pedellus/src/local,pedellus/src/mcp,pedellus/src/media,pedellus/src/memory,pedellus/src/model-config,pedellus/src/model-fallback,pedellus/src/model-reload,pedellus/src/providers,pedellus/src/recovery,pedellus/src/runtime,pedellus/src/store,pedellus/src/tasks,pedellus/src/terminal,pedellus/src/tools,pedellus/src/workers
-module-cycle pedellus/src/automation/cron,pedellus/src/automation/pipeline
-module-cycle pedellus/src/automation/cron-diagnostics,pedellus/src/automation/cron-inspect,pedellus/src/automation/operator
-module-cycle pedellus/src/channels/app,pedellus/src/channels/app-actions,pedellus/src/channels/app-call-feed,pedellus/src/channels/app-commands,pedellus/src/channels/app-delivery,pedellus/src/channels/app-devices,pedellus/src/channels/app-session,pedellus/src/channels/app-threads
-module-cycle pedellus/src/channels/discord,pedellus/src/channels/discord-controls,pedellus/src/channels/discord-delivery,pedellus/src/channels/discord-ingress,pedellus/src/channels/discord-session
-module-cycle pedellus/src/history/digest-scope,pedellus/src/history/digest-verifier
 field-leak pedellus/pwa/app/src/store/Store::creates
 field-leak pedellus/pwa/app/src/store/Store::onRead
 field-leak pedellus/pwa/app/src/store/Store::threads

@@ -1,3 +1,4 @@
+import type { AcpClientMcpConfig } from "../types/config.js";
 import { basename, isAbsolute } from "node:path";
 import { Type } from "typebox";
 import {
@@ -23,7 +24,7 @@ import {
 import { MCP_LIMITS } from "../mcp/config.js";
 import { guardedFetch } from "../mcp/server.js";
 import { mcpNamespaceName, mcpToolNames, mcpToolPrefix } from "../mcp/naming.js";
-import type { AcpClientMcpConfig } from "./config.js";
+
 
 /**
  * Session-scoped client MCP manager for ACP conversations.

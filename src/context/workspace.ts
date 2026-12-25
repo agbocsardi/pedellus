@@ -21,6 +21,8 @@
  * swaps.
  */
 import type { BigIntStats } from "node:fs";
+import type { Context } from "@earendil-works/chord";
+import type { ConversationId } from "@earendil-works/pi-durable";
 import { lstat, opendir } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import {
@@ -28,7 +30,6 @@ import {
   type ContextDocumentSnapshot,
   type ConversationContextSnapshot,
 } from "./index.js";
-import type { GatewayContextSnapshotProvider } from "../runtime.js";
 import {
   CONTROL_CHARACTERS,
   DIRECTORY_FLAGS,
@@ -78,6 +79,16 @@ export const WORKSPACE_CONTEXT_LIMITS = Object.freeze({
 export const WORKSPACE_BOOTSTRAP_FILES = Object.freeze(["AGENTS.md", "SOUL.md", "USER.md"] as const);
 
 export type WorkspaceContextSnapshot = Omit<ConversationContextSnapshot, "conversationId">;
+
+/** Host-supplied per-session snapshot loader; absent means no context extension is installed. */
+export type GatewayContextSnapshotProvider = (
+  sessionKey: string,
+  conversationId: ConversationId,
+  context: Context,
+) =>
+  | Omit<ConversationContextSnapshot, "conversationId">
+  | undefined
+  | Promise<Omit<ConversationContextSnapshot, "conversationId"> | undefined>;
 
 export interface WorkspaceContextRequest {
   /** Explicit absolute workspace root. There is no default and no ambient home fallback. */

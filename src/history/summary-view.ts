@@ -16,6 +16,11 @@
  * treat it as derived navigation; the original entries remain the authority.
  */
 import type { EntryId } from "@earendil-works/pi-durable";
+import type {
+  HistorySummarySnapshot,
+  HistorySummaryStatus,
+  HistorySummaryView,
+} from "../types/history.js";
 
 export const HISTORY_SUMMARY_READ_LIMITS = Object.freeze({
   /** Stored summary text is bounded by the summary pass; clamp again for a hand-edited record. */
@@ -23,38 +28,6 @@ export const HISTORY_SUMMARY_READ_LIMITS = Object.freeze({
   /** Stored titles are at most 120 characters; clamp again for a hand-edited record. */
   maxTitleChars: 500,
 });
-
-/** A ready summary, already validated against its episode document. */
-export interface HistorySummarySnapshot {
-  readonly startEntryId: EntryId;
-  readonly resetEntryId: EntryId | null;
-  readonly endEntryId: EntryId;
-  readonly summarizerVersion: number;
-  readonly title: string | null;
-  readonly summary: string;
-  /** The stored text was clamped to {@link HISTORY_SUMMARY_READ_LIMITS.maxSummaryChars}. */
-  readonly summaryTruncated: boolean;
-  readonly completedAtMs: number | null;
-  /** Episode counts as the catalog recorded them. */
-  readonly sourceEntries: number;
-  readonly sourceMessages: number;
-  readonly sourceToolResults: number;
-  /** Entries the summary pass shortened per-entry; the range itself was still covered. */
-  readonly sourceTruncatedEntries: number;
-  /** False when the summary pass did not read the whole recorded episode range. */
-  readonly coverageComplete: boolean;
-}
-
-/** Catalog lifecycle of an episode that has no readable ready summary. */
-export type HistorySummaryStatus = "open" | "pending" | "failed";
-
-export type HistorySummaryView =
-  | { readonly state: "ready"; readonly status: "ready"; readonly snapshot: HistorySummarySnapshot }
-  | { readonly state: "not-ready"; readonly status: HistorySummaryStatus }
-  | { readonly state: "missing" }
-  | { readonly state: "malformed" }
-  /** The stored document could not be read at all; distinct from a stored shape that is unreadable. */
-  | { readonly state: "unreadable" };
 
 const REFUSED = { state: "malformed" } as const;
 

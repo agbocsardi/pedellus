@@ -26,7 +26,7 @@ import type {
   DiscordOriginBinding,
   DiscordPendingDelivery,
   DiscordReceiptOptions,
-} from "./discord.js";
+} from "./discord-state.js";
 import { DISCORD_LIMITS, type DiscordTransport } from "./discord-transport.js";
 import { SubmissionOrderQueue, resolveOwnerBusyMode } from "./turn-runtime.js";
 

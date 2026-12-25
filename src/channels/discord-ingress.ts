@@ -30,7 +30,7 @@ import type {
   DiscordChannelState,
   DiscordOriginBinding,
   DiscordPendingAttachment,
-} from "./discord.js";
+} from "./discord-state.js";
 import {
   DISCORD_LIMITS,
   boundedDiscordLabel,

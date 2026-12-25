@@ -10,9 +10,10 @@
  */
 import type { Context, Draft } from "@earendil-works/chord";
 import { defineDoc } from "@earendil-works/pi-durable";
-import type { CronDeliveryOutbox, CronDeliveryRecord } from "../automation/cron-delivery.js";
+import type { CronDeliveryOutbox } from "../automation/cron-delivery.js";
+import type { CronDeliveryRecord } from "../types/cron-delivery.js";
 import { boundedLabel } from "../media/outbound.js";
-import { isTurnInterruptionNotice } from "../recovery/interruption.js";
+import { isTurnInterruptionNotice } from "../tasks/interruption.js";
 
 export type TelegramNoticeDismissal = {
   id: string;

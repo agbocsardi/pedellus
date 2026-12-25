@@ -2,7 +2,8 @@ import { Buffer } from "node:buffer";
 import type { Context, JsonValue } from "@earendil-works/chord";
 import { Type } from "typebox";
 import { defineExtension, defineTool, type ConversationId, type Extension } from "@earendil-works/pi-durable";
-import { MEMORY_TOOL_NAMES, type MemoryService } from "./contracts.js";
+import { type MemoryService } from "./contracts.js";
+import { MEMORY_TOOL_NAMES } from "../types/tool-names.js";
 import { validateQuery, validateRead } from "./validation.js";
 
 export const MEMORY_TOOL_OUTPUT_BYTES = 48 * 1024;

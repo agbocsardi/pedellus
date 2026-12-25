@@ -15,14 +15,14 @@
 import type { Context } from "@earendil-works/chord";
 import { diagnoseCronOccurrence, type CronDiagnosticResult, type CronDiagnosticSelector } from "./cron-diagnostics.js";
 import { inspectCronJob, type CronInspectOptions, type CronJobInspectResult } from "./cron-inspect.js";
+import { CRON_OPERATOR_LIMITS, cronOwnerFor, type CronOperatorOptions, type CronOperatorOrigin } from "./operator-types.js";
 import { sanitizedCronFaultError } from "./pipeline.js";
-import type { ConversationId, Harness } from "@earendil-works/pi-durable";
+import type { ConversationId } from "@earendil-works/pi-durable";
 import { CronScheduleError, MAX_DATE_MS, cronScheduleText, parseCronScheduleRequest, parseWatchOptions, type CronExpireAction, type CronScheduleRequest } from "./cron-schedule.js";
 import type {
   CronActor,
   CronDisarmedReason,
   CronFailureTriageStatus,
-  CronFoundation,
   CronGateFailureClass,
   CronIntent,
   CronJobStatus,
@@ -35,37 +35,9 @@ import type {
   ShellGatePurpose,
 } from "./cron.js";
 
-/** Bounds every value this surface renders, so one store-wide listing stays readable. */
-export const CRON_OPERATOR_LIMITS = Object.freeze({
-  maxJobIdChars: 64,
-  maxListRows: 100,
-  maxSessionKeyChars: 200,
-  maxRequestKeyChars: 200,
-  maxMessageChars: 4_000,
-  maxNameChars: 200,
-  /** One projected message line; the stored job keeps the whole text. */
-  maxMessageLineChars: 300,
-  /** One projected error or reason from a task, skip or delivery fault. */
-  maxErrorLineChars: 400,
-} as const);
-
 /** A request this surface refuses before it reaches the foundation. */
 export class CronOperatorInputError extends Error {
   override name = "CronOperatorInputError";
-}
-
-/** One host-validated mapped ordinary chat that may own scheduled work. */
-export interface CronOperatorOrigin {
-  readonly sessionKey: string;
-  readonly conversationId: ConversationId;
-}
-
-export interface CronOperatorOptions {
-  readonly foundation: CronFoundation;
-  /** The open Harness; the operator is reachable only after the runtime opened. */
-  readonly harness: () => Harness;
-  /** The host's current mapped ordinary chat sessions. Nothing else is a scheduling origin. */
-  readonly origins: (context: Context) => Promise<readonly CronOperatorOrigin[]>;
 }
 
 /** One job as this surface renders it: bounded, JSON-safe and free of conversation IDs. */
@@ -221,11 +193,6 @@ function projectedLine(text: string, maxChars: number): string {
 
 const projectedError = (value: string | null): string | null =>
   value === null ? null : projectedLine(value, CRON_OPERATOR_LIMITS.maxErrorLineChars);
-
-/** The host's own owner spelling for one validated mapped chat: no wire value is trusted. */
-export const cronOwnerFor = (sessionKey: string): CronActor => ({
-  owner: { ownerId: sessionKey, sessionKey },
-});
 
 function parseSchedule(value: unknown): CronScheduleRequest {
   const record = asRecord(value, "schedule");

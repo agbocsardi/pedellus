@@ -109,8 +109,8 @@ import {
   hasMemoryDigestTools,
   memoryDigestCurationTools,
 } from "./digest-scope.js";
-import { isRecord } from "./transcript.js";
-import { InterruptedRunReportsDoc } from "../recovery/interruption.js";
+import { isRecord } from "../transcript.js";
+import { InterruptedRunReportsDoc } from "../tasks/interruption.js";
 import {
   consumeInterruptedRun,
   interruptedRunSuppressed,

@@ -11,16 +11,33 @@
 import { withAbortSignal } from "@earendil-works/chord/context";
 import type { Context, JsonValue } from "@earendil-works/chord";
 import type { ConversationId, NextTaskState, TaskRuntime, Tx } from "@earendil-works/pi-durable";
-import { sanitizeTerminalText } from "../terminal/text.js";
+import { sanitizeTerminalText } from "../types/text.js";
 import { CRON_ONE_OFF_QUEUE_LIMIT } from "./cron-conversations.js";
 import type {
+  ClassifyGateOutcome,
+  ClassifyGateRequest,
+  CronClassifyAction,
+  CronClassifyActionKind,
+  CronClassifyChoice,
+  CronClassifyDecision,
+  CronClassifyInvocation,
+  CronClassifyNode,
+  CronClassifySettlement,
+  CronClassifyStep,
+  CronClassifyTree,
+  CronClassifier,
   CronCommandRunner,
   CronCommandSettlement,
+  CronGateFailureClass,
   CronJob,
   CronOccurrenceInput,
   CronRunCheckpoint,
   CronRunResult,
-} from "./cron.js";
+  GateRuntime,
+  ShellGateOutcome,
+  ShellGatePurpose,
+  ShellGateRequest,
+} from "./cron-types.js";
 
 /**
  * A schedule request the caller can fix (bad field, malformed or past schedule, key reuse). Its
@@ -51,19 +68,6 @@ export const CRON_SHELL_REVOKED =
 /** Fixed failure text for a job whose MCP grant was permanently revoked. */
 export const CRON_MCP_REVOKED =
   "MCP authority for this job was permanently revoked; reschedule explicitly to re-enable";
-
-/** Structured runtime failure classes for shell gates (`command` and `check`). */
-export const CRON_GATE_FAILURE_CLASSES = [
-  "nonzero_exit",
-  "terminated_without_exit_status",
-  "timeout",
-  "aborted",
-  "spawn_error",
-  "shell_unavailable",
-  "mcp_bridge_error",
-  "execution_error",
-] as const;
-export type CronGateFailureClass = typeof CRON_GATE_FAILURE_CLASSES[number];
 
 /** Authority/configuration refusals from shell gates; these fail closed without waking triage. */
 const SHELL_GATE_AUTHORITY_ERRORS: ReadonlySet<string> = new Set([
@@ -270,76 +274,6 @@ export function sanitizedCronFaultError(error: unknown, fallback = "run failed")
  * check output with no model turn, `run` starts the model turn (optionally with its own message and
  * a background-only preset), and `next` asks another node's question.
  */
-export type CronClassifyActionKind = "skip" | "notify" | "run" | "next";
-export interface CronClassifyAction {
-  readonly [key: string]: JsonValue;
-  readonly action: CronClassifyActionKind;
-  /** `run` only: replaces the job message for this outcome. */
-  readonly message?: string;
-  /** `run` only: configured model preset for this outcome (background jobs only). */
-  readonly preset?: string;
-  /** `next` only: the node to ask next. */
-  readonly node?: string;
-}
-export interface CronClassifyChoice extends CronClassifyAction {
-  /** The one line the classifier judges this choice by. */
-  readonly criterion: string;
-}
-export interface CronClassifyNode {
-  readonly [key: string]: JsonValue;
-  readonly question: string;
-  readonly choices: { readonly [label: string]: CronClassifyChoice };
-  /** A chosen answer below this confidence (0..1) takes `fallback` instead. */
-  readonly minConfidence?: number;
-  /** Taken below `minConfidence`; default `skip`. */
-  readonly fallback?: CronClassifyAction;
-}
-/**
- * A decision tree of classifier questions run over a `check` gate's output before any model turn.
- * Every path ends in skip, notify or run; cycles and unreachable nodes are refused at creation.
- */
-export interface CronClassifyTree {
-  readonly [key: string]: JsonValue;
-  readonly start: string;
-  readonly nodes: { readonly [name: string]: CronClassifyNode };
-}
-/** One answered node on the path a tree took. */
-export interface CronClassifyStep {
-  readonly [key: string]: JsonValue;
-  readonly node: string;
-  readonly choice: string;
-  readonly confidence: number;
-  /** True when the answer was below `minConfidence` and the node's fallback was taken. */
-  readonly fellBack: boolean;
-}
-/** A resolved tree: the terminal action and the path that reached it. */
-export interface CronClassifyDecision {
-  readonly [key: string]: JsonValue;
-  readonly action: "skip" | "notify" | "run";
-  readonly message?: string;
-  readonly preset?: string;
-  readonly path: CronClassifyStep[];
-}
-/** One classifier question as the host executes it: fixed labels, each with its criterion. */
-export interface CronClassifyInvocation {
-  readonly job: CronJob;
-  readonly originConversationId: ConversationId;
-  readonly instructions: string;
-  readonly criteria: Readonly<Record<string, string>>;
-  readonly state: { readonly [key: string]: JsonValue };
-}
-export type CronClassifySettlement =
-  | { readonly status: "ok"; readonly choice: string; readonly confidence: number }
-  | { readonly status: "error"; readonly error: string };
-/** The host's one configured classifier, identified so a job can capture it. */
-export interface CronClassifier {
-  /** Stable identity of the configured classifier model (`JSON.stringify([provider, modelId])`). */
-  readonly key: string;
-  readonly classify: (
-    invocation: CronClassifyInvocation, context: Context,
-  ) => CronClassifySettlement | Promise<CronClassifySettlement>;
-}
-
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
@@ -565,59 +499,6 @@ export const messageWithClassifyPath = (content: string, path: readonly CronClas
   classifyPathText(path),
 ].join("\n");
 
-/** The two runtime members a gate needs: the abort signal and the task's own commit. */
-export type GateRuntime = Pick<
-  TaskRuntime<CronOccurrenceInput, CronRunCheckpoint, CronRunResult, object>,
-  "commit" | "signal"
->;
-
-/** Which shell a gate runs: a `command` job's command, or a check-gated `message` job's check. */
-export type ShellGatePurpose = "command" | "check";
-
-export interface ShellGateRequest {
-  readonly runtime: GateRuntime;
-  readonly job: CronJob;
-  readonly occurrence: CronOccurrenceInput;
-  readonly originConversationId: ConversationId;
-  readonly targetConversationId: ConversationId;
-  readonly purpose: ShellGatePurpose;
-  /** The text to run; a stored job that lost its command fails closed instead of running nothing. */
-  readonly command: string | undefined;
-  /** The host's guarded executor; absent means this host offers no shell at all. */
-  readonly runCommand: CronCommandRunner | undefined;
-  /** Replay fence read from this run's committed checkpoint. */
-  readonly commandState: "dispatched" | "completed" | undefined;
-  /** A deferred origin admission, preserved when the dispatch commit rewrites the checkpoint. */
-  readonly originWaitStartedAtMs: number | undefined;
-  readonly context: Context;
-  /**
-   * The fenced commit that must decide ownership before any spawn. It returns the settlement state
-   * (and retires what the run prepared) when this run no longer owns the job, or `undefined` to run.
-   */
-  readonly fence: (tx: Tx) => Promise<NextTaskState<CronRunCheckpoint, CronRunResult> | undefined>;
-}
-
-/**
- * One shell gate outcome. `fenced` and `aborted` place no settlement (the fenced commit already
- * recorded its own, and an aborted run settles through the abort path); `unknown` is the honest
- * replay fence, and `output` carries raw stdout for the caller to trim (`command`) or bound (`check`).
- */
-export type ShellGateOutcome =
-  | { readonly kind: "fenced" }
-  | { readonly kind: "aborted" }
-  | { readonly kind: "unknown"; readonly error: string }
-  | {
-      readonly kind: "error";
-      readonly error: string;
-      /**
-       * Present for real runtime shell failures eligible for one-shot failure triage. Absent for
-       * permanent revocations, missing commands, or live authority refusals, which fail closed.
-       */
-      readonly triage?: { readonly failureClass: CronGateFailureClass; readonly exitCode?: number };
-    }
-  | { readonly kind: "empty" }
-  | { readonly kind: "output"; readonly stdout: string };
-
 /**
  * Run one guarded shell command for an occurrence, whatever it gates. Revoked authority fails
  * closed, a restart after dispatch refuses to replay the process, and the `dispatched` fence is
@@ -701,28 +582,6 @@ export async function runShellGate(request: ShellGateRequest): Promise<ShellGate
     ? { kind: "empty" }
     : { kind: "output", stdout: settlement.stdout };
 }
-
-export interface ClassifyGateRequest {
-  readonly runtime: GateRuntime;
-  readonly job: CronJob;
-  readonly originConversationId: ConversationId;
-  readonly targetConversationId: ConversationId;
-  /** Bounded, non-empty `check` output the tree routes. */
-  readonly checkOutput: string;
-  /** A deferred origin admission, preserved when the decision commit rewrites the checkpoint. */
-  readonly originWaitStartedAtMs: number | undefined;
-  /** The decision this run already committed, so a crash after it never asks or routes again. */
-  readonly committed: CronClassifyDecision | undefined;
-  /** The host's one configured classifier, absent when the configuration has none. */
-  readonly classifier: CronClassifier | undefined;
-  readonly context: Context;
-}
-
-export type ClassifyGateOutcome =
-  | { readonly kind: "none" }
-  | { readonly kind: "decided"; readonly decision: CronClassifyDecision }
-  | { readonly kind: "aborted" }
-  | { readonly kind: "error"; readonly error: string };
 
 /**
  * Route one non-empty `check` output through the job's optional decision tree. A revoked or changed

@@ -1,3 +1,4 @@
+import type { AcpConfig, ModelReference, PortConfig } from "../types/config.js";
 /**
  * Public host contract of the gateway composition root (`openGateway`). Types only: every value
  * lives in the runtime submodules, and `src/runtime.ts` re-exports this file unchanged.
@@ -7,11 +8,21 @@ import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { Models } from "@earendil-works/pi-ai/models";
 import type { Conversation, ConversationId, Cursor, EntryId, EntryRecord, Harness as HarnessType } from "@earendil-works/pi-durable";
 import type { ConversationContextSnapshot } from "../context/index.js";
+import type { GatewayContextSnapshotProvider } from "../context/workspace.js";
+import type {
+  GatewayMcpAdmin,
+  GatewayMemoryDigest,
+  GatewayModelList,
+  GatewayModelPresets,
+  GatewayModelSelection,
+  GatewayModelSelectionRequest,
+  GatewaySessionReset,
+} from "../channels/contracts.js";
 import type { CronDeliveryOutbox } from "../automation/cron-delivery.js";
 import type { CronOperator } from "../automation/operator.js";
 import type { LocalEventEmitResult, LocalEventInput } from "../automation/events.js";
 import type { HistoryPage, HistoryQuery, HistorySummaryPage, HistorySummaryQuery } from "../history/index.js";
-import type { HistorySummaryView } from "../history/summary-view.js";
+import type { HistorySummaryView } from "../types/history.js";
 import type { MemoryService } from "../memory/contracts.js";
 import type { TelegramActionRegistry } from "../channels/telegram-tool.js";
 import type { DiscordHistoryRegistry } from "../channels/discord-history.js";
@@ -23,7 +34,7 @@ import type { EpisodeReconcileReport, HistoryEpisode, HistoryEpisodePage, Histor
 import type { EpisodeSummaryBackfill, EpisodeSummaryDrain, EpisodeSummaryQueueView, EpisodeSummaryRetry } from "../history/summary-task.js";
 import type { EpisodeSummaryRecord } from "../history/summary-queue.js";
 import type { StoreIdentity } from "../history/store-identity.js";
-import type { ModelReference, PortConfig } from "../config.js";
+
 import type { VisionHandoffStats } from "../media/vision.js";
 import type { OwnerInputContent } from "../history/idle-rollover.js";
 import type { ModelReloadResult } from "../model-reload.js";
@@ -32,23 +43,8 @@ import type { McpAdminListing, McpCallbackResult, McpServerStatus, McpSurfaceReg
 import type { MemoryDigestStartResult, MemoryDigestStatus, MemoryDigestWriter } from "../history/memory-digest.js";
 import type { WebRuntimeOptions } from "../web/index.js";
 import type { EmailSenderFactory } from "../channels/email-transport.js";
-import type { AcpConfig } from "../acp/config.js";
+
 import type { AcpClientMcpBindResult, AcpClientMcpServerSpec } from "../acp/session-mcp.js";
-
-export interface GatewayModelChoice {
-  provider: string;
-  modelId: string;
-  name: string;
-  thinkingLevels: readonly ModelThinkingLevel[];
-}
-
-export interface GatewayModelSelectionRequest extends ModelReference {
-  thinkingLevel?: ModelThinkingLevel;
-}
-
-export interface GatewayModelSelection extends ModelReference {
-  thinkingLevel: ModelThinkingLevel;
-}
 
 /** Configured vision handoff and its process-lifetime, bounded accounting. */
 export interface GatewayVisionHandoffState {
@@ -56,37 +52,6 @@ export interface GatewayVisionHandoffState {
   readonly describer?: ModelReference;
   readonly stats: VisionHandoffStats;
 }
-
-/** One named preset from config, using the provider spelling accepted by Gateway selection. */
-export interface GatewayModelPreset {
-  readonly name: string;
-  readonly provider: string;
-  readonly modelId: string;
-  readonly thinkingLevel?: ModelThinkingLevel;
-}
-
-export interface GatewayModelPresets {
-  readonly presets: readonly GatewayModelPreset[];
-  readonly defaultPreset: string;
-}
-
-export interface GatewayModelList {
-  models: readonly GatewayModelChoice[];
-  selected: GatewayModelSelection;
-  /** Named presets; absent in legacy direct-model mode. Omitting thinking means `off` when selected. */
-  presets?: readonly GatewayModelPreset[];
-  /** Configured default preset in named-preset mode. */
-  defaultPreset?: string;
-}
-
-export type GatewayContextSnapshotProvider = (
-  sessionKey: string,
-  conversationId: ConversationId,
-  context: Context,
-) =>
-  | Omit<ConversationContextSnapshot, "conversationId">
-  | undefined
-  | Promise<Omit<ConversationContextSnapshot, "conversationId"> | undefined>;
 
 /** Result of an explicit, per-session context refresh. */
 export interface GatewayContextRefresh {
@@ -164,16 +129,6 @@ export interface OpenGatewayOptions {
 /** MCP servers configured for this open, with their connection state at the last read. */
 export interface GatewayMcpStatus {
   readonly servers: readonly McpServerStatus[];
-}
-
-/**
- * Authenticated host surface for MCP management. The model tool performs configuration and login
- * actions directly; this interface lets each foreground adapter consume a callback-shaped line
- * before it becomes model input.
- */
-export interface GatewayMcpAdmin {
-  list(context: Context): Promise<McpAdminListing>;
-  submitCallback(sessionKey: string, text: string, context: Context): Promise<McpCallbackResult>;
 }
 
 /** Read-only query for a bounded page of one mapped chat session's raw transcript entries. */
@@ -536,19 +491,3 @@ export interface Gateway {
   close(context: Context): Promise<void>;
 }
 
-/**
- * The host entry point for memory digestion. `start` is the whole interface: the caller supplies the
- * authenticated origin conversation and decides when to run; nothing is scheduled, exposed or sent.
- * Call it outside a Session commit: it performs its own commits (a live-task check, the batch read and
- * the task creation) and a nested commit would wait on the line the caller already holds.
- */
-export interface GatewayMemoryDigest {
-  start(writer: MemoryDigestWriter, context: Context): Promise<MemoryDigestStartResult>;
-  /** Bounded read-only status: the live run and this conversation's newest run. No scan, no model. */
-  status(writer: MemoryDigestWriter, context: Context): Promise<MemoryDigestStatus>;
-}
-
-/** Outcome of {@link Gateway.resetSession}; `busy` means nothing was reset and nothing was rebuilt. */
-export type GatewaySessionReset =
-  | { readonly status: "reset"; readonly skills: number; readonly promptRebuilt: boolean }
-  | { readonly status: "busy" };

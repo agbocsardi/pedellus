@@ -1,4 +1,4 @@
-import type { ConversationId } from "@earendil-works/pi-durable";
+import { defineDoc, type ConversationId } from "@earendil-works/pi-durable";
 
 /**
  * The persisted session map: key encoding, validation and chat-vs-state classification.
@@ -185,3 +185,9 @@ export function chatScopeMessage(reason: ChatScopeExclusion): string {
     case "root": return "Stored session mapping points to the root conversation";
   }
 }
+
+/** Stored session map: encoded session key -> Durable conversation ID. */
+export const SessionMap = defineDoc<{ sessions: Record<string, number> }>({
+  kind: "nanobot.session-map", version: 1, scope: "conversation", history: "latest", fork: "initial",
+  initial: () => ({ sessions: {} }), checkpointWhen: () => true,
+});

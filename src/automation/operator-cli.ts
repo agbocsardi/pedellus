@@ -16,13 +16,15 @@ import {
   CRON_INSPECT_LIMITS,
   CRON_INSPECT_SECTIONS,
   stringifySafeJson,
+  type CronInspectOptions,
   type CronInspectSection,
+  type CronJobInspectResult,
   type CronJobInspectReady,
 } from "./cron-inspect.js";
-import { sanitizeTerminalText } from "../terminal/text.js";
+import { sanitizeTerminalText } from "../types/text.js";
 import { CRON_MAX_FIRES_LIMIT, MAX_DATE_MS, parseCronInstant, type CronScheduleRequest } from "./cron-schedule.js";
+import { CRON_OPERATOR_LIMITS } from "./operator-types.js";
 import {
-  CRON_OPERATOR_LIMITS,
   CronOperatorInputError,
   parseCronOperatorRequest,
   type CronOperatorCancelOutcome,
@@ -34,7 +36,7 @@ import {
 } from "./operator.js";
 import { commandUsage, findCommandHelp, renderCommandHelp } from "../help/cli.js";
 import { CliCommandError, CliUsageError, parseCliFlags } from "../cli-flags.js";
-import { LocalRemoteError, type LocalGatewayClient } from "../local/client.js";
+import { LocalRemoteError } from "../types/local-error.js";
 
 /** A refusal or failure to report as `pedellus cron: <message>`; exit status 1. */
 export class CronCommandError extends CliCommandError {
@@ -618,8 +620,19 @@ function unknownOutcome(command: CronCommand): CronCommandError {
   );
 }
 
+/** The narrow operator port a cron command needs from its transport client. */
+export interface CronCommandClient {
+  cronList(context: Context, offset?: number): Promise<CronOperatorListing>;
+  cronShow(id: string, context: Context): Promise<CronOperatorJob[]>;
+  cronInspect(id: string, options: CronInspectOptions | undefined, context: Context): Promise<CronJobInspectResult>;
+  cronDiagnose(id: string, selector: number | CronDiagnosticSelector, context: Context): Promise<CronDiagnosticResult>;
+  cronCreate(origin: string, request: CronScheduleInput, context: Context): Promise<CronOperatorCreateOutcome>;
+  cronCancel(id: string, context: Context): Promise<CronOperatorCancelOutcome>;
+  cronResume(id: string, context: Context): Promise<CronOperatorResumeOutcome>;
+}
+
 export interface CronCommandOptions {
-  readonly client: LocalGatewayClient;
+  readonly client: CronCommandClient;
   readonly command: CronCommand;
   readonly output: { write(text: string): unknown };
   readonly context: Context;

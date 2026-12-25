@@ -1,3 +1,4 @@
+import { APP_TOOL_NAME } from "../types/tool-names.js";
 /**
  * The model-facing `app` channel tool: deliver one workspace file into the app thread the agent is
  * answering, as a downloadable attachment (`send`) or as a sandboxed artifact (`artifact`).
@@ -30,7 +31,6 @@ import { validOutboundFilePath } from "../media/outbound.js";
 import { APP_LIMITS } from "./app-protocol.js";
 import { createSingleHostRegistry, type SingleHostRegistry } from "./contracts.js";
 
-export const APP_TOOL_NAME = "app";
 
 /** Gateway-only bounds for the tool's own text arguments; the file bounds come from protocol v2. */
 export const APP_ACTION_LIMITS = Object.freeze({

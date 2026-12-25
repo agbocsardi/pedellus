@@ -1,4 +1,13 @@
-import { stripVTControlCharacters } from "node:util";
+import {
+  completePrefix,
+  isHighSurrogate,
+  isLowSurrogate,
+  sanitizePartialText,
+  sanitizeTerminalText,
+  stripTerminalControls,
+} from "../types/text.js";
+
+export { sanitizeTerminalText } from "../types/text.js";
 
 /**
  * Terminal text hygiene shared by the terminal's renderers: every model, host and stored string is
@@ -27,39 +36,3 @@ export function errorName(error: unknown): string {
   return error instanceof Error ? completePrefix(sanitizeTerminalText(error.name), 80) || "Error" : "unknown error";
 }
 
-export function stripTerminalControls(text: string): string {
-  return stripVTControlCharacters(text).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u206f\ufeff]/g, "");
-}
-
-/** Sanitize a live partial: a trailing high surrogate may still be completed by the next frame. */
-export function sanitizePartialText(text: string): string {
-  return replaceUnpairedSurrogates(stripTerminalControls(text), true);
-}
-
-export function sanitizeTerminalText(text: string): string {
-  return replaceUnpairedSurrogates(stripTerminalControls(text), false);
-}
-
-function replaceUnpairedSurrogates(text: string, preserveTrailingHigh: boolean): string {
-  let result = "";
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    if (isHighSurrogate(code)) {
-      if (isLowSurrogate(text.charCodeAt(index + 1))) result += text[index]! + text[++index]!;
-      else if (preserveTrailingHigh && index === text.length - 1) result += text[index]!;
-      else result += "�";
-    } else if (isLowSurrogate(code)) result += "�";
-    else result += text[index]!;
-  }
-  return result;
-}
-
-/** At most `maxCodeUnits` of `text`, never ending inside a surrogate pair. */
-export function completePrefix(text: string, maxCodeUnits: number): string {
-  let length = Math.min(text.length, Math.max(0, maxCodeUnits));
-  if (length > 0 && isHighSurrogate(text.charCodeAt(length - 1))) length--;
-  return text.slice(0, length);
-}
-
-export function isHighSurrogate(code: number): boolean { return code >= 0xd800 && code <= 0xdbff; }
-export function isLowSurrogate(code: number): boolean { return code >= 0xdc00 && code <= 0xdfff; }

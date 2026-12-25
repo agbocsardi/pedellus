@@ -1,3 +1,4 @@
+import type { EmailInboundConfig } from "../types/config.js";
 /**
  * Inbound IMAP → App side-thread ingress.
  *
@@ -23,7 +24,7 @@ import { createMediaStore } from "../media/attachments.js";
 import { journalEvent } from "../observability.js";
 import { reportFailure } from "../failure-diagnostics.js";
 import { createSingleHostRegistry, type SingleHostRegistry } from "./contracts.js";
-import type { EmailInboundConfig } from "./email-config.js";
+
 import { verifyDkim, type DkimTxtResolver } from "./email-dkim.js";
 import {
   parseAndFrameInboundEmail,

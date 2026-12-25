@@ -1,3 +1,4 @@
+import { CONTEXT_SECTION_KEYS } from "../types/context.js";
 import {
   defineExtension,
   section,
@@ -15,13 +16,6 @@ export const CONTEXT_LIMITS = Object.freeze({
   maxConversations: 256,
   sourceChars: 256,
   maxSkillNameCodeUnits: 128,
-});
-
-export const CONTEXT_SECTION_KEYS = Object.freeze({
-  identity: "nanobot_identity",
-  instructions: "nanobot_instructions",
-  memory: "nanobot_memory",
-  skills: "nanobot_skills",
 });
 
 export interface ContextDocumentSnapshot {

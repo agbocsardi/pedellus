@@ -26,10 +26,8 @@ import { createEditTool } from "@earendil-works/pi-durable/tools";
 import { extractAssistantText } from "../tasks/background.js";
 import type { DigestRunLimits } from "./digest-limits.js";
 import { bounded, MEMORY_DIGEST_LIMITS } from "./digest-prompt.js";
-// digest-scope imports this module for its call-time hook. Only functions cross back, so the cycle
-// never reads an uninitialized binding while either module evaluates.
-import { mutationPathOf } from "./digest-scope.js";
-import { isRecord } from "./transcript.js";
+import { mutationPathOf } from "./digest-paths.js";
+import { isRecord } from "../transcript.js";
 
 /** Entry kind of the bounded task input inside the digest run's own conversation. */
 export const MEMORY_DIGEST_ENTRY_KIND = "nanobot.memory-digest-task";

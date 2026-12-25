@@ -20,18 +20,17 @@ import type { CronFoundation, CronOwner } from "../automation/cron.js";
 import { automationConversationOf, CronConversationDoc } from "../automation/cron-conversations.js";
 import { CONTEXT_LIMITS } from "../context/index.js";
 import { encodedSessionKey } from "../history/scope.js";
-import { SessionMap } from "../runtime/sessions.js";
+import { SessionMap } from "../history/scope.js";
 import type { WorkerFoundation } from "../workers/worker-task.js";
 import {
   APP_CHAT_SESSION_KEY,
   APP_STATE_SESSION_KEY,
   AppState,
-  AppThreadCapacityError,
   appForkEntry,
   sessionForThread,
-  threadInfo,
   type AppGateway,
-} from "./app.js";
+} from "./app-state.js";
+import { AppThreadCapacityError, threadInfo } from "./app-threads.js";
 import { APP_MAIN_THREAD, parseThreadId } from "./app-protocol.js";
 import {
   cronTask,
@@ -43,7 +42,8 @@ import {
   type AppTaskList,
 } from "./app-tasks.js";
 
-export { AppThreadCapacityError, createAppConsoleRegistry, type AppConsoleRegistry, type AppGateway } from "./app.js";
+export { createAppConsoleRegistry, type AppConsoleRegistry, type AppGateway } from "./app-state.js";
+export { AppThreadCapacityError } from "./app-threads.js";
 
 /** An app side thread's chat key (`app:chat:<thread>`), never the main thread or the state key. */
 export function isAppSideThreadSessionKey(sessionKey: string): boolean {

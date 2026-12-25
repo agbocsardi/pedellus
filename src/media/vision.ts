@@ -1,7 +1,8 @@
+import type { ModelReference } from "../types/config.js";
 import { createHash } from "node:crypto";
 import type { AssistantMessage, ImageContent, Message } from "@earendil-works/pi-ai";
 import type { Models } from "@earendil-works/pi-ai/models";
-import type { ModelReference } from "../config.js";
+
 
 /**
  * Bounds shared by config parsing and the runtime. They are deliberately small

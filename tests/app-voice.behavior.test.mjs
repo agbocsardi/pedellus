@@ -364,7 +364,7 @@ test('handback waits for the call answer and returns to the recorded source with
 
 test('quiet cron/native outputs and attachment enrichment never cross into voice handback', { timeout: 30_000 }, async () => {
   const { createCronFoundation, CronJobsDoc } = await import('../dist/automation/cron.js');
-  const { cronOwnerFor } = await import('../dist/automation/operator.js');
+  const { cronOwnerFor } = await import('../dist/automation/operator-types.js');
   const fake = await fakeMistral({ utterances: [['Begin call [breath]']] });
   try {
     await withVoiceChannel('provenance', {

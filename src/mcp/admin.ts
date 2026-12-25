@@ -1,3 +1,5 @@
+import { MCP_ADMIN_TOOL_NAME } from "../types/tool-names.js";
+import type { McpConfig, McpHttpServerConfig, McpServerConfig } from "../types/config.js";
 import { randomBytes } from "node:crypto";
 import { Type } from "typebox";
 import type { Context } from "@earendil-works/chord";
@@ -9,7 +11,8 @@ import {
   type ConversationId,
   type Extension,
 } from "@earendil-works/pi-durable";
-import { parseMcpConfig, mcpServerEnabled, mcpServerUsesOAuth, type McpConfig, type McpHttpServerConfig, type McpServerConfig } from "./config.js";
+import { parseMcpConfig, mcpServerEnabled, mcpServerUsesOAuth } from "./config.js";
+
 import { removeMcpServerEntry, writeMcpServerEntry, type McpConfigEdit } from "./install.js";
 import {
   beginMcpLogin,
@@ -36,7 +39,6 @@ import { looksLikeOAuthCallback, type McpOwnerSurface, type McpSurfaceRegistry }
  * The owner can finish consent in a same-host browser, or paste the callback URL back into that
  * same chat; that ingress completes the native PKCE flow before any model dispatch.
  */
-export const MCP_ADMIN_TOOL_NAME = "mcp";
 
 export const MCP_ADMIN_LIMITS = Object.freeze({
   /** One server entry, serialized. */

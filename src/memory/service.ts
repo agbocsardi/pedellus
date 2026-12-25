@@ -1,6 +1,7 @@
 import type { Context } from "@earendil-works/chord";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { MEMORY_TOOL_NAMES, type MemoryBackend, type MemoryHost, type MemoryPage, type MemoryReadPage, type MemoryScope, type MemoryService } from "./contracts.js";
+import { type MemoryBackend, type MemoryHost, type MemoryPage, type MemoryReadPage, type MemoryScope, type MemoryService } from "./contracts.js";
+import { MEMORY_TOOL_NAMES } from "../types/tool-names.js";
 import { decodeRef, validateQuery, validateRead } from "./validation.js";
 
 export function createMemoryService(host: MemoryHost, backends: { notes: MemoryBackend; history: MemoryBackend }): MemoryService {

@@ -40,7 +40,7 @@ import {
   messageText,
   modelMessages,
   toolCallBlocks,
-} from "./transcript.js";
+} from "../transcript.js";
 
 export const EPISODE_SUMMARY_SOURCE_LIMITS = Object.freeze({
   /** Characters of quoted text kept per entry; a truncation marker may follow that text. */

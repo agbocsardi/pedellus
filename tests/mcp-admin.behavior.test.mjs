@@ -213,7 +213,7 @@ test('policy refresh failure after applying an OAuth entry still delivers its lo
   const surface = attachOwnerSurface({ mcpSurfaces: surfaces }, 'cli:refresh');
   let config;
   const admin = createMcpAdmin({
-    context, edit: { configFile: env.configFile, workspace: env.workspace }, dataDir: env.dataDir,
+    context, edit: { configFile: env.configFile, workspace: env.workspace, validateConfig: parseConfig }, dataDir: env.dataDir,
     config: () => config,
     applyConfig: async (next) => { config = next; throw new Error('synthetic policy failure'); },
     reconnect: async () => {},
@@ -788,7 +788,7 @@ test('the mcp tool schema types the server entry and offers no configure alias',
   const { createMcpSurfaceRegistry } = await import(join(testRoot, 'dist/mcp/surface.js'));
   const admin = createMcpAdmin({
     context,
-    edit: { configFile: join(tmpdir(), 'synthetic-mcp-config.json'), workspace: tmpdir() },
+    edit: { configFile: join(tmpdir(), 'synthetic-mcp-config.json'), workspace: tmpdir(), validateConfig: parseConfig },
     dataDir: tmpdir(),
     config: () => undefined,
     applyConfig: async () => {},

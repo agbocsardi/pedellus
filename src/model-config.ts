@@ -1,3 +1,4 @@
+import { type PortConfig, modelKey } from "./types/config.js";
 /**
  * One resolution pass over a configuration's foreground model catalog.
  *
@@ -7,7 +8,8 @@
 
 import type { Models } from "@earendil-works/pi-ai/models";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { modelKey, type PortConfig } from "./config.js";
+
+
 import { nativeModelReference, resolveModelChoices, type ResolvedModelChoice } from "./providers.js";
 import { StartupDiagnosticError } from "./startup-diagnostics.js";
 

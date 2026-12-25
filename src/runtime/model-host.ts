@@ -1,3 +1,4 @@
+import { type ModelReference, type PortConfig, modelKey } from "../types/config.js";
 /**
  * Foreground model policy of one gateway open: startup validation of every configured model choice,
  * the live catalog as one immutable snapshot, per-conversation selection, and the explicit host
@@ -30,7 +31,8 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { CRON_TIMER_TASK_NAME } from "../automation/cron.js";
-import { modelKey, type ModelReference, type PortConfig } from "../config.js";
+
+
 import { authStorePath, FileCredentialStore } from "../auth/store.js";
 import { loadModelCatalog } from "../model-catalog.js";
 import { resolveModelConfiguration, type ResolvedModelConfiguration } from "../model-config.js";
@@ -54,8 +56,8 @@ import type {
   GatewayModelPresets,
   GatewayModelSelection,
   GatewayModelSelectionRequest,
-  OpenGatewayOptions,
-} from "./types.js";
+} from "../channels/contracts.js";
+import type { OpenGatewayOptions } from "./types.js";
 
 /**
  * Durable identity of the last committed foreground policy revision.

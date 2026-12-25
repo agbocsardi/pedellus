@@ -30,7 +30,7 @@ const [
   import(join(root, "dist/store.js")),
   import(join(root, "dist/local/server.js")),
   import(join(root, "dist/media/attachments.js")),
-  import(join(root, "dist/acp/index.js")),
+  import(join(root, "dist/local/acp-adapter.js")),
   import(join(modules, "chord/dist/context/index.js")),
   import(join(modules, "pi-ai/dist/index.js")),
   import(join(modules, "pi-ai/dist/utils/transcript.js")),

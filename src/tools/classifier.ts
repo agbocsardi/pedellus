@@ -1,3 +1,4 @@
+import type { ModelReference } from "../types/config.js";
 /**
  * Classifier-based tool-call safety gate (`allow` / `ask` / `reject`).
  *
@@ -34,19 +35,19 @@ import {
   type JsonObject,
   type ToolHookCall,
 } from "@earendil-works/pi-durable";
-import { CRON_INPUT_ENTRY_KIND } from "../automation/cron.js";
-import { CRON_TOOL_NAME } from "../automation/cron-tool.js";
-import { APP_TOOL_NAME } from "../channels/app-tool.js";
-import { DISCORD_HISTORY_TOOL_NAME } from "../channels/discord-history.js";
-import { EMAIL_INBOUND_ENTRY_KIND } from "../channels/email-message.js";
-import { EMAIL_TOOL_NAME } from "../channels/email-tool.js";
-import { TELEGRAM_TOOL_NAME } from "../channels/telegram-tool.js";
-import type { ModelReference } from "../config.js";
-import { SKILL_TOOL_NAME } from "../context/skill-tool.js";
+import { CRON_INPUT_ENTRY_KIND } from "../types/entry-kinds.js";
+import { CRON_TOOL_NAME } from "../types/tool-names.js";
+import { APP_TOOL_NAME } from "../types/tool-names.js";
+import { DISCORD_HISTORY_TOOL_NAME } from "../types/tool-names.js";
+import { EMAIL_INBOUND_ENTRY_KIND } from "../types/entry-kinds.js";
+import { EMAIL_TOOL_NAME } from "../types/tool-names.js";
+import { TELEGRAM_TOOL_NAME } from "../types/tool-names.js";
+
+import { SKILL_TOOL_NAME } from "../types/tool-names.js";
 import { CLASSIFIER_MODEL_TOOL_NAME, CODEMODE_BUDGETS, CODEMODE_TOOL_NAME } from "../extensions/codemode.js";
 import { reportFailure } from "../failure-diagnostics.js";
-import { MCP_ADMIN_TOOL_NAME } from "../mcp/admin.js";
-import { MEMORY_TOOL_NAMES } from "../memory/contracts.js";
+import { MCP_ADMIN_TOOL_NAME } from "../types/tool-names.js";
+import { MEMORY_TOOL_NAMES } from "../types/tool-names.js";
 import { journalEvent } from "../observability.js";
 import {
   ASK_ANSWER_ENTRY_KIND,
@@ -57,7 +58,7 @@ import {
 } from "../questions/index.js";
 import { WEB_TOOL_NAMES } from "../web/index.js";
 import { WORKER_TOOL_NAME } from "../workers/tool.js";
-import { WORKER_INPUT_ENTRY_KIND, WORKER_STEER_ENTRY_KIND } from "../workers/worker-task.js";
+import { WORKER_INPUT_ENTRY_KIND, WORKER_STEER_ENTRY_KIND } from "../types/entry-kinds.js";
 
 export type ToolSafetyVerdict = "allow" | "ask" | "reject";
 

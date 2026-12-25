@@ -14,7 +14,7 @@ import { AssistantEntry, type Conversation, type SubmissionId } from "@earendil-
 import { withTelemetry } from "@earendil-works/chord/context";
 import type { Message } from "grammy/types";
 import { journalEvent, observeOperation } from "../observability.js";
-import { recoverMediaRejection } from "../runtime/context-repair.js";
+import { recoverMediaRejection } from "../media/context-repair.js";
 import { PLAIN_TEXT_LIMIT, RICH_TEXT_LIMIT, disableRichMessages, escapeTelegramLiteral, isRichCapabilityRejection, isRichFormatRejection, richMessagesEnabled, splitRichText } from "./telegram-rich.js";
 import { TELEGRAM_COALESCE_LIMITS, coalescedInputText, type TelegramInputPart } from "./telegram-interactions.js";
 import { DeliveryTracker, MAX_DELIVERY_FAILURES } from "./session-runtime.js";

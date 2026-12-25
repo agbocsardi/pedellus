@@ -27,7 +27,7 @@ import type {
   GatewayModelList,
   GatewayModelSelection,
   GatewayModelSelectionRequest,
-} from "../runtime.js";
+} from "../channels/contracts.js";
 import { handleOAuthCallback } from "../channels/controls.js";
 import type {
   TerminalAttachmentSubmission,
@@ -37,7 +37,8 @@ import type {
 } from "./conversation.js";
 import { createHistoryCommands, type TerminalHistoryHost } from "./history-commands.js";
 import { createStreamRenderer } from "./stream-renderer.js";
-import { completePrefix, errorName, safeLabel, sanitizeTerminalText } from "./text.js";
+import { completePrefix, sanitizeTerminalText } from "../types/text.js";
+import { errorName, safeLabel } from "./text.js";
 
 export type { TerminalHistoryHost } from "./history-commands.js";
 

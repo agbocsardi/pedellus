@@ -1,3 +1,5 @@
+import { EMAIL_TOOL_NAME } from "../types/tool-names.js";
+import type { EmailConfig } from "../types/config.js";
 /**
  * Model-facing host-pinned outbound `email` tool.
  *
@@ -22,11 +24,11 @@ import {
   readOutboundFile,
   validOutboundFilePath,
 } from "../media/outbound.js";
-import { EMAIL_LIMITS, type EmailConfig } from "./email-config.js";
+import { EMAIL_LIMITS } from "./email-config.js";
+
 import { renderOutboundEmail, sanitizeEmailSubject } from "./email-render.js";
 import { createSmtpSender, type EmailSenderFactory } from "./email-transport.js";
 
-export const EMAIL_TOOL_NAME = "email";
 
 export const EMAIL_TOOL_LIMITS = Object.freeze({
   maxBodyChars: 200_000,

@@ -50,7 +50,7 @@ import type {
   DiscordControlRecord,
   DiscordPendingDelivery,
   DiscordRestartRecord,
-} from "./discord.js";
+} from "./discord-state.js";
 import { DISCORD_LIMITS, type DiscordCommandSpec } from "./discord-transport.js";
 import { offeredChannelCommandNames } from "./contracts.js";
 import type { DiscordInputContent } from "./discord-delivery.js";

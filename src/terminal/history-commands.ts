@@ -1,8 +1,8 @@
 import type { Context } from "@earendil-works/chord";
 import { AssistantEntry, ToolResultEntry, UserEntry } from "@earendil-works/pi-durable";
 import type { Cursor, EntryId } from "@earendil-works/pi-durable";
-import { CRON_INPUT_ENTRY_KIND } from "../automation/cron.js";
-import { EMAIL_INBOUND_ENTRY_KIND } from "../channels/email-message.js";
+import { CRON_INPUT_ENTRY_KIND } from "../types/entry-kinds.js";
+import { EMAIL_INBOUND_ENTRY_KIND } from "../types/entry-kinds.js";
 import { conversationCommandUsage } from "../help/commands.js";
 import type { HistoryEpisode, HistoryEpisodePage, HistoryEpisodeQuery } from "../history/episodes.js";
 import {
@@ -22,7 +22,8 @@ import type {
   TerminalEntryQuery,
   TerminalMessage,
 } from "./conversation.js";
-import { completePrefix, errorName, historySessionToken, safeLabel, sanitizeTerminalText } from "./text.js";
+import { completePrefix, sanitizeTerminalText } from "../types/text.js";
+import { errorName, historySessionToken, safeLabel } from "./text.js";
 
 /**
  * The terminal's read-only history commands: `/history`, `/search`, `/episodes`, `/episode` and

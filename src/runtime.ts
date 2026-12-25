@@ -1,3 +1,5 @@
+import { parseConfig } from "./config.js";
+import { type ModelReference, type PortConfig, parseToolTimeoutSeconds } from "./types/config.js";
 /**
  * Gateway composition root: `openGateway` validates configuration, builds every capability, opens
  * the Durable harness, restores the authority registry and recovers interrupted work before
@@ -36,18 +38,23 @@ import {
 } from "@earendil-works/pi-durable";
 import { CONTEXT_LIMITS } from "./context/index.js";
 import { createProactiveMemoryExtension } from "./context/proactive-memory.js";
-import { SKILL_TOOL_NAME } from "./context/skill-tool.js";
-import { CRON_TOOL_NAME } from "./automation/cron-tool.js";
+import { SKILL_TOOL_NAME } from "./types/tool-names.js";
+import { CRON_TOOL_NAME } from "./types/tool-names.js";
 import { createMemoryTools } from "./memory/tools.js";
-import { MEMORY_TOOL_NAMES, type MemoryService } from "./memory/contracts.js";
-import { TELEGRAM_TOOL_NAME, createTelegramActionRegistry, createTelegramTool } from "./channels/telegram-tool.js";
-import { EMAIL_TOOL_NAME, createEmailTool } from "./channels/email-tool.js";
+import { type MemoryService } from "./memory/contracts.js";
+import { MEMORY_TOOL_NAMES } from "./types/tool-names.js";
+import { createTelegramActionRegistry, createTelegramTool } from "./channels/telegram-tool.js";
+import { TELEGRAM_TOOL_NAME } from "./types/tool-names.js";
+import { createEmailTool } from "./channels/email-tool.js";
+import { EMAIL_TOOL_NAME } from "./types/tool-names.js";
 import { createAppInboundEmailRegistry } from "./channels/email-inbound.js";
-import { DISCORD_HISTORY_TOOL_NAME, createDiscordHistoryRegistry, createDiscordHistoryTool } from "./channels/discord-history.js";
-import { APP_TOOL_NAME, createAppActionRegistry, createAppTool } from "./channels/app-tool.js";
+import { createDiscordHistoryRegistry, createDiscordHistoryTool } from "./channels/discord-history.js";
+import { DISCORD_HISTORY_TOOL_NAME } from "./types/tool-names.js";
+import { createAppActionRegistry, createAppTool } from "./channels/app-tool.js";
+import { APP_TOOL_NAME } from "./types/tool-names.js";
 import { classifyThreadBadge, type ThreadBadgeRequest } from "./channels/app-badge.js";
 import { summarizeVoiceCall } from "./channels/app-call-handback.js";
-import { APP_CHAT_SESSION_KEY, authorizeAppShellOrigin } from "./channels/app.js";
+import { APP_CHAT_SESSION_KEY, authorizeAppShellOrigin } from "./channels/app-state.js";
 import {
   AppThreadCapacityError,
   appForkAdmissible,
@@ -65,30 +72,21 @@ import {
   type OwnerApprovalBroker,
 } from "./questions/index.js";
 import { encodedSessionKey, chatScopeMessage, isChatSessionKey, type HistoryChatSession } from "./history/scope.js";
-import { parseToolTimeoutSeconds, type PortConfig } from "./config.js";
+
+
 import { createVisionHandoffExtension } from "./media/vision-hook.js";
 import { createRequestGuardExtension } from "./media/request-guard.js";
-import type { ModelReference } from "./config.js";
+
 import { startGatewayIdleRollover, appendIdleRolloverReset, type IdleRollover } from "./history/idle-rollover.js";
-import { recoverStartupInterruptions } from "./recovery/startup.js";
+import { recoverStartupInterruptions } from "./runtime/startup-recovery.js";
 import { prepareDataDirectory, inside } from "./store.js";
 import { openFullSyncNodeSqliteStorage } from "./storage/sqlite.js";
 import { StartupDiagnosticError } from "./startup-diagnostics.js";
 import { reportFailure } from "./failure-diagnostics.js";
 import { journalTelemetry } from "./observability.js";
 import { emptyBackgroundStatus, readActiveWork, readBackgroundStatus } from "./background-status.js";
-import {
-  createMcpAdmin,
-  createMcpElicitationBroker,
-  createMcpIntegration,
-  createMcpSurfaceRegistry,
-  mcpHasEnabledServers,
-  MCP_ADMIN_TOOL_NAME,
-  type McpAdmin,
-  type McpConfig,
-  type McpElicitationBroker,
-  type McpIntegration,
-} from "./mcp/index.js";
+import { createMcpAdmin, createMcpElicitationBroker, createMcpIntegration, createMcpSurfaceRegistry, mcpHasEnabledServers, type McpAdmin, type McpConfig, type McpElicitationBroker, type McpIntegration } from "./mcp/index.js";
+import { MCP_ADMIN_TOOL_NAME } from "./types/tool-names.js";
 import {
   CLASSIFIER_MODEL_TOOL_NAME,
   CODEMODE_BUDGETS,
@@ -103,7 +101,7 @@ import { createWorkerWorkspace, type WorkerWorkspace } from "./workers/workspace
 import type { DigestSource } from "./history/digestion.js";
 import { DIGEST_RUN_LIMITS_DEFAULT, type DigestRunLimits } from "./history/digest-limits.js";
 import { createMemoryDigest, createMemoryDigestScopeExtension, memoryDigestCurationTools, type MemoryDigest } from "./history/memory-digest.js";
-import { createEpisodeSummaryPass, openHistoryHost, type HistoryHost, type HistoryHostParts } from "./history/host.js";
+import { createEpisodeSummaryPass, openHistoryHost, type HistoryHost, type HistoryHostParts } from "./runtime/history-host.js";
 import { extractAssistantText } from "./tasks/background.js";
 import {
   CODING_TOOL_NAMES,
@@ -124,7 +122,8 @@ import { createCronHost, createCronOutbox, revokeCronMcpGrants } from "./runtime
 import { startCronRouter, type CronRouter } from "./runtime/cron-router.js";
 import { createModelHost, resolveBackgroundModels, resolveStartupModels } from "./runtime/model-host.js";
 import { restoreAuthority } from "./runtime/restore.js";
-import { createSessionScope, SessionMap } from "./runtime/sessions.js";
+import { createSessionScope } from "./runtime/sessions.js";
+import { SessionMap } from "./history/scope.js";
 import { createWorkerEnvironmentPool } from "./runtime/worker-environments.js";
 import { AcpSessionDoc, createAcpProjectContextExtension } from "./acp/project-context.js";
 import { startSeshArchiveEpisodeCloser, type SeshArchiveCloser } from "./acp/sesh-archive.js";
@@ -1080,7 +1079,7 @@ async function openAndRestore(
   // object only exposes bounded status and consumes callback-shaped ingress before model admission.
   if (config.configFile !== undefined && mcpSurfaces !== undefined) {
     mcpAdminRef.current = createMcpAdmin({
-      edit: { configFile: config.configFile, workspace },
+      edit: { configFile: config.configFile, workspace, validateConfig: parseConfig },
       dataDir: mcpDataDir,
       context,
       config: () => capabilities.liveMcpConfig,

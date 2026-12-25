@@ -1,3 +1,4 @@
+import type { PortConfig } from "./types/config.js";
 /**
  * Host-owned live reload of foreground model selection and provider credential references.
  *
@@ -26,7 +27,7 @@
  *   other MCP change — including a hand edit — stays unrelated and needs `/restart`.
  */
 
-import type { PortConfig } from "./config.js";
+
 
 /** One reload outcome a host surface renders; no configured value or credential is carried. */
 export type ModelReloadResult =

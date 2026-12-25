@@ -1,3 +1,4 @@
+import type { CronRouteConfig, CronRouteProbeConfig } from "../types/config.js";
 /**
  * Host router for opt-in cron delivery routes (see docs/CRON.md, "Delivery routes").
  *
@@ -21,10 +22,9 @@ import {
   CronDeliveryFaultsDoc,
   admitCronDelivery,
   recordCronDeliveryFault,
-  type CronDeliveryRecord,
-  type CronDeliveryRouteReason,
 } from "../automation/cron-delivery.js";
-import type { CronRouteConfig, CronRouteProbeConfig } from "../config.js";
+import type { CronDeliveryRecord, CronDeliveryRouteReason } from "../types/cron-delivery.js";
+
 import type { HistoryChatSession } from "../history/scope.js";
 import { journalEvent } from "../observability.js";
 

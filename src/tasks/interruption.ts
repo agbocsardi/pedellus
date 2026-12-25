@@ -1,6 +1,6 @@
 import type { Draft } from "@earendil-works/chord";
 import { defineDoc, type ConversationId } from "@earendil-works/pi-durable";
-import type { CronDeliveryRecord } from "../automation/cron-delivery.js";
+import type { CronDeliveryRecord } from "../types/cron-delivery.js";
 
 /**
  * Automatic startup recovery of one interrupted prepared turn.

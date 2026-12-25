@@ -19,7 +19,7 @@ import type { AssistantMessage, ImageContent, TextContent } from "@earendil-work
 import { AssistantEntry } from "@earendil-works/pi-durable";
 import { observeOperation } from "../observability.js";
 import { prepareModelImage } from "../media/model-images.js";
-import { recoverMediaRejection } from "../runtime/context-repair.js";
+import { recoverMediaRejection } from "../media/context-repair.js";
 import {
   createPreviewWatcher,
   isLiveGeneratingFor,
@@ -42,7 +42,7 @@ import {
   type DiscordSession,
 } from "./discord-session.js";
 import { DeliveryTracker, MAX_DELIVERY_FAILURES } from "./session-runtime.js";
-import type { DiscordPendingDelivery } from "./discord.js";
+import type { DiscordPendingDelivery } from "./discord-state.js";
 
 const DELIVERY_FAILED_TEXT = "Your request could not be completed. Please try again.";
 /** Ordinary answers and host notices in flight at once; the queue itself stays durable. */

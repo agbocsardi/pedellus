@@ -1,3 +1,4 @@
+import { type ModelReference, modelKey } from "../types/config.js";
 import {
   AgentDoc,
   GenerationTask,
@@ -9,8 +10,8 @@ import {
 } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord";
 import type { Message } from "@earendil-works/pi-ai";
-import type { ModelReference } from "../config.js";
-import { modelKey } from "../config.js";
+
+
 import type { VisionHandoff } from "./vision.js";
 
 export interface VisionHandoffHookOptions {

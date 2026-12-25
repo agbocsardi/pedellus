@@ -308,7 +308,7 @@ test('an interrupted control is reported once as unconfirmed on reopen and never
   }
 
   // Record a command that was admitted but never confirmed, as a crash between admission and effect leaves it.
-  const { DiscordState } = await import(new URL('../dist/channels/discord.js', import.meta.url).href);
+  const { DiscordState } = await import(new URL('../dist/channels/discord-state.js', import.meta.url).href);
   const conversation = await store.gateway.conversationFor(`discord:${BOT_ID}:channel-state`, (await import('./fixtures/discord-harness.mjs')).context);
   await conversation.commit(async (tx) => {
     const doc = await tx.doc(DiscordState, conversation.id);
@@ -507,7 +507,7 @@ test('an exhausted deferred /restart is reported with the restart wording and ne
 test('reopen turns a released but unsent pending wording into the outcome, and keeps an in-flight one', { timeout: 30_000 }, async () => {
   const store = await openDiscordStore('stale-pending', {});
   try {
-    const { DiscordState } = await import(new URL('../dist/channels/discord.js', import.meta.url).href);
+    const { DiscordState } = await import(new URL('../dist/channels/discord-state.js', import.meta.url).href);
     const conversation = await store.gateway.conversationFor(`discord:${BOT_ID}:channel-state`, context);
     await conversation.commit(async (tx) => {
       const doc = await tx.doc(DiscordState, conversation.id);
@@ -597,7 +597,7 @@ test('Discord /restart cancel, cross-channel expiry, and queue-full owed preserv
     createRestartCoordinator,
     RESTART_CANCELLED_MESSAGE,
   } = await import(new URL('../dist/restart.js', import.meta.url).href);
-  const { DiscordState } = await import(new URL('../dist/channels/discord.js', import.meta.url).href);
+  const { DiscordState } = await import(new URL('../dist/channels/discord-state.js', import.meta.url).href);
   const { MAX_PENDING } = await import(new URL('../dist/channels/discord-session.js', import.meta.url).href);
 
   const store = await openDiscordStore('restart-deferred-discord', {});

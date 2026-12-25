@@ -1,3 +1,4 @@
+import type { FollowUpMode } from "../types/config.js";
 import type { Context } from "@earendil-works/chord";
 import { AssistantEntry, LiveDoc, ToolResultEntry, type Harness } from "@earendil-works/pi-durable";
 import { AskQuestionsDoc, claimTypedQuestionAnswer } from "../questions/ask.js";
@@ -11,7 +12,7 @@ import type {
   SettledSubmissionRecord,
 } from "@earendil-works/pi-durable";
 import type { AssistantMessage, ImageContent, Message, TextContent } from "@earendil-works/pi-ai";
-import type { FollowUpMode } from "../config.js";
+
 import { originOccurrencePending } from "../automation/cron.js";
 import { projectConversationStatus, type ConversationStatus } from "../channels/contracts.js";
 

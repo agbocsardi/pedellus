@@ -1,3 +1,4 @@
+import type { FollowUpMode } from "../types/config.js";
 /**
  * The Telegram owner channel: an authenticated private chat becomes one Durable conversation, and
  * every owner command is a durable, ordered and recoverable control of that conversation.
@@ -12,7 +13,7 @@ import type { Context, Draft } from "@earendil-works/chord";
 import { copyJson } from "@earendil-works/chord";
 import { withCancel, withoutAbortSignal } from "@earendil-works/chord/context";
 import type { ConversationId, DocumentReader } from "@earendil-works/pi-durable";
-import type { FollowUpMode } from "../config.js";
+
 import { CHANNEL_STATE_SESSION_SUFFIX } from "../history/scope.js";
 import { journalEvent } from "../observability.js";
 import { AskDeliveryUnknown } from "../questions/index.js";

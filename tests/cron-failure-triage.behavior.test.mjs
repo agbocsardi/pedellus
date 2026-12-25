@@ -42,7 +42,7 @@ const [
   import(new URL("../dist/runtime.js", import.meta.url).href),
   import(new URL("../dist/automation/cron.js", import.meta.url).href),
   import(new URL("../dist/automation/cron-delivery.js", import.meta.url).href),
-  import(new URL("../dist/automation/cron-tool.js", import.meta.url).href),
+  import(new URL("../dist/types/tool-names.js", import.meta.url).href),
   import(new URL("../dist/channels/telegram.js", import.meta.url).href),
   import(new URL("../dist/history/idle-rollover.js", import.meta.url).href),
   import(new URL("../dist/storage/sqlite.js", import.meta.url).href),

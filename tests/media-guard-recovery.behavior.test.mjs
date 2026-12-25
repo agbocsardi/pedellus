@@ -22,7 +22,7 @@ const {
   CONTEXT_REPAIR_ENTRY_KIND,
   isMediaRejectionModelError,
   recoverMediaRejection,
-} = await import(pathToFileURL(`${pkg}/dist/runtime/context-repair.js`).href);
+} = await import(pathToFileURL(`${pkg}/dist/media/context-repair.js`).href);
 
 const PNG_BYTES = Buffer.from("89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de", "hex");
 const JPEG_BYTES = Buffer.from("ffd8ffe000104a46494600010100000100010000ffd9", "hex");

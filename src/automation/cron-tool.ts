@@ -1,3 +1,4 @@
+import { CRON_TOOL_NAME } from "../types/tool-names.js";
 /**
  * The model-facing `cron` tool.
  *
@@ -64,7 +65,6 @@ import {
   type CronInspectSection,
 } from "./cron-inspect.js";
 
-export const CRON_TOOL_NAME = "cron";
 
 /**
  * The one answer for a redirected call that could not be verified or completed. It never claims that

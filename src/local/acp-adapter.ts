@@ -1,10 +1,10 @@
 import type { Readable, Writable } from "node:stream";
 import type { Context } from "@earendil-works/chord";
 import { withAbortSignal } from "@earendil-works/chord/context";
-import { connectLocalAcpGateway, LocalRemoteError, type LocalAcpSessionClient } from "../local/client.js";
-import { LocalGatewayError } from "../local/protocol.js";
-import type { AcpClientMcpServerSpec } from "./session-mcp.js";
-import type { GatewayModelList } from "../runtime.js";
+import { connectLocalAcpGateway, LocalRemoteError, type LocalAcpSessionClient } from "./client.js";
+import { LocalGatewayError } from "./protocol.js";
+import type { AcpClientMcpServerSpec } from "../acp/session-mcp.js";
+import type { GatewayModelList } from "../channels/contracts.js";
 import type { AskOptionId, AskQuestionView } from "../questions/index.js";
 import { renderQuestionText } from "../questions/index.js";
 import type { TerminalSnapshot, TerminalToolEvent, TerminalWatch } from "../terminal/conversation.js";
@@ -30,9 +30,9 @@ import {
   type AcpSessionUpdate,
   type AcpSetConfigOptionResult,
   type AcpStopReason,
-} from "./protocol.js";
-import { validExternalSessionId, validT3ThreadId } from "./project-context.js";
-import { createAcpStdioTransport, type AcpStdioTransport } from "./stdio.js";
+} from "../acp/protocol.js";
+import { validExternalSessionId, validT3ThreadId } from "../acp/project-context.js";
+import { createAcpStdioTransport, type AcpStdioTransport } from "../acp/stdio.js";
 
 /**
  * ACP (Agent Client Protocol) v1 stdio adapter over Pedellus's private local gateway socket.

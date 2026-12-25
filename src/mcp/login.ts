@@ -1,3 +1,4 @@
+import type { McpHttpServerConfig } from "../types/config.js";
 import { McpClient, StreamableHttpTransport } from "@earendil-works/pi-mcp";
 import {
   McpOAuthAuthorizationRequiredError,
@@ -7,7 +8,8 @@ import {
   authorizeMcp,
   type McpOAuthState,
 } from "@earendil-works/pi-mcp/oauth";
-import { mcpServerUsesOAuth, type McpHttpServerConfig } from "./config.js";
+import { mcpServerUsesOAuth } from "./config.js";
+
 import {
   FileMcpOAuthStateStore,
   adoptMcpOAuthRefresh,
