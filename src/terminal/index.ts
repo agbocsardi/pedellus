@@ -196,7 +196,10 @@ export interface TerminalIO {
   /** Optional host-owned local attachment submission; absent leaves /attach unavailable. */
   readonly attachments?: TerminalAttachmentHost;
   /** Host-owned whole-gateway restart, never a model tool or a terminal-only reconnect. */
-  readonly restart?: () => Promise<void>;
+  readonly restart?: (options?: { readonly cancel?: boolean }) => Promise<void | {
+    readonly status?: "restarting" | "deferred" | "cancelled" | "idle";
+    readonly message?: string;
+  }>;
 }
 
 /** Observe one existing Durable conversation and present its committed model text in a local terminal. */
@@ -707,13 +710,23 @@ export async function runTerminalConversation(
         await notice(io.contextRefresh?.available ? "Context reset." : "Context reset queued.");
         return;
       case "restart": {
-        if (args.trim()) { await notice(conversationCommandUsage("restart"), true); return; }
+        const trimmed = args.trim();
+        if (trimmed !== "" && trimmed.toLowerCase() !== "cancel") {
+          await notice(conversationCommandUsage("restart"), true);
+          return;
+        }
+        const cancel = trimmed.toLowerCase() === "cancel";
+        let result: void | { readonly status?: "restarting" | "deferred" | "cancelled" | "idle"; readonly message?: string };
         try {
-          await offeredHost(io.restart)();
+          result = await offeredHost(io.restart)(cancel ? { cancel: true } : undefined);
         } catch (error) {
           // Only a busy refusal is a known no-effect. A lost acknowledgement can follow acceptance.
           const busy = error instanceof ConversationBusy || (error instanceof Error && error.name === "ConversationBusy");
           await notice(busy && error instanceof Error ? error.message : RESTART_REFUSED, true);
+          return;
+        }
+        if (cancel || result?.status === "deferred" || result?.status === "cancelled" || result?.status === "idle") {
+          await notice(result?.message ?? (cancel ? "No restart is pending." : "Restart scheduled; waiting for active work to finish."));
           return;
         }
         await notice("Restarting; disconnecting.");

@@ -113,8 +113,8 @@ final class OwnerControls {
             case "new":
                 return "The agent starts fresh. Earlier messages stay above a divider."
             case "restart":
-                return "The gateway restarts and this app reconnects. Anything running stops. "
-                    + "A refusal is reported in the thread."
+                return "The gateway restarts once any active work finishes (waiting up to 10 minutes), "
+                    + "and this app reconnects. Send /restart cancel to cancel a pending restart."
             case "abort", "stop":
                 return "The running turn stops and messages queued behind it are withdrawn."
             default:
@@ -402,11 +402,13 @@ final class OwnerControls {
         if case .text(let value) = argument { text = value }
 
         // A command that documents arguments goes through the composer, with its usage
-        // shown, exactly as the PWA fills `/name ` instead of running it bare.
-        if let placeholder = advertised.args, !placeholder.isEmpty, text == nil {
+        // shown, exactly as the PWA fills `/name ` instead of running it bare. `/restart`
+        // keeps `[cancel]` optional so tapping it in the sheet still runs directly.
+        if let placeholder = advertised.args, !placeholder.isEmpty, text == nil, advertised.name != "restart" {
             return .needsArguments("/\(advertised.name) ")
         }
-        if Self.confirms.contains(advertised.name) {
+        let isRestartCancel = advertised.name == "restart" && text?.lowercased() == "cancel"
+        if Self.confirms.contains(advertised.name), !isRestartCancel {
             confirmation = Confirmation(command: advertised, args: text)
             return .confirming
         }

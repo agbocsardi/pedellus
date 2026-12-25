@@ -43,6 +43,7 @@ import type {
 } from "../terminal/conversation.js";
 import {
   LOCAL_PROTOCOL_LIMITS,
+  type LocalRestartResult,
   LOCAL_RESULT_CHECKS,
   LocalGatewayError,
   asObject,
@@ -131,7 +132,7 @@ export interface LocalSessionClient extends TerminalConversation, LocalOperatorC
   readonly mcp: boolean;
   /** True only when the owner host supports whole-gateway process replacement. */
   readonly restartSupported: boolean;
-  restart(context: Context): Promise<void>;
+  restart(context: Context, options?: { readonly cancel?: boolean }): Promise<LocalRestartResult>;
   listModels(context: Context): Promise<GatewayModelList>;
   selectModel(selection: GatewayModelSelectionRequest, context: Context): Promise<GatewayModelSelection>;
   selectModelPreset(name: string, context: Context): Promise<GatewayModelSelection>;
@@ -156,6 +157,7 @@ export interface LocalSessionClient extends TerminalConversation, LocalOperatorC
   /** Direct, transient owner delivery from the gateway; never a transcript or durable outbox entry. */
   onMcpAuthorization?: ((authorization: McpAuthorizationLink) => void) | undefined;
   onMcpNotice?: ((text: string) => void) | undefined;
+  onRestartNotice?: ((text: string) => void) | undefined;
   historySearch(query: HistoryQuery, context: Context): Promise<HistoryPage>;
   listEpisodes(sessionKey: string, query: HistoryEpisodeQuery, context: Context): Promise<HistoryEpisodePage>;
   episode(sessionKey: string, startEntryId: number, context: Context): Promise<HistoryEpisode | undefined>;
@@ -308,6 +310,7 @@ class LocalGatewayConnection implements LocalAcpSessionClient {
   clientMcp: AcpClientMcpBindResult = { connected: [], failed: [] };
   onMcpAuthorization: ((authorization: McpAuthorizationLink) => void) | undefined;
   onMcpNotice: ((text: string) => void) | undefined;
+  onRestartNotice: ((text: string) => void) | undefined;
   onAskQuestion: ((question: AskQuestionView) => void) | undefined;
   askQuestions: readonly AskQuestionView[] = [];
   pendingNotices: readonly LocalHostNotice[] = [];
@@ -463,9 +466,9 @@ class LocalGatewayConnection implements LocalAcpSessionClient {
     if (result.status === "busy") throw new RemoteConversationBusy("conversation is busy");
   }
 
-  async restart(context: Context): Promise<void> {
+  async restart(context: Context, options?: { readonly cancel?: boolean }): Promise<LocalRestartResult> {
     if (!this.restartSupported) throw new Error("gateway restart is unavailable");
-    await this.call("restart", {}, context);
+    return this.call("restart", options?.cancel === true ? { cancel: true } : {}, context);
   }
 
   listModels(context: Context): Promise<GatewayModelList> {
@@ -758,6 +761,8 @@ class LocalGatewayConnection implements LocalAcpSessionClient {
         }
       } else if (message.event === "mcpNotice") {
         this.onMcpNotice?.(message.text);
+      } else if (message.event === "restartNotice") {
+        this.onRestartNotice?.(message.text);
       }
       return;
     }

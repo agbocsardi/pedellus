@@ -216,13 +216,17 @@ export async function runTelegram(
    */
   const restartRequester = createRestartRequester(options.restart, {
     label: "Telegram",
-    onRefused(text) {
-      // The acknowledgement promised a follow-up, so the refusal is reported now instead of leaving
-      // that promise open until some later process starts.
+    onClearOwed() {
       void session.commit((_tx, doc) => {
-        admitRestartNotices(session, doc, text);
         delete doc.restart;
-      }, adapterContext).then(() => {
+      }, cleanupContext).catch(() => undefined);
+    },
+    onDeferredNotice(text) {
+      void session.commit((_tx, doc) => {
+        const remaining = admitRestartNotices(session, doc, text);
+        if (remaining.length > 0) doc.restart = remaining;
+        else delete doc.restart;
+      }, cleanupContext).then(() => {
         if (session.active()) delivery.drain();
       }).catch(() => undefined);
     },
@@ -310,7 +314,7 @@ export async function runTelegram(
       sessionKey: record.sessionKey,
       ...(record.option === undefined ? {} : { option: record.option }),
     }, adapterContext, { scope: "chat" }),
-    requestRestart: () => restartRequester.request(),
+    requestRestart: (acknowledge) => restartRequester.request(acknowledge),
     onFatal(error) {
       // The record stays admitted and the acknowledgement held: a reopen reports it as unconfirmed.
       fatal ??= error;
@@ -488,6 +492,7 @@ export async function runTelegram(
   } catch (error) {
     if (!signal?.aborted) throw error;
   } finally {
+    restartRequester.dispose();
     session.stop();
     detachTelegramActions?.();
     detachTelegramActions = undefined;

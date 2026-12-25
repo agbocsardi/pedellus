@@ -1010,10 +1010,10 @@ test('/restart is requested once after the durable acknowledgement and is never 
     // The chats owed a live confirmation are durable before the process is replaced.
     assert.deepEqual(doc.restart, [{ chatId: CHAT_ID, senderId: '501' }]);
     assert.ok(doc.pending.some((item) => item.notice === true &&
-      /^Restart requested; checking active work\.$/.test(item.text)),
+      /^Restarting gateway\.$/.test(item.text)),
     'the durable acknowledgement exists before the host request');
     await until(() => transport.sent.some((entry) =>
-      /^Restart requested; checking active work\.$/.test(entry.text)), 'short acknowledgement');
+      /^Restarting gateway\.$/.test(entry.text)), 'short acknowledgement');
     await flush();
 
     releaseSecond();
@@ -1162,20 +1162,19 @@ test('a refused host restart is reported honestly and never retried', { timeout:
   let harness;
   try {
     harness = start(store, transport, { restart });
-    // The acknowledgement is the short one: the live confirmation is a separate message.
-    await until(() => transport.sent.some((entry) => /^Restart requested; checking active work\.$/.test(entry.text)),
-      'request acknowledgement');
     await until(() => calls === 1, 'one host request');
+    // The single held acknowledgement is rewritten to the refusal (no duplicate ack + refusal).
+    await until(() => transport.sent.some((entry) =>
+      /^Restart refused\. Gateway still running\.$/.test(entry.text)),
+    'refused restart reported to the requesting chat');
+    assert.equal(transport.sent.filter((entry) => /Restarting gateway|Restart requested/i.test(entry.text)).length, 0,
+      'a refused restart emits no premature restarting acknowledgement');
     await flush();
     firstRefused.resolve();
     await until(() => transport.sent.some((entry) =>
       /A restart was already requested in this gateway and the host refused it/.test(entry.text)),
     'failed request reported honestly');
     assert.equal(calls, 1, 'a refused request is not retried by a later /restart');
-    // The refusal corrects the promised confirmation: the chats that asked are told nothing was restarted.
-    await until(() => transport.sent.some((entry) =>
-      /^Restart refused\. Gateway still running\.$/.test(entry.text)),
-    'refused restart reported to the requesting chat');
     assert.ok(!transport.sent.some((entry) => /^Restarted\.$/.test(entry.text)),
       'a refused restart claims no confirmation');
     assert.equal((await stateDoc(store.gateway)).restart, undefined,
@@ -1208,10 +1207,12 @@ test('a busy host restart is refused with its fixed reason and may be retried', 
   let harness;
   try {
     harness = start(store, transport, { restart });
-    await until(() => transport.sent.some((entry) => /^Restart requested; checking active work\.$/.test(entry.text)),
-      'request acknowledgement');
     await until(() => transport.sent.some((entry) => entry.text === RESTART_BUSY_MESSAGE),
       'busy refusal reported to the requesting chat');
+    assert.equal(transport.sent.filter((entry) => entry.text === RESTART_BUSY_MESSAGE).length, 1,
+      'busy refusal is emitted once');
+    assert.equal(transport.sent.filter((entry) => /Restarting gateway|Restart requested/i.test(entry.text)).length, 0,
+      'no premature restarting ack precedes the refusal');
     assert.equal(calls, 1);
     assert.ok(!transport.sent.some((entry) => /^Restarted\.$/.test(entry.text)),
       'a busy refusal claims no confirmation');
@@ -1310,10 +1311,10 @@ test('a deferred /restart publishes its late outcome and still asks the host onc
   try {
     harness = start(store, transport, { restart, host });
     await until(() => requested.length === 1, 'host restart request after the deferred flush');
-    await until(() => transport.sent.some((entry) => /^Restart requested; checking active work\.$/.test(entry.text)),
+    await until(() => transport.sent.some((entry) => /^Restarting gateway\.$/.test(entry.text)),
       'late completion notice');
     const texts = transport.sent.map((entry) => entry.text);
-    assert.ok(texts.indexOf('Restart pending.') < texts.findIndex((text) => text.startsWith('Restart requested')),
+    assert.ok(texts.indexOf('Restart pending.') < texts.findIndex((text) => text === 'Restarting gateway.'),
       'the completion follows the still-pending wording');
     // The host was asked only once the applied record and the owed confirmation were durable.
     assert.deepEqual(requested[0].controls.map((entry) => entry.status), ['applied']);
@@ -1470,7 +1471,7 @@ test('a late control outcome never rewrites a quarantined acknowledgement; it is
   let harness;
   try {
     harness = start(store, transport, { restart, host });
-    await until(() => transport.sent.some((entry) => /^Restart requested; checking active work\.$/.test(entry.text)),
+    await until(() => transport.sent.some((entry) => /^Restarting gateway\.$/.test(entry.text)),
       'completion on its own record');
     assert.equal(failPending, false, 'the pending notice was quarantined');
     await until(() => requested.length === 1, 'host restart request');
@@ -1482,7 +1483,7 @@ test('a late control outcome never rewrites a quarantined acknowledgement; it is
     assert.equal(original.deliveryStatus, 'unknown');
     assert.equal(original.sendIntent.text, 'Restart pending.', 'its write-ahead provenance is unchanged');
     assert.deepEqual(doc.controls.map((entry) => [entry.updateId, entry.status]), [[1651, 'applied']]);
-    assert.equal(transport.sent.filter((entry) => entry.text.startsWith('Restart requested')).length, 1);
+    assert.equal(transport.sent.filter((entry) => entry.text === 'Restarting gateway.').length, 1);
     assert.equal(requested.length, 1);
   } finally {
     globalThis.fetch = mockedFetch;
@@ -1538,6 +1539,114 @@ test('a re-polled /notices dismiss after a failed receipt commit reports the dis
     assert.equal(record.status, 'failed');
     assert.equal(record.text, 'HOST-NOTICE-921');
   } finally {
+    await cleanup(store, harness);
+    transport.restore();
+  }
+});
+
+test('Telegram /restart cancel, cross-channel expiry, and queue-full owed preservation', { timeout: 30_000 }, async () => {
+  const {
+    createRestartCoordinator,
+    RESTART_CANCELLED_MESSAGE,
+  } = await import(new URL('../dist/restart.js', import.meta.url).href);
+  const { MAX_ADMITTED } = await import(new URL('../dist/channels/telegram-session.js', import.meta.url).href);
+
+  const store = await syntheticStore('restart-deferred-tg');
+  let clock = 1_000;
+  let nextId = 1;
+  const timersMap = new Map();
+  const coordinator = createRestartCoordinator({
+    activeWork: async () => ({ interrupting: 1 }),
+    context,
+    teardown: () => undefined,
+    pollIntervalMs: 500,
+    deferTimeoutMs: 1_000,
+    now: () => clock,
+    timers: {
+      set(cb) { const id = nextId++; timersMap.set(id, cb); return id; },
+      clear(id) { timersMap.delete(id); },
+    },
+  });
+  const runNextTimer = async () => {
+    const first = timersMap.entries().next();
+    if (first.done) throw new Error('no timer');
+    const [id, cb] = first.value;
+    timersMap.delete(id);
+    cb();
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+  const restart = {
+    supported: true,
+    request: (ack) => coordinator.request(ack),
+    cancel: () => coordinator.cancel(),
+    onDeferredEnd: (listener) => coordinator.onDeferredEnd(listener),
+  };
+
+  const allowCancel = deferred();
+  const allowSecond = deferred();
+  const allowThird = deferred();
+  const transport = telegramMock([
+    [textUpdate(2001, 2001, '/restart')],
+    async () => { await allowCancel.promise; return [textUpdate(2002, 2002, '/restart cancel')]; },
+    async () => { await allowSecond.promise; return [textUpdate(2003, 2003, '/restart')]; },
+    async () => { await allowThird.promise; return [textUpdate(2004, 2004, '/restart')]; },
+  ]);
+  let harness;
+  try {
+    harness = start(store, transport, { restart });
+    // 1. Deferred restart + local /restart cancel: single notice each, owed cleared.
+    await until(() => transport.sent.some((entry) => /Restart scheduled: waiting for 1 active task/.test(entry.text)),
+      'scheduled restart notice');
+    allowCancel.resolve();
+    await until(() => transport.sent.some((entry) => entry.text === RESTART_CANCELLED_MESSAGE),
+      'local cancel notice');
+    assert.equal(transport.sent.filter((entry) => entry.text === RESTART_CANCELLED_MESSAGE).length, 1);
+    await untilAsync(async () => (await stateDoc(store.gateway)).restart === undefined, 'owed cleared on cancel');
+
+    // 2. Deferred restart + external expiry: single expiry notice, owed cleared.
+    allowSecond.resolve();
+    await until(() => transport.sent.filter((entry) => /Restart scheduled:/.test(entry.text)).length === 2,
+      'second scheduled notice');
+    clock += 1_500;
+    await runNextTimer();
+    await until(() => transport.sent.some((entry) => /Scheduled restart expired: 1 active task/.test(entry.text)),
+      'expiry notice');
+    await untilAsync(async () => (await stateDoc(store.gateway)).restart === undefined, 'owed cleared on expiry');
+
+    // 3. Under queue-full pressure, expiry preserves unqueued owed record in doc.restart.
+    allowThird.resolve();
+    await until(() => transport.sent.filter((entry) => /Restart scheduled:/.test(entry.text)).length === 3,
+      'third scheduled notice');
+    await untilAsync(async () => (await stateDoc(store.gateway)).restart?.length === 1, 'owed recorded');
+    const stateConversation = await store.gateway.conversationFor(`telegram:${BOT_ID}:channel-state`, context);
+    await stateConversation.commit(async (tx) => {
+      const doc = await tx.doc(TelegramState, stateConversation.id);
+      const base = 90_000;
+      while (doc.pending.length < MAX_ADMITTED) {
+        doc.pending.push({
+          updateId: base + doc.pending.length,
+          nextChunkIndex: 0,
+          chatId: CHAT_ID,
+          sessionKey: `telegram:${CHAT_ID}`,
+          senderId: '501',
+          text: 'filler',
+          notice: true,
+          hold: true,
+        });
+      }
+    }, context);
+    clock += 1_500;
+    await runNextTimer();
+    await flush();
+    const afterFull = await stateDoc(store.gateway);
+    assert.deepEqual(afterFull.restart, [{ chatId: CHAT_ID, senderId: '501' }],
+      'unqueued deferred end notice must remain in doc.restart when queue is full');
+  } finally {
+    allowCancel.resolve();
+    allowSecond.resolve();
+    allowThird.resolve();
+    coordinator.dispose();
     await cleanup(store, harness);
     transport.restore();
   }

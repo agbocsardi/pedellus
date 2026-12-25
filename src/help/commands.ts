@@ -185,11 +185,12 @@ export const CONVERSATION_COMMANDS: readonly ConversationCommand[] = [
   },
   {
     name: "restart",
+    args: "[cancel]",
     summary: "Replace the whole gateway process",
-    usage: "Usage: /restart",
-    detail: "Affects every chat and all background work; refused while live work would be interrupted (count shown in /status), and a confirmation follows once the gateway is live.",
+    usage: "Usage: /restart [cancel]",
+    detail: "Affects every chat and all background work; if live work is active, the restart waits until it finishes before restarting automatically (/restart cancel cancels a pending restart). A confirmation follows once the gateway is live.",
     surfaceDetail: {
-      app: "Affects every chat and all background work; refused while live work would be interrupted (count shown in /status). Devices reconnect and replay from their stored cursor.",
+      app: "Affects every chat and all background work; if live work is active, the restart waits until it finishes before restarting automatically (/restart cancel cancels a pending restart). Devices reconnect and replay from their stored cursor.",
     },
     surfaces: ["cli", "telegram", "discord", "app"],
   },

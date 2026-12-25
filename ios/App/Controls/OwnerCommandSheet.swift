@@ -76,6 +76,7 @@ struct OwnerCommandSheet: View {
         ) { pending in
             Button(pending.action, role: pending.isDestructive ? ButtonRole.destructive : nil) {
                 controls.confirm()
+                dismiss()
             }
             Button("Keep", role: .cancel) {
                 controls.cancelConfirmation()

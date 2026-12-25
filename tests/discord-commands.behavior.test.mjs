@@ -178,7 +178,7 @@ test('/restart asks the host once, reports a second request, and reports a busy 
   try {
     await acceptedHarness.receive(say('251', '/restart'));
     await until(() => acceptedHarness.sent.length === 1, 'restart ack');
-    assert.equal(acceptedHarness.texts()[0], 'Restart requested; checking active work.');
+    assert.equal(acceptedHarness.texts()[0], 'Restarting gateway.');
     await until(() => restartAt.length === 1, 'host restart request');
     await acceptedHarness.receive(say('252', '/restart'));
     await until(() => acceptedHarness.sent.length === 2, 'second restart answer');
@@ -209,9 +209,8 @@ test('/restart asks the host once, reports a second request, and reports a busy 
   });
   try {
     await refusedHarness.receive(say('253', '/restart'));
-    await until(() => refusedHarness.sent.length === 2, 'ack plus busy refusal');
-    assert.equal(refusedHarness.texts()[0], 'Restart requested; checking active work.');
-    assert.match(refusedHarness.texts()[1], /restart refused/iu);
+    await until(() => refusedHarness.sent.length === 1, 'single busy refusal notice (no duplicate ack)');
+    assert.match(refusedHarness.texts()[0], /restart refused/iu);
     assert.deepEqual((await channelState(refused.gateway)).restart, undefined);
     // The refusal did not latch: a later request reaches the host again.
     await refusedHarness.receive(say('254', '/restart'));
@@ -589,6 +588,101 @@ test('a late control outcome is a separate notice when its pending wording is al
   } finally {
     scope.cancel(new DOMException('test finished', 'AbortError'));
     await adapter.catch(() => undefined);
+    await store.close();
+  }
+});
+
+test('Discord /restart cancel, cross-channel expiry, and queue-full owed preservation', { timeout: 30_000 }, async () => {
+  const {
+    createRestartCoordinator,
+    RESTART_CANCELLED_MESSAGE,
+  } = await import(new URL('../dist/restart.js', import.meta.url).href);
+  const { DiscordState } = await import(new URL('../dist/channels/discord.js', import.meta.url).href);
+  const { MAX_PENDING } = await import(new URL('../dist/channels/discord-session.js', import.meta.url).href);
+
+  const store = await openDiscordStore('restart-deferred-discord', {});
+  const harness = syntheticTransport();
+  let clock = 1_000;
+  let nextId = 1;
+  const timersMap = new Map();
+  const coordinator = createRestartCoordinator({
+    activeWork: async () => ({ interrupting: 1 }),
+    context,
+    teardown: () => undefined,
+    pollIntervalMs: 500,
+    deferTimeoutMs: 1_000,
+    now: () => clock,
+    timers: {
+      set(cb) { const id = nextId++; timersMap.set(id, cb); return id; },
+      clear(id) { timersMap.delete(id); },
+    },
+  });
+  const runNextTimer = async () => {
+    const first = timersMap.entries().next();
+    if (first.done) throw new Error('no timer');
+    const [id, cb] = first.value;
+    timersMap.delete(id);
+    cb();
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+  const adapter = startDiscord(store, harness, {
+    streaming: false,
+    restart: {
+      supported: true,
+      request: (ack) => coordinator.request(ack),
+      cancel: () => coordinator.cancel(),
+      onDeferredEnd: (listener) => coordinator.onDeferredEnd(listener),
+    },
+  });
+  try {
+    // 1. Deferred restart + local /restart cancel: single notice each, owed cleared.
+    await harness.receive(say('801', '/restart'));
+    await until(() => harness.texts().some((text) => /Restart scheduled: waiting for 1 active task/.test(text)),
+      'scheduled restart notice');
+    await harness.receive(say('802', '/restart cancel'));
+    await until(() => harness.texts().includes(RESTART_CANCELLED_MESSAGE), 'local cancel notice');
+    assert.equal(harness.texts().filter((text) => text === RESTART_CANCELLED_MESSAGE).length, 1);
+    await until(async () => (await channelState(store.gateway)).restart === undefined, 'owed cleared on cancel');
+
+    // 2. Deferred restart + cross-channel cancel emits one notice and clears owed.
+    await harness.receive(say('803', '/restart'));
+    await until(() => harness.texts().filter((text) => /Restart scheduled:/.test(text)).length === 2,
+      'second scheduled notice');
+    assert.equal(coordinator.cancel(), true);
+    await until(() => harness.texts().filter((text) => text === RESTART_CANCELLED_MESSAGE).length === 2,
+      'cross-channel cancel notice');
+    await until(async () => (await channelState(store.gateway)).restart === undefined, 'owed cleared on foreign cancel');
+
+    // 3. Under queue-full pressure, expiry preserves unqueued owed record in doc.restart.
+    await harness.receive(say('804', '/restart'));
+    await until(() => harness.texts().filter((text) => /Restart scheduled:/.test(text)).length === 3,
+      'third scheduled notice');
+    await until(async () => (await channelState(store.gateway)).restart?.length === 1, 'owed recorded');
+    const stateConversation = await store.gateway.conversationFor(`discord:${BOT_ID}:channel-state`, context);
+    await stateConversation.commit(async (tx) => {
+      const doc = await tx.doc(DiscordState, stateConversation.id);
+      while (doc.pending.length < MAX_PENDING) {
+        doc.pending.push({
+          key: `filler:${doc.pending.length}`,
+          channelId: CHANNEL_ID,
+          sessionKey: `discord:channel:${CHANNEL_ID}`,
+          senderId: USER_ID,
+          text: 'filler',
+          notice: true,
+          hold: true,
+        });
+      }
+    }, context);
+    clock += 1_500;
+    await runNextTimer();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const afterFull = await channelState(store.gateway);
+    assert.deepEqual(afterFull.restart, [{ channelId: CHANNEL_ID, senderId: USER_ID }],
+      'unqueued deferred end notice must remain in doc.restart when queue is full');
+  } finally {
+    coordinator.dispose();
+    await adapter.stop();
     await store.close();
   }
 });

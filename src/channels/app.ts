@@ -908,10 +908,13 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     else delete doc.restart;
   };
 
-  /** The one host restart request of this adapter lifetime; a refusal is reported, never retried. */
+  /** The one host restart controller of this adapter lifetime; deferred end notices are emitted once. */
   const restartRequester = createRestartRequester(options.restart, {
     label: "App",
-    onRefused(text) {
+    onClearOwed() {
+      void mutateState((doc) => { delete doc.restart; }, cleanupContext).catch(() => undefined);
+    },
+    onDeferredNotice(text) {
       void mutateState((doc) => admitRestartNotices(doc, text), cleanupContext).then(() => {
         if (!stopped()) delivery.drain();
       }).catch(() => undefined);
@@ -1043,7 +1046,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       }
       return outcome;
     },
-    requestRestart: () => restartRequester.request(),
+    requestRestart: (acknowledge) => restartRequester.request(acknowledge),
     onFatal(error) {
       fatal ??= error;
       scope.cancel(error instanceof Error ? error : new Error("App control command failed"));
@@ -1060,6 +1063,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     devices,
     controls,
     restartRefusal: () => restartRequester.admissionRefusal(),
+    cancelRestart: () => restartRequester.cancel(),
   });
 
   /**
@@ -1656,6 +1660,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
     await aborted(signal);
   } finally {
     stopping = true;
+    restartRequester.dispose();
     if (scanTimer !== undefined) clearInterval(scanTimer);
     detachConsole?.();
     detachActions?.();

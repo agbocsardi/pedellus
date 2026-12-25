@@ -82,6 +82,12 @@ export const LOCAL_PROTOCOL_LIMITS = Object.freeze({
 /** Fixed error codes; the message never carries dependency or path text. */
 export type LocalErrorCode = "invalid" | "busy" | "unavailable" | "failed";
 
+export type LocalRestartResult = {
+  readonly status?: "restarting" | "deferred" | "cancelled" | "idle";
+  readonly activeTasks?: number;
+  readonly message?: string;
+};
+
 export class LocalRequestError extends Error {
   override name = "LocalRequestError";
   readonly code: LocalErrorCode;
@@ -120,7 +126,8 @@ export type LocalServerMessage =
   | { readonly event: "settled"; readonly id: number; readonly settlement: unknown }
   | { readonly event: "askQuestion"; readonly question: unknown }
   | { readonly event: "mcpAuthorization"; readonly authorization: unknown }
-  | { readonly event: "mcpNotice"; readonly text: string };
+  | { readonly event: "mcpNotice"; readonly text: string }
+  | { readonly event: "restartNotice"; readonly text: string };
 
 type LocalEmpty = Readonly<Record<string, never>>;
 
@@ -237,7 +244,7 @@ export interface LocalProtocolMethods {
   compact: { params: LocalEmpty; result: { readonly taskId: number } };
   abort: { params: LocalEmpty; result: LocalEmpty };
   reset: { params: LocalEmpty; result: GatewaySessionReset };
-  restart: { params: LocalEmpty; result: LocalEmpty };
+  restart: { params: { readonly cancel?: boolean }; result: LocalRestartResult };
   listModels: { params: LocalEmpty; result: GatewayModelList };
   selectModel: { params: { readonly selection: GatewayModelSelectionRequest }; result: GatewayModelSelection };
   selectModelPreset: { params: { readonly name: string }; result: GatewayModelSelection };
@@ -913,7 +920,7 @@ export const LOCAL_RESULT_CHECKS: { readonly [M in LocalMethod]: (value: unknown
     if (result.status !== "reset" && result.status !== "busy") unexpected("reset result");
     return result as unknown as GatewaySessionReset;
   },
-  restart: objectResult<LocalEmpty>("restart result"),
+  restart: objectResult<LocalRestartResult>("restart result"),
   listModels: objectResult<GatewayModelList>("model list"),
   selectModel: objectResult<GatewayModelSelection>("model selection"),
   selectModelPreset: objectResult<GatewayModelSelection>("model selection"),
@@ -982,6 +989,9 @@ export function parseServerLine(line: string): LocalServerMessage {
   }
   if (record.event === "mcpNotice" && typeof record.text === "string") {
     return { event: "mcpNotice", text: record.text };
+  }
+  if (record.event === "restartNotice" && typeof record.text === "string") {
+    return { event: "restartNotice", text: record.text };
   }
   if (typeof record.id === "number" && Number.isSafeInteger(record.id) && record.id >= 1) {
     if (Object.hasOwn(record, "error")) {

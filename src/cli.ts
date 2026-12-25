@@ -734,7 +734,12 @@ async function runGateway(config: LoadedConfig): Promise<void> {
       contextRefresh: config.workspaceContext !== undefined,
       presets: config.modelPreset !== undefined,
       followUpMode: config.followUpMode ?? "followUp",
-      restart: { supported: restartSupported(), request: (acknowledge) => restart.request(acknowledge) },
+      restart: {
+        supported: restartSupported(),
+        request: (acknowledge) => restart.request(acknowledge),
+        cancel: () => restart.cancel(),
+        onDeferredEnd: (listener) => restart.onDeferredEnd(listener),
+      },
       ...(attachments === undefined ? {} : { attachments }),
       ...(acpAttachments === undefined ? {} : { acpAttachments }),
     });
@@ -744,7 +749,12 @@ async function runGateway(config: LoadedConfig): Promise<void> {
     channels = superviseChannels(shutdown);
     // The host owns the process: a restart stops every surface through the same graceful shutdown,
     // and the replacement happens here after the teardown below.
-    const restartHost = { supported: restartSupported(), request: () => restart.request() };
+    const restartHost = {
+      supported: restartSupported(),
+      request: (acknowledge?: Parameters<typeof restart.request>[0]) => restart.request(acknowledge),
+      cancel: () => restart.cancel(),
+      onDeferredEnd: (listener: Parameters<typeof restart.onDeferredEnd>[0]) => restart.onDeferredEnd(listener),
+    };
     if (config.telegram) {
       // A channel's own startup failure keeps its specific stage in the journal diagnostic.
       stage = "gateway.telegram";
@@ -877,6 +887,7 @@ async function runGateway(config: LoadedConfig): Promise<void> {
     }
   } finally {
     journalEvent("gateway.stopping");
+    restart.dispose();
     releaseSignals();
     try {
       await server?.close();
@@ -1064,6 +1075,7 @@ async function runAgent(
       ].join("\n"));
     };
     client.onMcpNotice = (text) => { stdout.write(`\n${text}\n`); };
+    client.onRestartNotice = (text) => { stdout.write(`\n${text}\n`); };
     // A model question is delivered here while this terminal is attached. The owner answers with an
     // ordinary next message; no button protocol or second prompt exists in a text terminal.
     const printQuestion = (question: AskQuestionView): void => {
@@ -1112,7 +1124,7 @@ async function runAgent(
           ? { selectPreset: (name: string) => client!.selectModelPreset(name, context) }
           : {}),
       },
-      ...(client.restartSupported ? { restart: () => client!.restart(context) } : {}),
+      ...(client.restartSupported ? { restart: (opts?: { readonly cancel?: boolean }) => client!.restart(context, opts) } : {}),
       ...(client.reloadSupported ? { reload: { reload: () => client!.reloadModels(context) } } : {}),
       toolPolicy: { tools: client.tools },
       contextRefresh: {
