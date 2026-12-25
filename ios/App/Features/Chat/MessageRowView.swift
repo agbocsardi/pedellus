@@ -14,10 +14,6 @@ struct ConversationRow: View {
                 }
                 if message.role == .owner {
                     OwnerMessageRow(message: message)
-                    // A refused send takes its own Retry / Discard line under the bubble.
-                    if SendRecovery.applies(to: message) {
-                        SendRecovery(message: message)
-                    }
                 } else if !message.text.isEmpty {
                     AssistantMessageRow(message: message)
                 }
@@ -30,14 +26,21 @@ struct ConversationRow: View {
                         }
                     }
                 }
-                if let reason = message.failureReason {
+                if message.delivery == .failed, let reason = message.failureReason {
                     let explanation = switch reason {
                     case .quota: "Model quota exhausted."
                     case .auth: "The model provider needs sign-in."
                     case .rateLimit: "The model provider is busy. Try again later."
                     case .model: "The model couldn’t complete the request."
                     }
-                    Text(explanation).font(.footnote).foregroundStyle(palette.destructive)
+                    Text(explanation)
+                        .font(.footnote)
+                        .foregroundStyle(palette.destructive)
+                        .padding(.trailing, 4)
+                }
+                // A failed send takes its own Retry (and Discard when never admitted) line under the failure note.
+                if message.role == .owner, SendRecovery.applies(to: message) {
+                    SendRecovery(message: message)
                 }
                 if let info = message.durable {
                     if info.complete {

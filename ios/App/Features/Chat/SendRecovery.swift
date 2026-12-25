@@ -25,6 +25,9 @@ struct SendRecovery: View {
     /// it stands would send it without the files it was admitted with. The owner has to attach
     /// them again (the PWA's "Files are sent once").
     private var spentFiles: Bool { message.durable != nil && !message.files.isEmpty }
+    /// Only a local outbox send that never reached the gateway can be discarded from this device;
+    /// an echoed message already belongs to the durable transcript.
+    private var canDiscard: Bool { message.durable == nil }
 
     private var thread: String { model.selectedThreadID }
     private var archived: Bool { model.threadIsArchived(thread) }
@@ -44,21 +47,25 @@ struct SendRecovery: View {
                         .font(.caption2)
                         .foregroundStyle(palette.secondaryInk)
                 }
-                HStack(spacing: 16) {
-                    if !spentFiles {
-                        action("Retry", enabled: !archived && !running) {
-                            _ = await model.retryFailedSend(message, key: key)
+                if !spentFiles || canDiscard {
+                    HStack(spacing: 16) {
+                        if !spentFiles {
+                            action("Retry", enabled: !archived && !running) {
+                                _ = await model.retryFailedSend(message, key: key)
+                            }
+                            .accessibilityHint(archived
+                                ? "This thread is archived, so the message cannot be retried yet."
+                                : "Sends this message again with a new key.")
                         }
-                        .accessibilityHint(archived
-                            ? "This thread is archived, so the message cannot be retried yet."
-                            : "Sends this message again with a new key.")
+                        if canDiscard {
+                            action("Discard", enabled: true) {
+                                _ = await model.discardFailedSend(key: key)
+                            }
+                            .accessibilityHint("Removes this failed message from this device.")
+                        }
                     }
-                    action("Discard", enabled: true) {
-                        _ = await model.discardFailedSend(key: key)
-                    }
-                    .accessibilityHint("Removes this failed message from this device.")
+                    .disabled(busy)
                 }
-                .disabled(busy)
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.trailing, 4)
@@ -99,23 +106,29 @@ extension AppModel {
         return state == .thinking || state == .tool || state == .queued
     }
 
-    /// Retry one refused send: a fresh outbox row under a new key, then the projection.
+    /// Retry one failed send: a fresh outbox row under a new key, then await the projection.
     ///
     /// Nothing is retried while the thread runs or is archived, and the owner's draft and
     /// composer picks are not touched: recover is never a send of what is being typed.
     @discardableResult
     func retryFailedSend(_ message: CompanionMessage, key: String) async -> Bool {
+        let thread = selectedThreadID
         guard session == .live, let gateway,
-              !threadIsArchived(selectedThreadID), !turnIsRunning(thread: selectedThreadID),
+              !threadIsArchived(thread), !turnIsRunning(thread: thread),
               Self.recoverable(message, key: key) else { return false }
         do {
             let outcome = try await gateway.retryFailedSend(key: key)
-            scheduleProjection(full: false, threads: [selectedThreadID])
             switch outcome {
             case .queued:
+                liveNotice = nil
+                if statuses[thread]?.state == .error {
+                    statuses.removeValue(forKey: thread)
+                }
+                await projectNow(threads: [thread])
                 Haptics.light()
                 return true
             case .discarded, .stale:
+                await projectNow(threads: [thread])
                 // The row moved on between the tap and the write: say so instead of implying
                 // a retry that never happened.
                 setLiveNotice("That message is no longer waiting, so it was not retried.")
@@ -130,13 +143,14 @@ extension AppModel {
         }
     }
 
-    /// Discard one refused send from this device's outbox.
+    /// Discard one refused (un-echoed) send from this device's outbox.
     @discardableResult
     func discardFailedSend(key: String) async -> Bool {
+        let thread = selectedThreadID
         guard session == .live, let gateway else { return false }
         do {
             let outcome = try await gateway.discardFailedSend(key: key)
-            scheduleProjection(full: false, threads: [selectedThreadID])
+            await projectNow(threads: [thread])
             switch outcome {
             case .discarded:
                 Haptics.light()

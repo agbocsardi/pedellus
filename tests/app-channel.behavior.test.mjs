@@ -905,6 +905,69 @@ test('a failed run settles its key as failed and reports the error state', { tim
   });
 });
 
+test('model death retry runs once per new key across repeated failures and settles cleanly on recovery', { timeout: 30_000 }, async () => {
+  await withChannel('failed-retry-lifecycle', {}, async ({ store, base }) => {
+    let calls = 0;
+    store.script([
+      () => { calls += 1; throw new Error('provider failure 1'); },
+      () => { calls += 1; throw new Error('provider failure 2'); },
+      () => { calls += 1; return fauxAssistantMessage('RECOVERED-ANSWER'); },
+    ]);
+    const cookie = await pairedDevice(store, base);
+    const device = deviceClient(base, cookie);
+    await device.open();
+    device.send({ type: 'req', id: 'h1', op: 'hello', v: 2, cursor: null });
+    await device.wait(() => device.response('h1') !== undefined, 'hello reply');
+
+    // Attempt 1: dies with model reason, settles k1 failed, returns to idle.
+    device.send({ type: 'req', id: 's1', op: 'send', key: 'k1', text: 'retry me' });
+    await device.wait(() => device.response('s1')?.ok === true, 'k1 admitted');
+    await device.wait(() => device.events('settled').some((e) => e.key === 'k1'), 'k1 settled');
+    await device.wait(() => device.events('status').at(-1)?.state === 'idle', 'idle after k1 failure');
+    assert.deepEqual(
+      device.events('settled').map((e) => ({ key: e.key, outcome: e.outcome, reason: e.reason })),
+      [{ key: 'k1', outcome: 'failed', reason: 'model' }],
+    );
+
+    // Attempt 2 (retry with fresh key k2): dies again, settles only k2 failed, returns to idle.
+    device.send({ type: 'req', id: 's2', op: 'send', key: 'k2', text: 'retry me' });
+    await device.wait(() => device.response('s2')?.ok === true, 'k2 admitted');
+    await device.wait(() => device.events('settled').some((e) => e.key === 'k2'), 'k2 settled');
+    await device.wait(() => device.events('status').at(-1)?.state === 'idle', 'idle after k2 failure');
+    assert.deepEqual(
+      device.events('settled').map((e) => ({ key: e.key, outcome: e.outcome, reason: e.reason })),
+      [
+        { key: 'k1', outcome: 'failed', reason: 'model' },
+        { key: 'k2', outcome: 'failed', reason: 'model' },
+      ],
+    );
+    assert.equal(device.events('message').filter((e) => e.role === 'assistant').length, 0);
+
+    // Attempt 3 (retry with fresh key k3): succeeds once, settles only k3 answered.
+    device.send({ type: 'req', id: 's3', op: 'send', key: 'k3', text: 'retry me' });
+    await device.wait(() => device.response('s3')?.ok === true, 'k3 admitted');
+    await device.wait(() => device.events('settled').some((e) => e.key === 'k3'), 'k3 settled');
+    await device.wait(() => device.events('status').at(-1)?.state === 'idle', 'idle after k3 answer');
+
+    assert.equal(calls, 3, 'each attempt ran the model exactly once');
+    assert.deepEqual(
+      device.events('settled').map((e) => ({ key: e.key, outcome: e.outcome, reason: e.reason ?? null })),
+      [
+        { key: 'k1', outcome: 'failed', reason: 'model' },
+        { key: 'k2', outcome: 'failed', reason: 'model' },
+        { key: 'k3', outcome: 'answered', reason: null },
+      ],
+    );
+    const answers = device.events('message').filter((e) => e.role === 'assistant');
+    assert.equal(answers.length, 1, 'exactly one assistant answer after recovery');
+    assert.equal(answers[0].key, 'k3');
+    assert.equal(answers[0].text, 'RECOVERED-ANSWER');
+    const state = await appState(store.gateway);
+    assert.equal(state.pending.length, 0, 'no pending inputs left behind');
+    await device.close();
+  });
+});
+
 test('scheduled results are delivered through the channel-neutral outbox as cursor events', { timeout: 20_000 }, async () => {
   // The outbox record and this channel's admission evidence are seeded before the adapter starts,
   // as an earlier session would have left them; the startup scan then delivers without a tick.

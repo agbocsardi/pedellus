@@ -41,12 +41,14 @@ enum Transcript {
         let events = try await store.events(thread: id, limit: limit)
         let questions = try await store.questions(thread: id)
         let outbox = try await store.outbox(thread: id)
+        let storedSettlements = try await store.settlements(thread: id)
         let draft = try await store.draft(thread: id) ?? ""
         let viewMark = try await store.viewMark(thread: id) ?? 0
         let sharedRead = try await store.readCursor(thread: id) ?? 0
 
         let metadata = try await store.transcriptMetadata(thread: id)
         let sends = Dictionary(outbox.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        let settlements = Dictionary(storedSettlements.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
 
         var rows: [(cursor: Int64, item: ConversationItem)] = []
         var echoedKeys: Set<String> = []
@@ -62,7 +64,9 @@ enum Transcript {
                 rows.append((stored.cursor, .notice(ConversationNotice(id: stored.id, text: stored.text))))
             case .user, .assistant:
                 if stored.role == .user, let key = stored.key { echoedKeys.insert(key) }
-                let row = message(stored, sentAt: sentAt, sends: sends, reactions: metadata.reactions)
+                let row = message(
+                    stored, sentAt: sentAt, sends: sends, settlements: settlements, reactions: metadata.reactions
+                )
                 rows.append((stored.cursor, .message(row)))
             }
         }
@@ -110,16 +114,37 @@ enum Transcript {
         _ stored: StoredMessage,
         sentAt: Date,
         sends: [String: StoredSend],
+        settlements: [String: StoredSettlement],
         reactions: [String: String]
     ) -> CompanionMessage {
         let role: CompanionMessage.Role = stored.role == .assistant ? .assistant : .owner
         let send = stored.key.flatMap { sends[$0] }
+        let settlement = stored.key.flatMap { settlements[$0] }
+        let ownerDelivery: Delivery?
+        let ownerFailureReason: ModelFailureReason?
+        if role == .owner {
+            if let settlement {
+                if settlement.superseded {
+                    ownerDelivery = nil
+                    ownerFailureReason = nil
+                } else {
+                    ownerDelivery = delivery(settlement.outcome)
+                    ownerFailureReason = settlement.outcome == .failed ? settlement.failureReason : nil
+                }
+            } else {
+                ownerDelivery = delivery(echo: send?.state)
+                ownerFailureReason = send?.state == .failed ? send?.failureReason : nil
+            }
+        } else {
+            ownerDelivery = nil
+            ownerFailureReason = nil
+        }
         return CompanionMessage(
             id: stored.id,
             role: role,
             text: role == .assistant ? SpeechTags.strip(from: stored.text) : stored.text,
             sentAt: sentAt,
-            delivery: role == .owner ? delivery(echo: send?.state) : nil,
+            delivery: ownerDelivery,
             files: stored.attachments ?? [],
             sendKey: stored.key,
             durable: CompanionMessage.Durable(
@@ -130,7 +155,7 @@ enum Transcript {
                 steps: stored.steps ?? [],
                 omittedSteps: stored.omitted
             ),
-            failureReason: role == .owner ? send?.failureReason : nil,
+            failureReason: ownerFailureReason,
             reaction: reactions[stored.id]
         )
     }
@@ -156,6 +181,14 @@ enum Transcript {
                 sendKey: send.key,
                 failureReason: send.state == .failed ? send.failureReason : nil
             ))
+        }
+    }
+
+    private static func delivery(_ outcome: SettledOutcome) -> Delivery {
+        switch outcome {
+        case .answered: return .answered
+        case .failed: return .failed
+        case .aborted: return .aborted
         }
     }
 

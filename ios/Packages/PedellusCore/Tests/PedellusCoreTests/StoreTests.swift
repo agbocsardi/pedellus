@@ -418,3 +418,66 @@ private func removeStore(_ directory: URL) {
     #expect(try await store.discardSend(key: "second") == .discarded)
     await store.close()
 }
+
+@Test func echoedModelFailureSupersedesOnRetryAndRefusesDiscardOrSpentFiles() async throws {
+    let (store, directory) = try makeStore()
+    defer { removeStore(directory) }
+
+    // Echoed text message that dies with model failure.
+    try await store.enqueueSend(key: "k1", thread: "main", text: "summarize")
+    _ = try await store.commit([
+        messageEvent(1, id: "send:k1", role: .user, text: "summarize", key: "k1"),
+        .settled(SettledEvent(cursor: 2, thread: "main", key: "k1", outcome: .failed, reason: .model)),
+    ], safeCheckpoint: 2)
+
+    let before = try await store.settlements(thread: "main")
+    #expect(before.count == 1)
+    #expect(before[0].outcome == .failed)
+    #expect(before[0].failureReason == .model)
+    #expect(before[0].superseded == false)
+
+    // Discard is refused for an echoed durable message.
+    #expect(try await store.discardSend(key: "k1") == .stale)
+    #expect(try await store.send(key: "k1")?.state == .failed)
+
+    // Retry replaces k1 with k2 and marks k1's settlement superseded; a second retry is stale.
+    guard case .queued(let retried) = try await store.retrySend(key: "k1", newKey: "k2") else {
+        Issue.record("expected retrySend to queue k2")
+        return
+    }
+    #expect(retried.key == "k2")
+    #expect(retried.text == "summarize")
+    #expect(try await store.send(key: "k1") == nil)
+    #expect(try await store.settlements(thread: "main").first(where: { $0.key == "k1" })?.superseded == true)
+    #expect(try await store.retrySend(key: "k1", newKey: "k3") == .stale)
+
+    // Cross-device model death (echoed + settled with no local outbox row) is also retriable once.
+    _ = try await store.commit([
+        messageEvent(3, id: "send:remote1", role: .user, text: "from mac", key: "remote1"),
+        .settled(SettledEvent(cursor: 4, thread: "main", key: "remote1", outcome: .failed, reason: .rateLimit)),
+    ], safeCheckpoint: 4)
+    #expect(try await store.recoverableSendThread(key: "remote1") == "main")
+    guard case .queued(let remoteRetry) = try await store.retrySend(key: "remote1", newKey: "remote2") else {
+        Issue.record("expected cross-device retrySend to queue remote2")
+        return
+    }
+    #expect(remoteRetry.text == "from mac")
+    #expect(try await store.settlements(thread: "main").first(where: { $0.key == "remote1" })?.superseded == true)
+    #expect(try await store.recoverableSendThread(key: "remote1") == nil)
+
+    // Echoed message with attachments (spent uploads) refuses retry.
+    let file = "f_" + String(repeating: "b", count: 22)
+    try await store.enqueueSend(key: "withfile", thread: "main", text: "look", attachments: [file])
+    _ = try await store.commit([
+        .message(MessageEvent(
+            cursor: 5, thread: "main", id: "send:withfile", role: .user, text: "look",
+            at: "2026-12-11T10:05:00Z", key: "withfile",
+            attachments: [AttachmentInfo(id: file, name: "pic.png", type: "image/png", size: 10, kind: .image)]
+        )),
+        .settled(SettledEvent(cursor: 6, thread: "main", key: "withfile", outcome: .failed, reason: .model)),
+    ], safeCheckpoint: 6)
+    #expect(try await store.retrySend(key: "withfile", newKey: "withfile2") == .stale)
+    #expect(try await store.discardSend(key: "withfile") == .stale)
+
+    await store.close()
+}

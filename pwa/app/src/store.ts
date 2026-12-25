@@ -598,7 +598,11 @@ export class Store {
       this.activities.delete(ev.thread);
       const unfinished = this.unfinished.get(ev.thread);
       if (ev.key && unfinished?.delete(ev.key) && !unfinished.size) this.unfinished.delete(ev.thread);
-      if (ev.key && this.statuses.get(ev.thread)?.turnKey === ev.key) this.statuses.delete(ev.thread);
+      const status = this.statuses.get(ev.thread);
+      if (status && ((ev.key && status.turnKey === ev.key) ||
+          (status.state === "error" && !this.unfinished.get(ev.thread)?.size))) {
+        this.statuses.delete(ev.thread);
+      }
       if (ev.event === "settled") {
         const m = this.outgoing(ev.thread, ev.key);
         if (m && !terminal(m.state)) {
@@ -1031,10 +1035,18 @@ export class Store {
 
   /** Queue a message with its files; the blob cache and the outbox commit together. */
   async createOutgoing(thread: ThreadId, text: string, retryKey?: string,
-    picked: NewAttachment[] = []): Promise<Outgoing> {
+    picked: NewAttachment[] = []): Promise<Outgoing | undefined> {
     if (!this.db) throw new Error("IndexedDB unavailable");
     const tx = this.db.transaction(["outbox", "files"], "readwrite");
     const old = retryKey ? await tx.objectStore("outbox").get(retryKey) : undefined;
+    if (retryKey) {
+      // Only a still-failed row can be retried; a stale tap or cross-tab retry must not send twice,
+      // and an admitted send with attachments already consumed its uploads on the gateway.
+      if (!old || old.state !== "failed" || (old.attachments?.length && this.hasEcho(thread, retryKey))) {
+        await tx.done;
+        return undefined;
+      }
+    }
     const m: Outgoing = { key: newKey(), thread, text, state: "queued", at: Date.now() };
     const cache: StoredFile[] = [];
     if (picked.length) {
@@ -1070,7 +1082,10 @@ export class Store {
       retryKey && tx.objectStore("outbox").delete(retryKey),
       tx.done,
     ]);
-    if (retryKey) this.outbox.delete(retryKey);
+    if (retryKey) {
+      this.outbox.delete(retryKey);
+      if (this.statuses.get(thread)?.state === "error") this.statuses.delete(thread);
+    }
     this.outbox.set(m.key, m);
     this.queueChanges?.postMessage(null);
     this.changed(thread);
@@ -1080,6 +1095,8 @@ export class Store {
   async discardOutgoing(key: string) {
     if (!this.db) throw new Error("IndexedDB unavailable");
     const m = this.outbox.get(key);
+    // An echoed message already belongs to the durable transcript and cannot be discarded locally.
+    if (m && this.hasEcho(m.thread, key)) return;
     await this.db.delete("outbox", key);
     if (m?.fileIds?.length) void this.deleteFiles(m.fileIds).catch(console.error);
     this.outbox.delete(key);
