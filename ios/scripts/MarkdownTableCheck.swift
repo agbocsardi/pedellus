@@ -108,8 +108,6 @@ private func layoutGrid(
     let fitting = hosting.fittingSize
     hosting.frame = CGRect(origin: .zero, size: fitting)
     hosting.layoutSubtreeIfNeeded()
-    RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-    hosting.layoutSubtreeIfNeeded()
     return (fitting, capture.frames)
 }
 
@@ -322,6 +320,25 @@ private func runSwiftUILayoutChecks() {
     check(notesCell.height >= expectedNotesHeight - 1, "Wide table notes row must fit wrapped text")
 
     // Large Dynamic Type (accessibility3) with scaled metrics must expand row heights and keep every column <= viewport.
+    // Exercise the production cell styling and @ScaledMetric path as well as
+    // the controlled grid geometry below. macOS may not scale like iOS.
+    for typeSize in [DynamicTypeSize.large, .accessibility3] {
+        func renderedHeight(_ table: MarkdownTable) -> CGFloat {
+            let view = MarkdownTableView(table: table, availableWidth: 358)
+                .frame(width: 358, alignment: .leading)
+                .environment(\.palette, .light)
+                .environment(\.dynamicTypeSize, typeSize)
+            return NSHostingView(rootView: view).fittingSize.height
+        }
+        let compact = MarkdownTable(
+            header: codyTable.header,
+            alignments: codyTable.alignments,
+            rows: codyTable.rows.map { _ in ["A", "B"] }
+        )
+        check(renderedHeight(codyTable) > renderedHeight(compact),
+              "Production table must expand for multiline rows at \(typeSize)")
+    }
+
     let largeMetrics = MarkdownTableMetrics(
         minColumnWidth: 96,
         preferredWrapWidth: 240,
