@@ -50,10 +50,12 @@ import { MAX_DATE_MS } from "../automation/cron-schedule.js";
 import { LocalEventInputError, parseLocalEventInput, type NormalizedLocalEvent } from "../automation/events.js";
 import {
   renderRestartDeferredMessage,
+  renderRestartExpiredMessage,
   RESTART_ALREADY_SCHEDULED_MESSAGE,
   RESTART_CANCELLED_MESSAGE,
   RESTART_NOTHING_TO_CANCEL,
   RestartBusyError,
+  type RestartDeferredEnd,
   type RestartRequestOutcome,
 } from "../restart.js";
 import type { FollowUpMode } from "../config.js";
@@ -139,6 +141,7 @@ export interface LocalGatewayHostOptions {
     readonly supported: boolean;
     request(acknowledge: (outcome: RestartRequestOutcome) => Promise<void>): Promise<void | RestartRequestOutcome>;
     cancel?(): boolean;
+    onDeferredEnd?(listener: (end: RestartDeferredEnd) => void): () => void;
   };
 }
 
@@ -259,6 +262,10 @@ class LocalConnection {
   private acpBinding: { readonly conversationId: ConversationId; readonly bindingId: string } | undefined;
   private detachMcpSurface: (() => void) | undefined;
   private detachAskSurface: (() => void) | undefined;
+  private detachRestartEnd: (() => void) | undefined;
+  private awaitingDeferredRestart = false;
+  private cancellingRestartLocally = false;
+  private restartEpoch = 0;
   private readonly submissions = new Map<number, TerminalSubmission>();
   private settled = new Map<number, TerminalSettlement>();
   private settledOrder: number[] = [];
@@ -299,6 +306,9 @@ class LocalConnection {
     this.detachMcpSurface = undefined;
     this.detachAskSurface?.();
     this.detachAskSurface = undefined;
+    this.detachRestartEnd?.();
+    this.detachRestartEnd = undefined;
+    this.awaitingDeferredRestart = false;
     const acpBinding = this.acpBinding;
     this.acpBinding = undefined;
     this.scope.cancel(new Error("local client disconnected"));
@@ -551,7 +561,17 @@ class LocalConnection {
         throw new LocalRequestError("unavailable", "gateway process restart is unavailable on this host");
       }
       if (params.cancel === true) {
-        const cancelled = this.options.restart.cancel?.() === true;
+        this.cancellingRestartLocally = true;
+        let cancelled = false;
+        try {
+          cancelled = this.options.restart.cancel?.() === true;
+        } finally {
+          this.cancellingRestartLocally = false;
+        }
+        if (cancelled) {
+          this.restartEpoch += 1;
+          this.awaitingDeferredRestart = false;
+        }
         const result = {
           status: cancelled ? "cancelled" : "idle",
           message: cancelled ? RESTART_CANCELLED_MESSAGE : RESTART_NOTHING_TO_CANCEL,
@@ -559,7 +579,20 @@ class LocalConnection {
         this.send({ id: requestId, result });
         return result;
       }
+      if (this.detachRestartEnd === undefined && this.options.restart.onDeferredEnd !== undefined) {
+        this.detachRestartEnd = this.options.restart.onDeferredEnd((end) => {
+          this.restartEpoch += 1;
+          const owed = this.awaitingDeferredRestart;
+          this.awaitingDeferredRestart = false;
+          if (!owed || this.cancellingRestartLocally || this.finished) return;
+          const text = end.reason === "cancelled"
+            ? RESTART_CANCELLED_MESSAGE
+            : renderRestartExpiredMessage(end.activeTasks, end.timeoutMs);
+          this.send({ event: "restartNotice", text });
+        });
+      }
       let sent = false;
+      const requestEpoch = this.restartEpoch;
       const sendReply = (result: Record<string, unknown>) => new Promise<void>((resolveSent, rejectSent) => {
         sent = true;
         const queued = this.send({ id: requestId, result }, (error) => {
@@ -571,17 +604,25 @@ class LocalConnection {
       try {
         // The acknowledgement goes through the same bounded `send` as every reply, and the host
         // waits for it to flush before tearing this connection down.
-        const outcome = await this.options.restart.request((hostOutcome) => sendReply(
-          hostOutcome.status === "deferred"
-            ? {
-                status: "deferred",
-                activeTasks: hostOutcome.activeTasks,
-                message: hostOutcome.alreadyPending
-                  ? RESTART_ALREADY_SCHEDULED_MESSAGE
-                  : renderRestartDeferredMessage(hostOutcome.activeTasks),
-              }
-            : { status: "restarting" },
-        ));
+        const outcome = await this.options.restart.request((hostOutcome) => {
+          if (hostOutcome.status === "deferred" && this.restartEpoch === requestEpoch) {
+            this.awaitingDeferredRestart = true;
+          }
+          return sendReply(
+            hostOutcome.status === "deferred"
+              ? {
+                  status: "deferred",
+                  activeTasks: hostOutcome.activeTasks,
+                  message: hostOutcome.alreadyPending
+                    ? RESTART_ALREADY_SCHEDULED_MESSAGE
+                    : renderRestartDeferredMessage(hostOutcome.activeTasks),
+                }
+              : { status: "restarting" },
+          );
+        });
+        if (outcome?.status === "deferred" && this.restartEpoch === requestEpoch) {
+          this.awaitingDeferredRestart = true;
+        }
         if (!sent) {
           await sendReply(outcome?.status === "deferred"
             ? {

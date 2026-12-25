@@ -223,8 +223,9 @@ export async function runTelegram(
     },
     onDeferredNotice(text) {
       void session.commit((_tx, doc) => {
-        admitRestartNotices(session, doc, text);
-        delete doc.restart;
+        const remaining = admitRestartNotices(session, doc, text);
+        if (remaining.length > 0) doc.restart = remaining;
+        else delete doc.restart;
       }, cleanupContext).then(() => {
         if (session.active()) delivery.drain();
       }).catch(() => undefined);

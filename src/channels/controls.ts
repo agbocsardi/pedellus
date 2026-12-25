@@ -27,6 +27,7 @@ import {
   RESTART_CANCELLED_MESSAGE,
   RESTART_NOTHING_TO_CANCEL,
   RestartBusyError,
+  RestartInProgressError,
   type RestartRequestOutcome,
 } from "../restart.js";
 import type { GatewayModelList } from "../runtime.js";
@@ -617,10 +618,13 @@ export function createRestartRequester(
   },
 ): RestartRequester {
   let phase: "idle" | "deferred" | "restarting" | "failed" = "idle";
+  let epoch = 0;
+  let inFlightRequest: Promise<RestartRequestSettlement> | undefined;
   let cancellingLocally = false;
   const warn = options.warn ?? ((message: string) => console.warn(message));
 
   const unsubscribe = host?.onDeferredEnd?.((end) => {
+    epoch += 1;
     phase = "idle";
     if (cancellingLocally) return;
     const text = end.reason === "cancelled"
@@ -642,31 +646,49 @@ export function createRestartRequester(
       if (host === undefined || !host.supported) {
         return { kind: "refused", text: RESTART_UNAVAILABLE_HOST, busy: false };
       }
+      if (inFlightRequest !== undefined) {
+        const first = await inFlightRequest;
+        if (first.kind === "deferred") return { kind: "deferred", text: RESTART_ALREADY_SCHEDULED_MESSAGE };
+        if (first.kind === "restarting") return { kind: "refused", text: RESTART_ALREADY_REQUESTED, busy: false };
+        return first;
+      }
       if (phase === "deferred") return { kind: "deferred", text: RESTART_ALREADY_SCHEDULED_MESSAGE };
-      if (phase === "restarting") return { kind: "restarting" };
+      if (phase === "restarting") return { kind: "refused", text: RESTART_ALREADY_REQUESTED, busy: false };
       if (phase === "failed") return { kind: "refused", text: RESTART_REQUEST_FAILED, busy: false };
       phase = "restarting";
-      try {
-        const outcome = await host.request(acknowledge);
-        if (outcome?.status === "deferred") {
-          phase = "deferred";
-          return {
-            kind: "deferred",
-            text: outcome.alreadyPending
-              ? RESTART_ALREADY_SCHEDULED_MESSAGE
-              : renderRestartDeferredMessage(outcome.activeTasks),
-          };
+      const requestEpoch = epoch;
+      const run = (async (): Promise<RestartRequestSettlement> => {
+        try {
+          const outcome = await host.request(acknowledge);
+          if (outcome?.status === "deferred") {
+            // Only transition to deferred if no cancel/expiry occurred while awaiting `host.request`.
+            if (epoch === requestEpoch) phase = "deferred";
+            return {
+              kind: "deferred",
+              text: outcome.alreadyPending
+                ? RESTART_ALREADY_SCHEDULED_MESSAGE
+                : renderRestartDeferredMessage(outcome.activeTasks),
+            };
+          }
+          return { kind: "restarting" };
+        } catch (error: unknown) {
+          if (error instanceof RestartInProgressError) {
+            if (epoch === requestEpoch) phase = "idle";
+            return { kind: "refused", text: RESTART_ALREADY_REQUESTED, busy: true };
+          }
+          const busy = error instanceof RestartBusyError;
+          if (epoch === requestEpoch) phase = busy ? "idle" : "failed";
+          warn(busy
+            ? `${options.label} /restart was refused while live work is active; the gateway keeps running.`
+            : `${options.label} /restart request was refused by the host; the gateway keeps running.`);
+          options.onClearOwed();
+          return { kind: "refused", text: busy ? RESTART_BUSY_MESSAGE : RESTART_FAILED, busy };
+        } finally {
+          inFlightRequest = undefined;
         }
-        return { kind: "restarting" };
-      } catch (error: unknown) {
-        const busy = error instanceof RestartBusyError;
-        phase = busy ? "idle" : "failed";
-        warn(busy
-          ? `${options.label} /restart was refused while live work is active; the gateway keeps running.`
-          : `${options.label} /restart request was refused by the host; the gateway keeps running.`);
-        options.onClearOwed();
-        return { kind: "refused", text: busy ? RESTART_BUSY_MESSAGE : RESTART_FAILED, busy };
-      }
+      })();
+      inFlightRequest = run;
+      return run;
     },
     cancel() {
       if (host?.cancel === undefined) return RESTART_NOTHING_TO_CANCEL;
@@ -678,6 +700,7 @@ export function createRestartRequester(
         cancellingLocally = false;
       }
       if (!cancelled) return RESTART_NOTHING_TO_CANCEL;
+      epoch += 1;
       phase = "idle";
       options.onClearOwed();
       return RESTART_CANCELLED_MESSAGE;

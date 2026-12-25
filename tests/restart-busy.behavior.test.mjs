@@ -487,3 +487,196 @@ test('the local CLI /restart defers while live work runs, supports /restart canc
   assert.deepEqual(events, ['teardown'], 'teardown runs exactly once');
   assert.equal(coordinator.accepted(), true);
 });
+
+test('expiry wins at or after the deadline even if active work became zero before the timer callback', async () => {
+  const events = [];
+  const ended = [];
+  let active = { interrupting: 1 };
+  let clock = 1_000;
+  const manual = manualTimers();
+  const coordinator = createRestartCoordinator({
+    activeWork: async () => active,
+    context,
+    teardown: () => events.push('teardown'),
+    pollIntervalMs: 500,
+    deferTimeoutMs: 1_000,
+    now: () => clock,
+    timers: manual.timers,
+  });
+  coordinator.onDeferredEnd((end) => ended.push(end));
+
+  const outcome = await coordinator.request();
+  assert.equal(outcome.status, 'deferred');
+
+  // Deadline passes AND work reaches 0 before the delayed poll callback runs: expiry must win.
+  clock += 2_000;
+  active = { interrupting: 0 };
+  await manual.runNext();
+
+  assert.deepEqual(events, [], 'expired deferred restart must not tear down');
+  assert.equal(coordinator.accepted(), false);
+  assert.equal(coordinator.state().status, 'idle');
+  assert.deepEqual(ended, [{ reason: 'expired', activeTasks: 1, timeoutMs: 1_000 }]);
+});
+
+test('cancel racing the initial deferred ack, concurrent checking, and same-batch requests never corrupt requester phase', async () => {
+  const { createRestartRequester } = await import(new URL('../dist/channels/controls.js', import.meta.url).href);
+
+  // 1. Cancel racing the initial deferred acknowledge must not leave requester stuck in "deferred".
+  const manual = manualTimers();
+  const ackGate = deferred();
+  const cleared = [];
+  const deferredNotices = [];
+  const coordinator = createRestartCoordinator({
+    activeWork: async () => ({ interrupting: 1 }),
+    context,
+    teardown: () => undefined,
+    pollIntervalMs: 500,
+    deferTimeoutMs: 5_000,
+    timers: manual.timers,
+  });
+  const requester = createRestartRequester({
+    supported: true,
+    request: (ack) => coordinator.request(ack),
+    cancel: () => coordinator.cancel(),
+    onDeferredEnd: (listener) => coordinator.onDeferredEnd(listener),
+  }, {
+    label: 'Test',
+    onClearOwed: () => cleared.push(1),
+    onDeferredNotice: (text) => deferredNotices.push(text),
+    warn: () => undefined,
+  });
+
+  const pendingReq = requester.request(async () => { await ackGate.promise; });
+  await Promise.resolve();
+  await Promise.resolve();
+  // Cancel succeeds while the initial request is still awaiting acknowledge.
+  assert.equal(requester.cancel(), RESTART_CANCELLED_MESSAGE);
+  ackGate.resolve();
+  await pendingReq;
+  assert.equal(requester.admissionRefusal(), undefined, 'requester must stay idle after cancel-before-ack');
+  assert.deepEqual(deferredNotices, [], 'local cancel must not emit a second deferred notice');
+  // A subsequent /restart succeeds cleanly instead of being refused as already scheduled.
+  const second = await requester.request();
+  assert.equal(second.kind, 'deferred');
+  assert.equal(requester.cancel(), RESTART_CANCELLED_MESSAGE);
+  requester.dispose();
+  coordinator.dispose();
+
+  // 2. A second channel racing coordinator `checking` must not latch `failed`.
+  const inspectGate = deferred();
+  const sharedCoordinator = createRestartCoordinator({
+    activeWork: () => inspectGate.promise,
+    context,
+    teardown: () => undefined,
+    timers: manual.timers,
+  });
+  const sharedHost = {
+    supported: true,
+    request: (ack) => sharedCoordinator.request(ack),
+    cancel: () => sharedCoordinator.cancel(),
+    onDeferredEnd: (listener) => sharedCoordinator.onDeferredEnd(listener),
+  };
+  const chA = createRestartRequester(sharedHost, {
+    label: 'ChA', onClearOwed: () => undefined, onDeferredNotice: () => undefined, warn: () => undefined,
+  });
+  const chB = createRestartRequester(sharedHost, {
+    label: 'ChB', onClearOwed: () => undefined, onDeferredNotice: () => undefined, warn: () => undefined,
+  });
+  const reqA = chA.request();
+  const reqB = await chB.request();
+  assert.equal(reqB.kind, 'refused');
+  assert.equal(reqB.busy, true, 'concurrent checking is treated as transient busy, not permanent failure');
+  assert.equal(chB.admissionRefusal(), undefined, 'second channel must not latch failed');
+  inspectGate.resolve({ interrupting: 1 });
+  assert.equal((await reqA).kind, 'deferred');
+  chA.dispose();
+  chB.dispose();
+  sharedCoordinator.dispose();
+
+  // 3. Same-batch concurrent requests on one requester must not claim "restarting" for the second scope.
+  const batchGate = deferred();
+  const batchRequester = createRestartRequester({
+    supported: true,
+    request: async () => {
+      await batchGate.promise;
+      return { status: 'deferred', activeTasks: 1, expiresAtMs: Date.now() + 5_000 };
+    },
+  }, {
+    label: 'Batch', onClearOwed: () => undefined, onDeferredNotice: () => undefined, warn: () => undefined,
+  });
+  const b1 = batchRequester.request();
+  const b2 = batchRequester.request();
+  batchGate.resolve();
+  const [r1, r2] = await Promise.all([b1, b2]);
+  assert.equal(r1.kind, 'deferred');
+  assert.equal(r2.kind, 'deferred', 'second concurrent request must not falsely report restarting');
+  assert.equal(r2.text, RESTART_ALREADY_SCHEDULED_MESSAGE);
+  batchRequester.dispose();
+});
+
+test('local CLI receives deferred expiry and cross-channel cancellation notices without duplicating local cancel', { timeout: 30_000 }, async (t) => {
+  const store = await syntheticGateway('cli-deferred-notices', async () => fauxAssistantMessage('OK'));
+  const prepared = await prepareDataDirectory(store.config);
+  const socketPath = gatewaySocketPath(prepared.canonicalDataDir);
+  let clock = 10_000;
+  const manual = manualTimers();
+  const coordinator = createRestartCoordinator({
+    activeWork: async () => ({ interrupting: 1 }),
+    context,
+    teardown: () => undefined,
+    pollIntervalMs: 500,
+    deferTimeoutMs: 1_000,
+    now: () => clock,
+    timers: manual.timers,
+  });
+  const server = await serveLocalGateway({
+    socketPath,
+    gateway: store.gateway,
+    context,
+    tools: ['read', 'write', 'edit'],
+    contextRefresh: false,
+    presets: false,
+    restart: {
+      supported: true,
+      request: (ack) => coordinator.request(ack),
+      cancel: () => coordinator.cancel(),
+      onDeferredEnd: (listener) => coordinator.onDeferredEnd(listener),
+    },
+  });
+  const client = await connectLocalGateway({ socketPath, conversation: 'cli-notices', context });
+  t.after(() => cleanup(store, async () => {
+    coordinator.dispose();
+    await client.close();
+    await server.close();
+  }));
+
+  const notices = [];
+  client.onRestartNotice = (text) => notices.push(text);
+
+  // 1. Cross-channel cancellation pushes one restartNotice to the requesting CLI client.
+  const first = await client.restart(context);
+  assert.equal(first.status, 'deferred');
+  assert.equal(coordinator.cancel(), true);
+  await waitFor(() => notices.length === 1, 'cross-channel cancel notice delivered to CLI');
+  assert.equal(notices[0], RESTART_CANCELLED_MESSAGE);
+
+  // 2. Local CLI /restart cancel returns cancelled synchronously and does NOT push a duplicate notice.
+  const second = await client.restart(context);
+  assert.equal(second.status, 'deferred');
+  const cancelRes = await client.restart(context, { cancel: true });
+  assert.equal(cancelRes.status, 'cancelled');
+  assert.equal(cancelRes.message, RESTART_CANCELLED_MESSAGE);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(notices.length, 1, 'local CLI cancel must not emit a duplicate push notice');
+
+  // 3. Deferred expiry pushes one expiry notice to the requesting CLI client.
+  const third = await client.restart(context);
+  assert.equal(third.status, 'deferred');
+  clock += 500;
+  await manual.runNext();
+  clock += 500;
+  await manual.runNext();
+  await waitFor(() => notices.length === 2, 'expiry notice delivered to CLI');
+  assert.equal(notices[1], renderRestartExpiredMessage(1, 1_000));
+});

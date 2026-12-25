@@ -126,7 +126,8 @@ export type LocalServerMessage =
   | { readonly event: "settled"; readonly id: number; readonly settlement: unknown }
   | { readonly event: "askQuestion"; readonly question: unknown }
   | { readonly event: "mcpAuthorization"; readonly authorization: unknown }
-  | { readonly event: "mcpNotice"; readonly text: string };
+  | { readonly event: "mcpNotice"; readonly text: string }
+  | { readonly event: "restartNotice"; readonly text: string };
 
 type LocalEmpty = Readonly<Record<string, never>>;
 
@@ -988,6 +989,9 @@ export function parseServerLine(line: string): LocalServerMessage {
   }
   if (record.event === "mcpNotice" && typeof record.text === "string") {
     return { event: "mcpNotice", text: record.text };
+  }
+  if (record.event === "restartNotice" && typeof record.text === "string") {
+    return { event: "restartNotice", text: record.text };
   }
   if (typeof record.id === "number" && Number.isSafeInteger(record.id) && record.id >= 1) {
     if (Object.hasOwn(record, "error")) {

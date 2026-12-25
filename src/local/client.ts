@@ -157,6 +157,7 @@ export interface LocalSessionClient extends TerminalConversation, LocalOperatorC
   /** Direct, transient owner delivery from the gateway; never a transcript or durable outbox entry. */
   onMcpAuthorization?: ((authorization: McpAuthorizationLink) => void) | undefined;
   onMcpNotice?: ((text: string) => void) | undefined;
+  onRestartNotice?: ((text: string) => void) | undefined;
   historySearch(query: HistoryQuery, context: Context): Promise<HistoryPage>;
   listEpisodes(sessionKey: string, query: HistoryEpisodeQuery, context: Context): Promise<HistoryEpisodePage>;
   episode(sessionKey: string, startEntryId: number, context: Context): Promise<HistoryEpisode | undefined>;
@@ -309,6 +310,7 @@ class LocalGatewayConnection implements LocalAcpSessionClient {
   clientMcp: AcpClientMcpBindResult = { connected: [], failed: [] };
   onMcpAuthorization: ((authorization: McpAuthorizationLink) => void) | undefined;
   onMcpNotice: ((text: string) => void) | undefined;
+  onRestartNotice: ((text: string) => void) | undefined;
   onAskQuestion: ((question: AskQuestionView) => void) | undefined;
   askQuestions: readonly AskQuestionView[] = [];
   pendingNotices: readonly LocalHostNotice[] = [];
@@ -759,6 +761,8 @@ class LocalGatewayConnection implements LocalAcpSessionClient {
         }
       } else if (message.event === "mcpNotice") {
         this.onMcpNotice?.(message.text);
+      } else if (message.event === "restartNotice") {
+        this.onRestartNotice?.(message.text);
       }
       return;
     }

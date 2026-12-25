@@ -86,6 +86,14 @@ export class RestartBusyError extends Error {
   }
 }
 
+/** Another restart check or teardown is already in flight on this host coordinator. */
+export class RestartInProgressError extends Error {
+  override name = "RestartInProgressError";
+  constructor() {
+    super("gateway restart is already in progress");
+  }
+}
+
 export type RestartRequestOutcome =
   | { readonly status: "restarting" }
   | {
@@ -214,6 +222,15 @@ export function createRestartCoordinator(options: {
     if (disposed || phase !== "deferred" || deferredInfo === undefined || polling) return;
     polling = true;
     try {
+      // Expiry wins at and after the deadline, even if work finished at or after expiry.
+      if (now() >= deferredInfo.expiresAtMs) {
+        clearPoll();
+        const activeTasks = deferredInfo.activeTasks;
+        deferredInfo = undefined;
+        phase = "idle";
+        notifyEnd({ reason: "expired", activeTasks, timeoutMs: deferTimeoutMs });
+        return;
+      }
       let interrupting: number;
       try {
         interrupting = (await options.activeWork(options.context)).interrupting;
@@ -225,6 +242,14 @@ export function createRestartCoordinator(options: {
         interrupting = deferredInfo.activeTasks;
       }
       if (disposed || phase !== "deferred" || deferredInfo === undefined) return;
+      if (now() >= deferredInfo.expiresAtMs) {
+        clearPoll();
+        const activeTasks = interrupting > 0 ? interrupting : deferredInfo.activeTasks;
+        deferredInfo = undefined;
+        phase = "idle";
+        notifyEnd({ reason: "expired", activeTasks, timeoutMs: deferTimeoutMs });
+        return;
+      }
       if (interrupting === 0) {
         clearPoll();
         deferredInfo = undefined;
@@ -233,14 +258,6 @@ export function createRestartCoordinator(options: {
         return;
       }
       deferredInfo = { ...deferredInfo, activeTasks: interrupting };
-      if (now() >= deferredInfo.expiresAtMs) {
-        clearPoll();
-        const activeTasks = interrupting;
-        deferredInfo = undefined;
-        phase = "idle";
-        notifyEnd({ reason: "expired", activeTasks, timeoutMs: deferTimeoutMs });
-        return;
-      }
       schedulePoll();
     } finally {
       polling = false;
@@ -274,7 +291,7 @@ export function createRestartCoordinator(options: {
       listeners.clear();
     },
     async request(acknowledge) {
-      if (phase === "restarting" || checking) throw new Error("gateway restart is already in progress");
+      if (phase === "restarting" || checking) throw new RestartInProgressError();
       if (phase === "deferred" && deferredInfo !== undefined) {
         const outcome: RestartRequestOutcome = {
           status: "deferred",

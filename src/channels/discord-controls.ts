@@ -309,8 +309,9 @@ export function createDiscordControls(
     },
     onDeferredNotice(text) {
       void session.state.mutate((doc) => {
-        admitRestartNotices(doc, text);
-        delete doc.restart;
+        const remaining = admitRestartNotices(doc, text);
+        if (remaining.length > 0) doc.restart = remaining;
+        else delete doc.restart;
       }, withoutAbortSignal(session.adapterContext)).then(() => {
         if (session.lifecycle.active()) deps.drain();
       }).catch(() => undefined);

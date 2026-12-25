@@ -1543,3 +1543,111 @@ test('a re-polled /notices dismiss after a failed receipt commit reports the dis
     transport.restore();
   }
 });
+
+test('Telegram /restart cancel, cross-channel expiry, and queue-full owed preservation', { timeout: 30_000 }, async () => {
+  const {
+    createRestartCoordinator,
+    RESTART_CANCELLED_MESSAGE,
+  } = await import(new URL('../dist/restart.js', import.meta.url).href);
+  const { MAX_ADMITTED } = await import(new URL('../dist/channels/telegram-session.js', import.meta.url).href);
+
+  const store = await syntheticStore('restart-deferred-tg');
+  let clock = 1_000;
+  let nextId = 1;
+  const timersMap = new Map();
+  const coordinator = createRestartCoordinator({
+    activeWork: async () => ({ interrupting: 1 }),
+    context,
+    teardown: () => undefined,
+    pollIntervalMs: 500,
+    deferTimeoutMs: 1_000,
+    now: () => clock,
+    timers: {
+      set(cb) { const id = nextId++; timersMap.set(id, cb); return id; },
+      clear(id) { timersMap.delete(id); },
+    },
+  });
+  const runNextTimer = async () => {
+    const first = timersMap.entries().next();
+    if (first.done) throw new Error('no timer');
+    const [id, cb] = first.value;
+    timersMap.delete(id);
+    cb();
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+  const restart = {
+    supported: true,
+    request: (ack) => coordinator.request(ack),
+    cancel: () => coordinator.cancel(),
+    onDeferredEnd: (listener) => coordinator.onDeferredEnd(listener),
+  };
+
+  const allowCancel = deferred();
+  const allowSecond = deferred();
+  const allowThird = deferred();
+  const transport = telegramMock([
+    [textUpdate(2001, 2001, '/restart')],
+    async () => { await allowCancel.promise; return [textUpdate(2002, 2002, '/restart cancel')]; },
+    async () => { await allowSecond.promise; return [textUpdate(2003, 2003, '/restart')]; },
+    async () => { await allowThird.promise; return [textUpdate(2004, 2004, '/restart')]; },
+  ]);
+  let harness;
+  try {
+    harness = start(store, transport, { restart });
+    // 1. Deferred restart + local /restart cancel: single notice each, owed cleared.
+    await until(() => transport.sent.some((entry) => /Restart scheduled: waiting for 1 active task/.test(entry.text)),
+      'scheduled restart notice');
+    allowCancel.resolve();
+    await until(() => transport.sent.some((entry) => entry.text === RESTART_CANCELLED_MESSAGE),
+      'local cancel notice');
+    assert.equal(transport.sent.filter((entry) => entry.text === RESTART_CANCELLED_MESSAGE).length, 1);
+    await untilAsync(async () => (await stateDoc(store.gateway)).restart === undefined, 'owed cleared on cancel');
+
+    // 2. Deferred restart + external expiry: single expiry notice, owed cleared.
+    allowSecond.resolve();
+    await until(() => transport.sent.filter((entry) => /Restart scheduled:/.test(entry.text)).length === 2,
+      'second scheduled notice');
+    clock += 1_500;
+    await runNextTimer();
+    await until(() => transport.sent.some((entry) => /Scheduled restart expired: 1 active task/.test(entry.text)),
+      'expiry notice');
+    await untilAsync(async () => (await stateDoc(store.gateway)).restart === undefined, 'owed cleared on expiry');
+
+    // 3. Under queue-full pressure, expiry preserves unqueued owed record in doc.restart.
+    allowThird.resolve();
+    await until(() => transport.sent.filter((entry) => /Restart scheduled:/.test(entry.text)).length === 3,
+      'third scheduled notice');
+    await untilAsync(async () => (await stateDoc(store.gateway)).restart?.length === 1, 'owed recorded');
+    const stateConversation = await store.gateway.conversationFor(`telegram:${BOT_ID}:channel-state`, context);
+    await stateConversation.commit(async (tx) => {
+      const doc = await tx.doc(TelegramState, stateConversation.id);
+      const base = 90_000;
+      while (doc.pending.length < MAX_ADMITTED) {
+        doc.pending.push({
+          updateId: base + doc.pending.length,
+          nextChunkIndex: 0,
+          chatId: CHAT_ID,
+          sessionKey: `telegram:${CHAT_ID}`,
+          senderId: '501',
+          text: 'filler',
+          notice: true,
+          hold: true,
+        });
+      }
+    }, context);
+    clock += 1_500;
+    await runNextTimer();
+    await flush();
+    const afterFull = await stateDoc(store.gateway);
+    assert.deepEqual(afterFull.restart, [{ chatId: CHAT_ID, senderId: '501' }],
+      'unqueued deferred end notice must remain in doc.restart when queue is full');
+  } finally {
+    allowCancel.resolve();
+    allowSecond.resolve();
+    allowThird.resolve();
+    coordinator.dispose();
+    await cleanup(store, harness);
+    transport.restore();
+  }
+});

@@ -738,6 +738,7 @@ async function runGateway(config: LoadedConfig): Promise<void> {
         supported: restartSupported(),
         request: (acknowledge) => restart.request(acknowledge),
         cancel: () => restart.cancel(),
+        onDeferredEnd: (listener) => restart.onDeferredEnd(listener),
       },
       ...(attachments === undefined ? {} : { attachments }),
       ...(acpAttachments === undefined ? {} : { acpAttachments }),
@@ -1074,6 +1075,7 @@ async function runAgent(
       ].join("\n"));
     };
     client.onMcpNotice = (text) => { stdout.write(`\n${text}\n`); };
+    client.onRestartNotice = (text) => { stdout.write(`\n${text}\n`); };
     // A model question is delivered here while this terminal is attached. The owner answers with an
     // ordinary next message; no button protocol or second prompt exists in a text terminal.
     const printQuestion = (question: AskQuestionView): void => {

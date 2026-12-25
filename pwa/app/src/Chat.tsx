@@ -173,7 +173,7 @@ export function Chat({ store, conn }: { store: Store; conn: Connection }) {
   function runCommand(c: CommandInfo, args?: string) {
     // Every path (Enter, send button, tapping a list row) passes through here.
     if (!canRun(c, cmdState) || (args?.trim().length ?? 0) > LIMITS.controlArgsChars) return;
-    if (c.args && args === undefined) {
+    if (c.args && args === undefined && c.name !== "restart") {
       // Commands with arguments go through the composer, with usage shown.
       composer.current?.fill(`/${c.name} `);
       if (sheet) {

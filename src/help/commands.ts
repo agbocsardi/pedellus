@@ -185,6 +185,7 @@ export const CONVERSATION_COMMANDS: readonly ConversationCommand[] = [
   },
   {
     name: "restart",
+    args: "[cancel]",
     summary: "Replace the whole gateway process",
     usage: "Usage: /restart [cancel]",
     detail: "Affects every chat and all background work; if live work is active, the restart waits until it finishes before restarting automatically (/restart cancel cancels a pending restart). A confirmation follows once the gateway is live.",
