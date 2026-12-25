@@ -303,6 +303,46 @@ classified from the provider's error text, which itself never reaches the app, a
 a fixed notice. `followUpMode: "steer"` submits with native `whenBusy: "steer"` under the same
 owner-run check as Telegram.
 
+### Interrupted send acknowledgements
+
+A local fixture (`tests/app-channel.behavior.test.mjs`, the `interrupted-ack` test) drops the client
+socket after server acceptance and before the client reads the `send` reply, then reconnects and
+resends the same key.
+
+- **Durable acceptance** is one app-state commit inside `admitSend`
+  (`src/channels/app-commands.ts:748-820`, persisted by `mutateState` in `src/channels/app.ts:793-803`):
+  the bounded `sendKeys` entry (`:780`), the durable user echo `message{id:"send:<key>",key}`
+  (`:781-784`, appended by `appendEvent`/`appendMessage` at `src/channels/app.ts:456-466,526-531`)
+  and the pending input (`:801-806`). Only after that commit does the adapter publish events
+  (`src/channels/app-commands.ts:831`) and write `res{ok:true,duplicate:false}` (`:867`); the
+  protocol defines `ok` as durably admitted (`pwa/protocol/v2.md:128`).
+- **Idempotency** checks the key before reservation (`src/channels/app-commands.ts:716-718`) and
+  again inside the admission commit against `sendKeys`, pending inputs and the durable echo id
+  `send:<key>` (`:757-761`). A resend under the same key is answered `duplicate:true` and admits
+  nothing, even after the key window is pruned (`src/channels/app.ts:434-436`;
+  `pwa/protocol/v2.md:128`).
+- **Receipt boundaries** are separate: the `send` reply can be lost while the durable echo remains,
+  and the gateway attempts the echo push before the reply on the same socket
+  (`src/channels/app-commands.ts:831,867`). A reconnect `hello` replays durable events after the
+  client cursor (`src/channels/app-commands.ts:416-427`), so the echo is the durable admission
+  receipt and `settled` is the terminal receipt (`pwa/protocol/v2.md:163-166`), deduplicated by
+  cursor (`pwa/protocol/v2.md:158-160`). Terminal settlement is appended as `settled{key,outcome}`:
+  `answered` in the shared-answer commit (`src/channels/app-delivery.ts:417-458`), or `failed` /
+  `aborted` per key (`:396-408`).
+- **Client states** are queued, sent, admitted, then answered/failed/aborted: PWA
+  (`pwa/app/src/db.ts:6`, `pwa/app/src/conn.ts:363-397`, `pwa/app/src/store.ts:586-612`) and iOS
+  (`ios/Packages/PedellusCore/Sources/PedellusCore/Storage/StoreModels.swift:73-89`,
+  `Transport/GatewaySession.swift:273-281,696-720`,
+  `Storage/DurableStore.swift:976-1000`). On reconnect both resend queued/sent rows under their
+  original key (`pwa/protocol/v2.md:466`; iOS `drainOutbox` above). Visible labels: PWA
+  `pwa/app/src/MessageList.tsx:295-302`; iOS `ios/App/Model/Transcript.swift:187-212`,
+  `ios/App/Model/Presentation.swift:146-156`.
+- **Guaranteed / not guaranteed.** The server admits a key once and the durable cursor log replays
+  at least once; the `send` reply itself has no delivery guarantee, and there is no app-channel
+  write-ahead unknown-outcome quarantine because retransmission is resolved by key idempotency and
+  cursor replay. A resend after a lost ack is therefore safe and returns `duplicate:true`; it
+  creates no second echo, pending input, turn or settlement.
+
 ## Activity steps
 
 While a turn runs, the adapter derives its tool steps from that run's committed transcript entries

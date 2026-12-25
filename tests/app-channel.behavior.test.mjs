@@ -349,6 +349,74 @@ test('send is idempotent by key: one echo, one turn, one settlement', { timeout:
   });
 });
 
+test('an interrupted send acknowledgement leaves the durable echo as the receipt and a resend is duplicate', { timeout: 30_000 }, async () => {
+  await withChannel('interrupted-ack', {}, async ({ store, base }) => {
+    const cookie = await pairedDevice(store, base);
+    const first = deviceClient(base, cookie);
+    await first.open();
+    first.send({ type: 'req', id: 'h1', op: 'hello', v: 2, cursor: null });
+    await first.wait(() => first.response('h1') !== undefined, 'hello reply');
+
+    // The ordinary receipt boundary: the send reply admits the key and the durable echo follows.
+    first.send({ type: 'req', id: 's0', op: 'send', key: 'visible-ack', text: 'ordinary send' });
+    await first.wait(() => first.response('s0') !== undefined, 'ordinary send reply');
+    assert.deepEqual(first.response('s0'), { type: 'res', id: 's0', ok: true, duplicate: false });
+    await first.wait(() => first.events('message').some((event) => event.role === 'user' && event.key === 'visible-ack') &&
+      first.events('settled').some((event) => event.key === 'visible-ack' && event.outcome === 'answered'),
+      'ordinary echo and settlement');
+
+    // Pause the client's inbound socket so the gateway can commit acceptance and write the echo and
+    // the ok reply while this client reads neither. The connection is then dropped hard.
+    first.socket._socket.pause();
+    first.send({ type: 'req', id: 's1', op: 'send', key: 'dropped-ack', text: 'accepted before the ack was read' });
+    await untilAsync(async () => {
+      const state = await appState(store.gateway);
+      return state.sendKeys.some((entry) => entry.key === 'dropped-ack') &&
+        state.events.filter((event) => event.event === 'message' && event.id === 'send:dropped-ack').length === 1;
+    }, 'server accepted the send durably');
+    assert.equal(first.response('s1'), undefined, 'the interrupted client never read the ok reply');
+    assert.equal(first.events('message').some((event) => event.key === 'dropped-ack'), false,
+      'the interrupted client also missed the durable echo on the dead stream');
+    first.socket.terminate();
+    await first.wait(() => first.closed.code !== undefined, 'interrupted stream closed');
+
+    // The turn settles while the original client is gone; its settlement is durable in the log.
+    await untilAsync(async () => {
+      const state = await appState(store.gateway);
+      return state.pending.length === 0 &&
+        state.events.some((event) => event.event === 'settled' && event.key === 'dropped-ack' && event.outcome === 'answered');
+    }, 'interrupted send settled');
+    assert.equal(store.captured.length, 2, 'each admitted key ran exactly one turn');
+
+    // A reconnect replays the durable echo and the terminal settlement without any send reply.
+    const second = deviceClient(base, cookie);
+    await second.open();
+    second.send({ type: 'req', id: 'h2', op: 'hello', v: 2, cursor: null });
+    await second.wait(() => second.response('h2') !== undefined, 'reconnect hello reply');
+    await second.wait(() => second.events('message').some((event) => event.role === 'user' && event.key === 'dropped-ack') &&
+      second.events('settled').some((event) => event.key === 'dropped-ack'), 'replayed echo and settlement');
+    assert.equal(second.events('message').filter((event) => event.role === 'user' && event.key === 'dropped-ack').length, 1,
+      'the durable echo is the receipt boundary');
+    const droppedSettled = second.events('settled').filter((event) => event.key === 'dropped-ack');
+    assert.equal(droppedSettled.length, 1, 'one terminal settlement');
+    assert.equal(droppedSettled[0].outcome, 'answered');
+
+    // The client did not observe admission, so it resends under the same key: duplicate true,
+    // no second echo, no second pending record, no second turn.
+    second.send({ type: 'req', id: 's2', op: 'send', key: 'dropped-ack', text: 'accepted before the ack was read' });
+    await second.wait(() => second.response('s2') !== undefined, 'resend reply');
+    assert.deepEqual(second.response('s2'), { type: 'res', id: 's2', ok: true, duplicate: true });
+    await second.wait(() => second.events('message').filter((event) => event.role === 'user' && event.key === 'dropped-ack').length === 1 &&
+      second.events('settled').filter((event) => event.key === 'dropped-ack').length === 1, 'resend admitted nothing');
+    const finalState = await appState(store.gateway);
+    assert.equal(finalState.events.filter((event) => event.event === 'message' && event.id === 'send:dropped-ack').length, 1);
+    assert.equal(finalState.events.filter((event) => event.event === 'settled' && event.key === 'dropped-ack').length, 1);
+    assert.equal(finalState.sendKeys.filter((entry) => entry.key === 'dropped-ack').length, 1);
+    assert.equal(store.captured.length, 2, 'the resend started no second model turn');
+    await second.close();
+  });
+});
+
 test('a full turn echoes, previews, answers and settles in protocol order', { timeout: 30_000 }, async () => {
   await withChannel('full-turn', { streamTokensPerSecond: 40 }, async ({ store, base }) => {
     store.setAnswer(Array.from({ length: 24 }, (_, index) => `answer line ${index}`).join(' '));
