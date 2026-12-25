@@ -21,6 +21,7 @@ export {
   TOOL_VERDICT_CRITERIA,
   createToolClassifierExtension,
   effectiveApprovalTtlMs,
+  extractAcpUserRequest,
   formatApprovalPrompt,
   isExemptReadOnlyToolCall,
   readEmailInboundOwnerNote,

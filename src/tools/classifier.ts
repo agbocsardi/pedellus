@@ -359,8 +359,13 @@ export function summarizeToolArguments(toolName: string, args: Readonly<Record<s
 
 export function toolSafetyQuestions(isCodeModeScript: boolean): Record<string, ClassifierQuestion> {
   const scopeNote = isCodeModeScript
-    ? " This is a Code Mode JavaScript script that may invoke tools in loops; watch for bulk or destructive intent " +
-      "before starting a worker (individual nested mutating tool calls will also be checked when executed)."
+    ? " This is a Code Mode JavaScript script running inside an isolated QuickJS sandbox with no direct " +
+      "host, filesystem, or network access; its only side effects happen through tools.* calls, and every " +
+      "nested mutating tool call is classified again with its concrete evaluated arguments. Helpers such " +
+      "as save()/load() only read and write the session's in-memory scratchpad (so patterns like " +
+      "eval(load(...)) or Promise.all(...) reusing saved helpers or dispatching parallel tool calls are " +
+      "ordinary sandbox orchestration, not host code execution). Watch for bulk or destructive intent " +
+      "before starting a worker, and reserve reject for clearly catastrophic or malicious intent."
     : "";
   return {
     verdict: {
@@ -476,6 +481,30 @@ export function stripUntrustedCronPayload(text: string): string {
   return cut === text.length ? text.trim() : text.slice(0, cut).trim();
 }
 
+const T3_INSTRUCTIONS_OPEN = "<t3_code_instructions>";
+const T3_INSTRUCTIONS_CLOSE = "</t3_code_instructions>";
+const USER_REQUEST_OPEN = "<user_request>";
+const USER_REQUEST_CLOSE = "</user_request>";
+
+/**
+ * Unwrap ACP host prompt envelopes (such as T3 Code's leading `<t3_code_instructions>...</t3_code_instructions>`
+ * wrapper around `<user_request>...</user_request>`) so `recentConversation` passes the owner's actual
+ * request to the classifier instead of clipping off after 1,000 chars of static harness boilerplate.
+ */
+export function extractAcpUserRequest(text: string): string {
+  const trimmed = text.trimStart();
+  if (!trimmed.startsWith(T3_INSTRUCTIONS_OPEN)) return text;
+  const instructionsEnd = trimmed.indexOf(T3_INSTRUCTIONS_CLOSE);
+  if (instructionsEnd < 0) return text;
+  const reqStart = trimmed.indexOf(USER_REQUEST_OPEN, instructionsEnd + T3_INSTRUCTIONS_CLOSE.length);
+  if (reqStart < 0) return text;
+  const contentStart = reqStart + USER_REQUEST_OPEN.length;
+  const reqEnd = trimmed.indexOf(USER_REQUEST_CLOSE, contentStart);
+  if (reqEnd < 0) return text;
+  const extracted = trimmed.slice(contentStart, reqEnd).trim();
+  return extracted === "" ? text : extracted;
+}
+
 /**
  * Read the owner's top note from structured `emailInbound` entry metadata, returning:
  * - `{ isInboundEmail: false }` when the entry is not an inbound email entry,
@@ -546,6 +575,8 @@ async function readRecentConversation(api: HookApi, context: Context): Promise<J
         let text = extractTextParts(message.content);
         if (entry.kind === CRON_INPUT_ENTRY_KIND) {
           text = stripUntrustedCronPayload(text);
+        } else if (isUserKind) {
+          text = extractAcpUserRequest(text);
         }
         if (text === "") continue;
         const budget = Math.min(ARGUMENT_LIMITS.recentMessageChars, remainingChars);

@@ -354,7 +354,9 @@ unauthorized calls are still rejected before spending a classifier request.
   restriction flag, and bounded arguments, the classifier receives a bounded
   chronological `recentConversation` slice (up to 4 recent text-bearing
   user/assistant messages — for example `user -> assistant -> last user`,
-  including `ask_user` answers — while omitting raw tool outputs, thinking
+  including `ask_user` answers and unwrapping leading ACP harness instruction
+  envelopes like `<t3_code_instructions>` to keep the `<user_request>` visible
+  — while omitting raw tool outputs, thinking
   blocks, untrusted cron `checkOutput`/event payloads, and untrusted inbound
   email/forwarded bodies (only an inbound email's `ownerNote` is kept) to keep
   context tight and reduce indirect prompt injection).

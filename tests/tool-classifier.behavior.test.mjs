@@ -22,10 +22,12 @@ import {
 import { openGateway } from "../dist/runtime.js";
 import {
   effectiveApprovalTtlMs,
+  extractAcpUserRequest,
   readEmailInboundOwnerNote,
   shouldClassifyToolCall,
   stripUntrustedCronPayload,
   toolClassifierCoversBash,
+  toolSafetyQuestions,
 } from "../dist/tools/index.js";
 
 const BASE = {
@@ -930,4 +932,34 @@ test("classifier strips untrusted cron payloads and keeps only emailInbound.owne
   assert.equal(serialized.includes("INJECTED_CHECK_OUTPUT"), false);
   assert.equal(serialized.includes("INJECTED_EMAIL_BODY"), false);
   assert.equal(serialized.includes("INJECTED_UNSPLIT_EMAIL"), false);
+});
+
+test("unwraps leading T3 ACP instruction envelopes for recentConversation and explains QuickJS sandbox in codemode prompt", async (t) => {
+  const boilerplate = "X".repeat(2_000);
+  const wrapped = `<t3_code_instructions>\n${boilerplate}\n</t3_code_instructions>\n\n<user_request>\nDispatch four MacBook workers in parallel.\n</user_request><runtime_info>info</runtime_info>`;
+  assert.equal(extractAcpUserRequest(wrapped), "Dispatch four MacBook workers in parallel.");
+  assert.equal(extractAcpUserRequest("Plain user message"), "Plain user message");
+  assert.equal(
+    extractAcpUserRequest("User text with <user_request>literal tag</user_request>"),
+    "User text with <user_request>literal tag</user_request>",
+  );
+
+  const cmQuestions = toolSafetyQuestions(true);
+  assert.match(cmQuestions.verdict.instructions, /QuickJS sandbox/);
+  assert.match(cmQuestions.verdict.instructions, /save\(\)\/load\(\)/);
+
+  const fx = await createFixture(t, { config: { toolAllowlist: ["bash"] } });
+  const gateway = await fx.open();
+  const chat = await gateway.conversationFor(SESSION, fx.context);
+
+  fx.chat.setResponses([
+    () => toolCalls(fauxToolCall("bash", { command: "echo ok" }, { id: "b-acp-env" })),
+    () => fauxAssistantMessage("Done"),
+  ]);
+  assert.equal((await sendTurn(chat, fx.context, wrapped)).status, "done");
+  assert.equal(fx.calls.length, 1);
+
+  const recent = fx.calls[0].state.recentConversation;
+  assert.equal(recent?.length, 1);
+  assert.equal(recent?.[0]?.text, "Dispatch four MacBook workers in parallel.");
 });
