@@ -512,9 +512,10 @@ private func removeStore(_ directory: URL) {
         );
         """
     )
-    let settledJSON = """
-        {"event":"settled","cursor":7,"thread":"main","key":"legacy1","outcome":"failed","reason":"model"}
-        """
+    let legacyEvent = DurableEvent.settled(
+        SettledEvent(cursor: 7, thread: "main", key: "legacy1", outcome: .failed, reason: .model)
+    )
+    let settledJSON = String(decoding: try JSON.encode(legacyEvent.wireObject), as: UTF8.self)
     try raw.run(
         "INSERT INTO durable_events(cursor, event, thread, message_id, part_count, json) VALUES(7, 'settled', 'main', NULL, NULL, ?)",
         [.text(settledJSON)]
@@ -525,9 +526,13 @@ private func removeStore(_ directory: URL) {
     let store = try DurableStore(path: path)
     let rows = try await store.settlements(thread: "main")
     #expect(rows.count == 1)
-    #expect(rows[0].key == "legacy1")
-    #expect(rows[0].outcome == .failed)
-    #expect(rows[0].failureReason == .model)
-    #expect(rows[0].superseded == false)
+    guard let first = rows.first else {
+        await store.close()
+        return
+    }
+    #expect(first.key == "legacy1")
+    #expect(first.outcome == .failed)
+    #expect(first.failureReason == .model)
+    #expect(first.superseded == false)
     await store.close()
 }
