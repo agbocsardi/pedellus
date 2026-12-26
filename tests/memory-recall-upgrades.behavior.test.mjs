@@ -9,6 +9,9 @@ import { parseConfig } from "../dist/config.js";
 import { loadMemoryContext } from "../dist/context/memory.js";
 import { formatProactiveMemoryHint } from "../dist/context/proactive-memory.js";
 import { compileFtsQuery } from "../dist/fts-query.js";
+import { LOCAL_RESULT_CHECKS, LOCAL_OPERATOR_METHODS } from "../dist/local/protocol.js";
+import { DatabaseSync } from "node:sqlite";
+import { redactSqlSecrets, runMemorySqlQuery, runStoreSqlQuery } from "../dist/history/sql-query.js";
 import { openGateway } from "../dist/runtime.js";
 
 function extractMemoryOutput(request, toolName) {
@@ -323,4 +326,134 @@ test("notes FTS5/BM25 ranks headings/descriptions over body without age penalty,
   assert.equal(edited.hits.length, 1);
   assert.equal(edited.hits[0].source.path, "memory/projects/retrieval-design.md");
   assert.match(edited.hits[0].excerpt, /Memory > Updated Section:.*\[updated\]_\[section\]_\[marker\]/);
+});
+
+test("read-only SQL authorizer allows unqualified target reads while denying attached tables, writes and unsafe functions", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pedellus-sql-authorizer-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const storePath = join(dir, "nanobot.sqlite");
+  const stateDir = join(dir, "state");
+  await mkdir(stateDir, { recursive: true });
+  const indexPath = join(stateDir, "nanobot-history-index.sqlite");
+
+  const storeDb = new DatabaseSync(storePath);
+  storeDb.exec(`
+    CREATE TABLE tasks (id INTEGER PRIMARY KEY, status TEXT);
+    INSERT INTO tasks (id, status) VALUES (1, 'scheduled');
+    CREATE TABLE entries (id INTEGER PRIMARY KEY, body TEXT);
+    INSERT INTO entries (id, body) VALUES (1, 'alpha'), (2, 'beta');
+  `);
+  storeDb.close();
+
+  const indexDb = new DatabaseSync(indexPath);
+  indexDb.exec(`
+    CREATE TABLE history_conversations (
+      conversation_id INTEGER PRIMARY KEY, indexed_entry_count INTEGER, first_entry_id INTEGER,
+      indexed_entry_id INTEGER, episode_start_entry_id INTEGER
+    );
+    INSERT INTO history_conversations VALUES (1, 1, 1, 1, 1);
+    CREATE TABLE history_documents (
+      conversation_id INTEGER, entry_id INTEGER, entry_kind TEXT, role TEXT,
+      episode_start_entry_id INTEGER, timestamp INTEGER, part_index INTEGER, chunk_index INTEGER,
+      char_start INTEGER, body_length INTEGER, truncated INTEGER, body TEXT, tool_name TEXT, tool_call_id TEXT
+    );
+    INSERT INTO history_documents (conversation_id, entry_id, role, body) VALUES (1, 1, 'user', 'hi');
+    CREATE TABLE notes_sections (
+      scope_key TEXT, path TEXT, description TEXT, heading_path TEXT, section_index INTEGER,
+      updated_at TEXT, body TEXT
+    );
+  `);
+  indexDb.close();
+
+  const scope = {
+    storeId: "synthetic-store",
+    workspaceRoot: dir,
+    memoryFiles: [],
+    diagnosticsAllowed: true,
+    sessions: [{ sessionKey: "cli:owner", conversationId: 1, channel: "cli" }],
+  };
+  const coverage = { complete: true, unreadable: 0, undated: 0 };
+  const memoryQuery = (sql) => runMemorySqlQuery({
+    indexPath, durablePath: storePath, scope, sql, coverage, freshness: {},
+  });
+  const storeQuery = (sql) => runStoreSqlQuery({ durablePath: storePath, sql });
+
+  for (const query of [storeQuery, memoryQuery]) {
+    const count = query("SELECT COUNT(*) AS n FROM tasks");
+    assert.deepEqual(count.rows, [{ n: 1 }]);
+    const constant = query("SELECT 'a;b' FROM entries");
+    assert.equal(constant.rows.length, 2);
+    assert.equal(Object.values(constant.rows[0])[0], "a;b");
+    const latest = query("SELECT id FROM entries ORDER BY id DESC LIMIT 1");
+    assert.deepEqual(latest.rows, [{ id: 2 }]);
+  }
+  // Both count/constant and ordered reads through the scoped history views still compile.
+  assert.deepEqual(memoryQuery("SELECT COUNT(*) AS n FROM messages").rows, [{ n: 1 }]);
+  assert.deepEqual(memoryQuery("SELECT entry_id FROM messages ORDER BY entry_id DESC LIMIT 1").rows, [{ entry_id: 1 }]);
+
+  // Non-target database objects, writes and non-allowlisted functions remain denied.
+  for (const query of [storeQuery, memoryQuery]) {
+    assert.throws(() => query("DELETE FROM entries"), /read-only SELECT/i);
+    assert.throws(() => query("SELECT random() AS r FROM entries LIMIT 1"), /not authorized|rejected/i);
+  }
+  assert.throws(() => storeQuery("SELECT COUNT(*) FROM temp.sqlite_master"), /not authorized|rejected/i);
+  assert.throws(() => storeQuery("SELECT COUNT(*) FROM sqlite_temp_master"), /not authorized|rejected/i);
+  assert.throws(() => memoryQuery("SELECT COUNT(*) AS n FROM history_documents"), /not authorized|rejected/i);
+  assert.throws(() => memoryQuery("SELECT * FROM hist.history_documents LIMIT 1"), /not authorized|rejected/i);
+  assert.throws(() => memoryQuery("SELECT COUNT(*) AS n FROM sqlite_master"), /not authorized|rejected/i);
+  assert.throws(() => memoryQuery("SELECT COUNT(*) AS n FROM hist.sqlite_master"), /not authorized|rejected/i);
+});
+
+test("full-store read-only SQL queries literal nanobot.sqlite tables, redacts secrets, and blocks writes", async (t) => {
+  const { gateway, context, requests } = await openFixture(t, [
+    fauxAssistantMessage("recorded note with sk-proj-abcdefghijklmnopqrstuvwxyz123456"),
+    fauxAssistantMessage([
+      fauxToolCall("memory_search", { target: "sql", query: "SELECT name FROM durable.sqlite_master WHERE type='table' ORDER BY name" }, { id: "raw-schema" }),
+      fauxToolCall("memory_search", { target: "sql", query: "SELECT id, json_extract(record, '$.kind') AS kind FROM durable.entries ORDER BY id DESC LIMIT 5" }, { id: "raw-entries" }),
+      fauxToolCall("memory_search", { target: "sql", query: "SELECT e.id, j.value AS part FROM durable.entries e, json_each(e.record, '$.model[0].content') j LIMIT 5" }, { id: "raw-jeach" }),
+    ], { stopReason: "toolUse" }),
+    fauxAssistantMessage("raw sql done"),
+  ]);
+
+  await sendTurn(gateway, "cli:main", "seed turn", context);
+  await sendTurn(gateway, "cli:main", "run raw sql", context);
+
+  const req = requests.find((r) => r.messages.some((m) => m.role === "toolResult" && m.toolCallId === "raw-schema"));
+  assert.ok(req);
+  const byId = (id) => JSON.parse(req.messages.find((m) => m.role === "toolResult" && m.toolCallId === id).content.map((p) => p.text).join(""));
+
+  const schema = byId("raw-schema");
+  const tableNames = schema.sql.rows.map((r) => r.name);
+  assert.ok(tableNames.includes("entries"));
+  assert.ok(tableNames.includes("tasks"));
+  assert.ok(tableNames.includes("submissions"));
+
+  const entries = byId("raw-entries");
+  assert.ok(entries.sql.rows.length > 0);
+
+  const jeach = byId("raw-jeach");
+  assert.ok(jeach.sql.rows.length > 0);
+
+  // Direct gateway.dbQuery (backing `pedellus db describe|query`)
+  assert.equal(typeof gateway.dbQuery, "function");
+  const desc = gateway.dbQuery("DESCRIBE");
+  assert.equal(desc.mode, "describe");
+  assert.ok(desc.tables.some((tbl) => tbl.name === "entries"));
+  assert.deepEqual(LOCAL_RESULT_CHECKS.dbQuery(desc), desc);
+  assert.ok(LOCAL_OPERATOR_METHODS.includes("dbQuery"));
+
+  const q = gateway.dbQuery("SELECT id, record FROM entries ORDER BY id DESC LIMIT 10");
+  assert.equal(q.mode, "sql");
+  assert.ok(q.rows.length > 0);
+  assert.doesNotMatch(JSON.stringify(q), /sk-proj-abcdefghijklmnopqrstuvwxyz123456/);
+  assert.match(JSON.stringify(q), /\[REDACTED\]/);
+  assert.deepEqual(LOCAL_RESULT_CHECKS.dbQuery(q), q);
+
+  // Engine-enforced read-only: writes, PRAGMA, ATTACH, and recursive CTEs are denied
+  assert.throws(() => gateway.dbQuery("DELETE FROM entries"), /read-only SELECT/i);
+  assert.throws(() => gateway.dbQuery("PRAGMA user_version = 1"), /read-only SELECT/i);
+  assert.throws(() => gateway.dbQuery("WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM r) SELECT * FROM r"), /not authorized|rejected/i);
+
+  // Secret helper redacts explicit configured secrets while preserving normal text
+  assert.equal(redactSqlSecrets("token=my-super-secret-value ok", ["my-super-secret-value"]), "token=[REDACTED] ok");
 });

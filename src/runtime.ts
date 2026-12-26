@@ -102,6 +102,7 @@ import type { DigestSource } from "./history/digestion.js";
 import { DIGEST_RUN_LIMITS_DEFAULT, type DigestRunLimits } from "./history/digest-limits.js";
 import { createMemoryDigest, createMemoryDigestScopeExtension, memoryDigestCurationTools, type MemoryDigest } from "./history/memory-digest.js";
 import { createEpisodeSummaryPass, openHistoryHost, type HistoryHost, type HistoryHostParts } from "./runtime/history-host.js";
+import { runStoreSqlQuery } from "./history/sql-query.js";
 import { extractAssistantText } from "./tasks/background.js";
 import {
   CODING_TOOL_NAMES,
@@ -137,6 +138,29 @@ export type * from "./runtime/types.js";
  * harness before starting its background hosts. A failure after the lock runs the one teardown,
  * which releases everything that open had already started and keeps the original error.
  */
+/** Collect non-empty secret values referenced by env-var names in config (for output redaction). */
+function collectConfiguredSecretValues(config: unknown, env: NodeJS.ProcessEnv): readonly string[] {
+  const seen = new Set<string>();
+  const envKeyPattern = /(?:Env|SecretEnv|TokenEnv|PasswordEnv|ApiKeyEnv|KeyEnv)$/u;
+  const visit = (value: unknown, depth: number): void => {
+    if (depth > 8 || value === null || typeof value !== "object") return;
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, depth + 1);
+      return;
+    }
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (typeof v === "string" && envKeyPattern.test(k)) {
+        const resolved = env[v];
+        if (typeof resolved === "string" && resolved.length >= 8) seen.add(resolved);
+      } else if (v !== null && typeof v === "object") {
+        visit(v, depth + 1);
+      }
+    }
+  };
+  visit(config, 0);
+  return [...seen];
+}
+
 export async function openGateway(config: PortConfig, context: Context, options: OpenGatewayOptions = {}): Promise<Gateway> {
   const capabilities = await buildCapabilities(config, context, options);
   const runtime: GatewayRuntime = {
@@ -1237,12 +1261,14 @@ async function openAndRestore(
     chats: () => registry.chats(),
     liveMcpConfig: () => capabilities.liveMcpConfig,
   });
+  const sqlSecretValues = collectConfiguredSecretValues(config, process.env);
   const history: HistoryHost = await openHistoryHost({
     harness: openedHarness,
     root,
     context,
     now,
     dbPath,
+    secretValues: sqlSecretValues,
     workspace,
     memoryFiles: config.workspaceContext?.memoryFiles ?? [],
     historyEnabled,
@@ -1349,6 +1375,15 @@ async function startBackgroundHosts(
     ...(cronHost === undefined ? {} : {
       cronOperator: cronHost.operator(mappedChatSessions),
       emitEvent: cronHost.emitEvent,
+    }),
+    ...(capabilities.dataDirectory.dbPath === ":memory:" ? {} : {
+      dbQuery: (sql: string, limit?: number) =>
+        runStoreSqlQuery({
+          durablePath: capabilities.dataDirectory.dbPath,
+          sql,
+          ...(limit === undefined ? {} : { limit }),
+          secretValues: collectConfiguredSecretValues(config, process.env),
+        }),
     }),
     ...(telegramActions === undefined ? {} : { telegramActions }),
     ...(discordHistory === undefined ? {} : { discordHistory }),

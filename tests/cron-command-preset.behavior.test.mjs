@@ -595,10 +595,10 @@ test("allowQuiet suppresses unambiguous same-line/multiline [QUIET] answers whil
   assert.equal(outbox.length, 6);
   assert.match(outbox[5].text, /did not complete[\s\S]*The check that started it reported:\ndisk-check-evidence/);
 
-  // 5. Empty/whitespace answer on allowQuiet still delivers the empty-result notice.
+  // 5. Empty/whitespace answer on allowQuiet still delivers the empty-result notice and classifies the cause.
   const emptyAnswer = await runJob("empty-answer");
   assert.equal(emptyAnswer.lastOutcome?.status, "ok");
-  assert.equal(emptyAnswer.lastOutcome?.error, null);
+  assert.equal(emptyAnswer.lastOutcome?.error, "empty answer (no visible text)");
   outbox = await gateway.cronOutbox.list(TELEGRAM_CHAT, context);
   assert.equal(outbox.length, 7);
   assert.match(outbox[6].text, /without an answer/);

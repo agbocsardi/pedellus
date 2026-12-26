@@ -11,7 +11,8 @@
 import { withAbortSignal } from "@earendil-works/chord/context";
 import type { Context, JsonValue } from "@earendil-works/chord";
 import type { ConversationId, NextTaskState, TaskRuntime, Tx } from "@earendil-works/pi-durable";
-import { sanitizeTerminalText } from "../types/text.js";
+import { completePrefix, sanitizeTerminalText } from "../types/text.js";
+import { extractAssistantText } from "../tasks/background.js";
 import { CRON_ONE_OFF_QUEUE_LIMIT } from "./cron-conversations.js";
 import type {
   ClassifyGateOutcome,
@@ -174,8 +175,90 @@ const SHELL_GATE_ERRORS = [
   "the MCP bridge for this command could not be opened",
 ] as const;
 
+export const CRON_EMPTY_ANSWER_REASONS = Object.freeze({
+  missingEntry: "empty answer (missing answer entry)",
+  retiredSilent: "empty answer (retired [SILENT] marker)",
+  reasoningOnly: "empty answer (reasoning-only)",
+  emptyText: "empty answer (no visible text)",
+});
+
+export interface CronAnswerShape {
+  readonly kind: "missing-entry" | "retired-silent" | "reasoning-only" | "empty-text" | "usable";
+  readonly reason: string | null;
+  readonly blockTypes: readonly string[];
+  readonly textChars: number;
+  readonly stopReason: string | null;
+}
+
+const SAFE_BLOCK_TYPE = /^[A-Za-z_][A-Za-z0-9_-]{0,47}$/;
+
+/** Classify an assistant answer entry by its visible text and content-block structure. */
+export function describeAssistantAnswer(
+  entry: { readonly model?: readonly unknown[] } | undefined,
+): CronAnswerShape {
+  if (entry === undefined) {
+    return {
+      kind: "missing-entry",
+      reason: CRON_EMPTY_ANSWER_REASONS.missingEntry,
+      blockTypes: [],
+      textChars: 0,
+      stopReason: null,
+    };
+  }
+  const message = entry.model?.[0];
+  const blockTypes: string[] = [];
+  let stopReason: string | null = null;
+  if (message !== null && typeof message === "object" && !Array.isArray(message)) {
+    const rec = message as Record<string, unknown>;
+    if (typeof rec.stopReason === "string" && SAFE_BLOCK_TYPE.test(rec.stopReason)) {
+      stopReason = rec.stopReason;
+    }
+    if (Array.isArray(rec.content)) {
+      for (const part of rec.content) {
+        if (part !== null && typeof part === "object" && !Array.isArray(part)) {
+          const type = (part as Record<string, unknown>).type;
+          if (typeof type === "string" && SAFE_BLOCK_TYPE.test(type) && !blockTypes.includes(type) && blockTypes.length < 16) {
+            blockTypes.push(type);
+          }
+        }
+      }
+    }
+  }
+  const trimmed = extractAssistantText(entry).trim();
+  if (trimmed === "[SILENT]") {
+    return {
+      kind: "retired-silent",
+      reason: CRON_EMPTY_ANSWER_REASONS.retiredSilent,
+      blockTypes,
+      textChars: trimmed.length,
+      stopReason,
+    };
+  }
+  if (trimmed === "") {
+    const reasoningOnly = blockTypes.includes("thinking");
+    return {
+      kind: reasoningOnly ? "reasoning-only" : "empty-text",
+      reason: reasoningOnly ? CRON_EMPTY_ANSWER_REASONS.reasoningOnly : CRON_EMPTY_ANSWER_REASONS.emptyText,
+      blockTypes,
+      textChars: 0,
+      stopReason,
+    };
+  }
+  return {
+    kind: "usable",
+    reason: null,
+    blockTypes,
+    textChars: trimmed.length,
+    stopReason,
+  };
+}
+
 const FIXED_CRON_FAILURE_REASONS: ReadonlySet<string> = new Set([
   "run reported failure",
+  CRON_EMPTY_ANSWER_REASONS.missingEntry,
+  CRON_EMPTY_ANSWER_REASONS.retiredSilent,
+  CRON_EMPTY_ANSWER_REASONS.reasoningOnly,
+  CRON_EMPTY_ANSWER_REASONS.emptyText,
   CRON_SHELL_REVOKED,
   CRON_MCP_REVOKED,
   "command job is missing its command",
@@ -203,6 +286,32 @@ const FIXED_CRON_FAILURE_REASONS: ReadonlySet<string> = new Set([
   "the runtime is not open",
   "the digest origin conversation is missing",
 ]);
+
+const CLASSIFY_NON_ERROR_OUTCOME =
+  /^classifier chose (?:skip|notify) \([\x20-\x7e]{1,200}\)$/;
+
+const FIXED_CRON_NON_ERROR_REASONS: ReadonlySet<string> = new Set([
+  "run chose to stay quiet",
+  "check returned no output; model turn skipped",
+  "watch expired",
+  "cancelled",
+  "cancelled before the run finished",
+  "job generation changed",
+  "job is owned by another execution",
+  "cron job record is missing",
+]);
+
+/** Project any run outcome's recorded host note/error through the allowlist (failures + benign outcomes). */
+export function sanitizedCronOutcomeReason(error: unknown): string | null {
+  const failure = sanitizedCronFailureReason(error);
+  if (failure !== null) return failure;
+  if (typeof error !== "string" || error === "") return null;
+  if (FIXED_CRON_NON_ERROR_REASONS.has(error) || CLASSIFY_NON_ERROR_OUTCOME.test(error)) {
+    const safe = sanitizeTerminalText(error).replace(/[\r\n\t]+/g, " ").trim();
+    return safe === "" ? null : completePrefix(safe, CRON_FAILURE_REASON_MAX_CHARS);
+  }
+  return null;
+}
 
 const KNOWN_FALLBACK_FAULT_ERRORS: ReadonlySet<string> = new Set([
   "run failed",

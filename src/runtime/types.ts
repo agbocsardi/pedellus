@@ -20,6 +20,7 @@ import type {
 } from "../channels/contracts.js";
 import type { CronDeliveryOutbox } from "../automation/cron-delivery.js";
 import type { CronOperator } from "../automation/operator.js";
+import type { StoreSqlResult } from "../history/sql-query.js";
 import type { LocalEventEmitResult, LocalEventInput } from "../automation/events.js";
 import type { HistoryPage, HistoryQuery, HistorySummaryPage, HistorySummaryQuery } from "../history/index.js";
 import type { HistorySummaryView } from "../types/history.js";
@@ -186,6 +187,11 @@ export interface Gateway {
    * checks as every other background input. Absent means no trigger host was opened.
    */
   readonly emitEvent?: (event: LocalEventInput, context: Context) => Promise<LocalEventEmitResult>;
+  /**
+   * Owner-authorized, engine-enforced read-only SQL query over the full Durable SQLite store
+   * (`nanobot.sqlite`). Never mutates state and redacts configured secret values.
+   */
+  readonly dbQuery?: (sql: string, limit?: number) => StoreSqlResult;
   /**
    * Model-action host registry for the configured Telegram channel. The running adapter attaches
    * here; when absent, a mapped Telegram chat still sees the tool but every call is denied because

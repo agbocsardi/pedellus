@@ -798,6 +798,54 @@ test("owner cron diagnose reads a real failed occurrence without attaching, muta
   } finally { store.gateway.cronOperator = operator; }
 });
 
+test("foreground owner cron tool schema accepts diagnose and reports a failed occurrence", { timeout: 30_000 }, async (t) => {
+  const store = await syntheticGateway(t, "diagnose-tool");
+  const origin = await store.gateway.conversationFor(CLI_CHAT, context);
+  const client = await store.connect(undefined, true);
+  store.faux.setResponses([
+    () => fauxAssistantMessage([
+      fauxToolCall("memory_read", { ref: "synthetic-invalid-reference" }, { id: "diagnostic-read" }),
+    ], { stopReason: "toolUse" }),
+    () => fauxAssistantMessage("[FAILED]\nSynthetic tool diagnose check failed."),
+  ]);
+  let watcher;
+  const settled = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("synthetic failed occurrence did not settle")), 10_000);
+    watcher = store.harness.observeCommits({ advance(publication) {
+      if (publication.changes.some(change => change.type === "document" && change.record.kind === "nanobot.cron.jobs"
+        && change.conversationId === origin.id && change.value?.jobs?.some(job => job.lastOutcome?.status === "error"))) {
+        clearTimeout(timer); resolve();
+      }
+    }, end() {} });
+    t.after(() => { clearTimeout(timer); watcher.detach(); });
+  });
+  void settled.catch(() => undefined);
+  const created = await client.cronCreate(CLI_CHAT, schedule({ schedule: { kind: "after", afterMs: 1 }, silent: true }), context);
+  await settled;
+  const job = (await store.harness.snapshot(CronJobsDoc, origin.id, context)).jobs[0];
+  assert.equal(job.lastOutcome.error, "run reported failure");
+  let toolResult;
+  store.faux.setResponses([
+    () => fauxAssistantMessage([
+      fauxToolCall("cron", { action: "diagnose", job_id: created.jobId, run_task_id: job.executionTaskId }, { id: "tool-diagnose" }),
+    ], { stopReason: "toolUse" }),
+    (ctx) => {
+      const msg = ctx.messages.find(m => m.role === "toolResult" && m.toolCallId === "tool-diagnose");
+      toolResult = {
+        isError: msg.isError === true,
+        text: msg.content.filter(b => b.type === "text").map(b => b.text).join(""),
+      };
+      return fauxAssistantMessage("Diagnosed.");
+    },
+  ]);
+  const submission = await origin.submit({ type: "input", content: "Diagnose the failed occurrence" }, context);
+  assert.equal((await submission.wait(context)).status, "done");
+  assert.ok(toolResult !== undefined, "cron tool diagnose returned a result");
+  assert.equal(toolResult.isError, false, toolResult.text);
+  assert.match(toolResult.text, /outcome: reported-failure/);
+  assert.match(toolResult.text, /receipt: "\[FAILED\]\\nSynthetic tool diagnose check failed\."/);
+});
+
 test("pre-check error is retained across later skipped/successful runs and diagnosable by --at and --run", { timeout: 30_000 }, async (t) => {
   const store = await syntheticGateway(t, "precheck-diag", { toolAllowlist: ["bash"] });
   const origin = await store.gateway.conversationFor(CLI_CHAT, context);
@@ -887,7 +935,7 @@ test("pre-check error is retained across later skipped/successful runs and diagn
   ]) {
     const cli = await runCronCli(store.configFile, args);
     assert.equal(cli.code, 0, cli.stderr);
-    assert.match(cli.stdout, /failure: execution-error/);
+    assert.match(cli.stdout, /outcome: execution-error/);
     assert.match(cli.stdout, /reason: check failed: command exited with status 7/);
     assert.match(cli.stdout, /execution details: unavailable \(no model turn was completed\)/);
     assert.doesNotMatch(cli.stdout, /SECRET_STDERR_PAYLOAD/);
@@ -906,7 +954,7 @@ test("pre-check error is retained across later skipped/successful runs and diagn
   const historical = await client.cronDiagnose(created.jobId, { scheduledAtMs: firstFail.scheduledAtMs }, context);
   assert.equal(historical.status, "ready");
   assert.equal(historical.runTaskId, firstFail.taskId);
-  assert.equal(historical.failure, "execution-error");
+  assert.equal(historical.outcome, "execution-error");
   assert.equal(historical.reason, "check failed: command exited with status 7");
   assert.equal(historical.receipt, null);
   assert.equal(historical.execution, null);

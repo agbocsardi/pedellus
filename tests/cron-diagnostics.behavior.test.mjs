@@ -89,7 +89,12 @@ test("cron diagnosis selects one failed occurrence and projects only receipt plu
   assert.equal(result.scheduledAtMs, 1000);
   assert.equal(result.startedAtMs, 1100);
   assert.equal(result.finishedAtMs, 2000);
-  assert.equal(result.failure, "reported-failure");
+  assert.equal(result.outcome, "reported-failure");
+  assert.equal(result.mode, "background");
+  assert.equal(result.intent, "message");
+  assert.equal(result.taskStatus, "terminal");
+  assert.equal(result.transcriptScope, "automation");
+  assert.deepEqual(result.answerShape, { blockTypes: ["thinking", "text"], textChars: 54, stopReason: null });
   assert.deepEqual(result.receipt, { text: "[FAILED]\nThe note failed its preservation check.", truncated: false });
   assert.deepEqual(result.execution, { scannedEntries: 4, generations: 2,
     tools: [{ entryId: 35, name: "bash", isError: true }], toolsOmitted: 0 });
@@ -104,7 +109,7 @@ test("cron diagnosis selects one failed occurrence and projects only receipt plu
   assert.deepEqual(await f.diagnose(), result);
 });
 
-test("cron diagnosis denies unowned, mismatched, live, successful and unknown selections before reading entries", async () => {
+test("cron diagnosis denies unowned and mismatched selections, and truthfully diagnoses ok, empty, active, and all modes", async () => {
   const mutations = [
     s => { s.origins = []; },
     s => { s.origins.push({ sessionKey: "cli:alias", conversationId: 11 }); },
@@ -120,21 +125,74 @@ test("cron diagnosis denies unowned, mismatched, live, successful and unknown se
     assert.deepEqual(await f.diagnose(), refused("not-found"));
     assert.equal(f.counts.entryReads, 0);
   }
-  for (const outcome of ["ok", "unknown", "cancelled", "superseded"]) {
-    const f = fixture(); f.state.task.state.outcome.result.outcome = outcome;
-    assert.deepEqual(await f.diagnose(), refused("not-failed"));
-    assert.equal(f.counts.entryReads, 0);
-  }
-  const f = fixture(); f.state.task.state = { status: "running" };
-  assert.deepEqual(await f.diagnose(), refused("not-failed"));
   for (const [id, task] of [["cron-other", runId], [jobId, 99], [jobId, -1], [jobId, NaN]]) {
-    assert.deepEqual(await f.diagnose(id, task), refused("not-found"));
+    assert.deepEqual(await fixture().diagnose(id, task), refused("not-found"));
   }
+
+  // Successful answered occurrence
+  const ok = fixture();
+  ok.state.task.state.outcome.result = { jobId, scheduledAtMs: 1000, outcome: "ok", error: null };
+  ok.state.entries[4].model[0].content = [{ type: "text", text: "All good." }];
+  const okRes = await ok.diagnose();
+  assert.equal(okRes.status, "ready");
+  assert.equal(okRes.outcome, "ok");
+  assert.deepEqual(okRes.receipt, { text: "All good.", truncated: false });
+  assert.deepEqual(LOCAL_RESULT_CHECKS.cronDiagnose(okRes), okRes);
+
+  // Quiet occurrence
+  const quiet = fixture();
+  quiet.state.task.state.outcome.result = { jobId, scheduledAtMs: 1000, outcome: "ok", error: "run chose to stay quiet" };
+  quiet.state.entries[4].model[0].content = [{ type: "text", text: "[QUIET]" }];
+  const quietRes = await quiet.diagnose();
+  assert.equal(quietRes.status, "ready");
+  assert.equal(quietRes.outcome, "quiet");
+  assert.equal(quietRes.reason, "run chose to stay quiet");
+  assert.deepEqual(quietRes.receipt, { text: "[QUIET]", truncated: false });
+
+  // Empty-answer occurrences: reasoning-only, no visible text, retired [SILENT]
+  const reasoningOnly = fixture();
+  reasoningOnly.state.task.state.outcome.result = { jobId, scheduledAtMs: 1000, outcome: "ok", error: null };
+  reasoningOnly.state.entries[4].model[0] = { role: "assistant", stopReason: "stop", content: [{ type: "thinking", thinking: "hmm" }] };
+  const roRes = await reasoningOnly.diagnose();
+  assert.equal(roRes.status, "ready");
+  assert.equal(roRes.outcome, "empty-answer");
+  assert.equal(roRes.reason, "empty answer (reasoning-only)");
+  assert.deepEqual(roRes.answerShape, { blockTypes: ["thinking"], textChars: 0, stopReason: "stop" });
+  assert.equal(roRes.receipt, null);
+  assert.equal(roRes.execution.generations, 2);
+  assert.deepEqual(LOCAL_RESULT_CHECKS.cronDiagnose(roRes), roRes);
+
+  const retiredSilent = fixture();
+  retiredSilent.state.task.state.outcome.result = { jobId, scheduledAtMs: 1000, outcome: "ok", error: null };
+  retiredSilent.state.entries[4].model[0].content = [{ type: "text", text: "[SILENT]" }];
+  const silentRes = await retiredSilent.diagnose();
+  assert.equal(silentRes.status, "ready");
+  assert.equal(silentRes.outcome, "empty-answer");
+  assert.equal(silentRes.reason, "empty answer (retired [SILENT] marker)");
+
+  // Active in-flight occurrence
+  const active = fixture();
+  active.state.task.state = { status: "running", checkpoint: { phase: "execute" } };
+  active.state.submission = undefined;
+  const activeRes = await active.diagnose();
+  assert.equal(activeRes.status, "ready");
+  assert.equal(activeRes.outcome, "active");
+  assert.equal(activeRes.taskStatus, "running");
+  assert.equal(activeRes.phase, "execute");
+  assert.equal(activeRes.receipt, null);
+  assert.deepEqual(LOCAL_RESULT_CHECKS.cronDiagnose(activeRes), activeRes);
+
+  // Origin, command, digest, and notify modes return truthful availability instead of refusing
   for (const mode of ["origin", "command", "digest", "notify"]) {
     const f = fixture();
     if (mode === "origin") f.state.job.mode = mode; else f.state.job.intent = mode;
-    assert.deepEqual(await f.diagnose(), refused("unsupported-mode"));
+    const res = await f.diagnose();
+    assert.equal(res.status, "ready");
+    assert.equal(res.transcriptScope, mode === "origin" ? "shared-origin-chat" : "no-model-turn");
+    assert.equal(res.receipt, null);
+    assert.equal(res.execution, null);
     assert.equal(f.counts.entryReads, 0);
+    assert.deepEqual(LOCAL_RESULT_CHECKS.cronDiagnose(res), res);
   }
 });
 
@@ -195,7 +253,7 @@ test("cron diagnosis reports absent receipts honestly and suppresses raw errors 
     delete f.state.submission.answer;
     const r = await f.diagnose();
     assert.equal(r.status, "ready");
-    assert.equal(r.failure, status);
+    assert.equal(r.outcome, status);
     assert.equal(r.receipt, null);
     assert.equal(r.execution, null);
     assert.doesNotMatch(JSON.stringify(r), /SECRET/);
@@ -206,7 +264,7 @@ test("cron diagnosis reports absent receipts honestly and suppresses raw errors 
   early.state.submission = undefined;
   const pre = await early.diagnose();
   assert.equal(pre.status, "ready");
-  assert.equal(pre.failure, "execution-error");
+  assert.equal(pre.outcome, "execution-error");
   assert.equal(pre.receipt, null);
   assert.doesNotMatch(JSON.stringify(pre), /SECRET/);
   const claimed = fixture(); claimed.state.submission = undefined;
@@ -271,7 +329,7 @@ test("cron diagnosis surfaces allowlisted pre-check and admission reasons while 
     f.state.submission = undefined;
     const res = await f.diagnose();
     assert.equal(res.status, "ready");
-    assert.equal(res.failure, "execution-error");
+    assert.equal(res.outcome, "execution-error");
     assert.equal(res.reason, expected);
     assert.equal(res.receipt, null);
     assert.equal(res.execution, null);
@@ -280,7 +338,9 @@ test("cron diagnosis surfaces allowlisted pre-check and admission reasons while 
   }
   const rendered = renderCronDiagnostic({
     status: "ready", jobId, runTaskId: runId, scheduledAtMs: 1000, startedAtMs: 1100, finishedAtMs: 2000,
-    failure: "execution-error", reason: "check failed: command exited with status 1", receipt: null, execution: null,
+    mode: "background", intent: "message", taskStatus: "terminal", phase: null,
+    outcome: "execution-error", reason: "check failed: command exited with status 1",
+    delivery: null, transcriptScope: "automation", answerShape: null, receipt: null, execution: null,
   });
   assert.match(rendered, /reason: check failed: command exited with status 1/);
   assert.match(rendered, /execution details: unavailable \(no model turn was completed\)/);
@@ -335,8 +395,10 @@ test("cron diagnosis resolves occurrences by timestamp via fast-path and bounded
   assert.equal(scanRes.runTaskId, runId);
   assert.equal(scanRes.reason, "check failed: command timed out");
   assert.equal(scan.counts.taskScans, 1);
-  // Selecting the successful occurrence at 2000 refuses with not-failed.
-  assert.deepEqual(await scan.diagnose(jobId, { scheduledAtMs: 2000 }), refused("not-failed"));
+  // Selecting the successful occurrence at 2000 now succeeds with outcome "ok".
+  const okAt2000 = await scan.diagnose(jobId, { scheduledAtMs: 2000 });
+  assert.equal(okAt2000.status, "ready");
+  assert.equal(okAt2000.outcome, "ok");
   // Selecting a nonexistent occurrence returns not-found.
   assert.deepEqual(await scan.diagnose(jobId, { scheduledAtMs: 3000 }), refused("not-found"));
 
@@ -357,6 +419,8 @@ test("cron diagnosis resolves occurrences by timestamp via fast-path and bounded
   assert.match(notice, /pedellus cron diagnose cron-fixture --at 2026-12-13T23:00:00\.000Z/);
   assert.match(notice, /list scheduled jobs/);
   assert.doesNotMatch(notice, /retry/i);
+  const emptyNotice = cronOutcomeNotice("empty", jobId, Date.parse("2026-12-13T23:00:00.000Z"));
+  assert.match(emptyNotice, /pedellus cron diagnose cron-fixture --at 2026-12-13T23:00:00\.000Z/);
   const nonDiagNotice = cronOutcomeNotice("failed", jobId, Date.parse("2026-12-13T23:00:00.000Z"), { diagnosable: false });
   assert.match(nonDiagNotice, /list scheduled jobs/);
   assert.doesNotMatch(nonDiagNotice, /cron diagnose|retry/i);
@@ -374,8 +438,11 @@ test("cron diagnosis resolves occurrences by timestamp via fast-path and bounded
   assert.deepEqual(await dupWithin.diagnose(jobId, { scheduledAtMs: 1000 }), refused("not-found"));
 
   const liveAt = fixture();
-  liveAt.state.task.state = { status: "running" };
-  assert.deepEqual(await liveAt.diagnose(jobId, { scheduledAtMs: 1000 }), refused("not-failed"));
+  liveAt.state.task.state = { status: "running", checkpoint: { phase: "execute" } };
+  liveAt.state.submission = undefined;
+  const liveAtRes = await liveAt.diagnose(jobId, { scheduledAtMs: 1000 });
+  assert.equal(liveAtRes.status, "ready");
+  assert.equal(liveAtRes.outcome, "active");
   assert.equal(liveAt.counts.taskScans, 0);
 
   const revokedAt = fixture();
