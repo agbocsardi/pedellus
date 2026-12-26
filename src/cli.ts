@@ -28,6 +28,7 @@ import {
   type EventInvocation,
 } from "./automation/event-cli.js";
 import { EVENT_LIMITS } from "./automation/events.js";
+import { SQL_QUERY_LIMITS, type StoreSqlResult } from "./history/sql-query.js";
 import {
   AppCommandError,
   AppUsageError,
@@ -232,6 +233,75 @@ function cronInvocation(args: readonly string[]): { readonly invocation: CronInv
   return { invocation, config: configSource(invocation.configPath) };
 }
 
+interface DbInvocation {
+  readonly config: ConfigSource;
+  readonly sql: string;
+  readonly limit?: number;
+  readonly json: boolean;
+}
+
+class DbUsageError extends Error {}
+class DbCommandError extends Error {}
+
+function dbInvocation(args: readonly string[]): DbInvocation | undefined {
+  if (args[0] !== "db") return undefined;
+  const sub = args[1];
+  if (sub !== "describe" && sub !== "query") throw new DbUsageError(commandUsage("db"));
+  const { flags, booleans, positional } = parseCliFlags(args.slice(2), {
+    onUsageError: () => new DbUsageError(commandUsage("db")),
+    valueFlags: sub === "query" ? ["--config", "--limit"] : ["--config"],
+    booleanFlags: ["--json"],
+    allowPositional: sub === "query",
+    allowEmptyValue: false,
+  });
+  const config = configSource(flags.get("--config"));
+  const json = booleans.has("--json");
+  if (sub === "describe") {
+    return { config, sql: "DESCRIBE", json };
+  }
+  if (positional.length !== 1 || positional[0]!.trim() === "") {
+    throw new DbUsageError(commandUsage("db"));
+  }
+  const rawLimit = flags.get("--limit");
+  let limit: number | undefined;
+  if (rawLimit !== undefined) {
+    const parsed = Number(rawLimit);
+    if (!/^[1-9][0-9]*$/.test(rawLimit) || !Number.isSafeInteger(parsed) || parsed > SQL_QUERY_LIMITS.maxRows) {
+      throw new DbUsageError(`--limit must be an integer between 1 and ${SQL_QUERY_LIMITS.maxRows}.\n${commandUsage("db")}`);
+    }
+    limit = parsed;
+  }
+  return { config, sql: positional[0]!, ...(limit === undefined ? {} : { limit }), json };
+}
+
+function renderStoreSqlResult(result: StoreSqlResult, json: boolean): string {
+  if (json) return JSON.stringify(result, null, 2);
+  if (result.mode === "describe") {
+    const tables = result.tables ?? [];
+    if (tables.length === 0) return "No tables found.";
+    return tables.map((t) => `${t.name}: ${t.columns.join(", ")}`).join("\n");
+  }
+  const rows = result.rows ?? [];
+  const header = `${result.rowCount ?? rows.length} row(s)${result.truncated ? " (truncated)" : ""}`;
+  if (rows.length === 0) return header;
+  return [header, ...rows.map((row) => JSON.stringify(row))].join("\n");
+}
+
+function runDb(invocation: DbInvocation, config: LoadedConfig): Promise<void> {
+  return withOperatorClient(config, async (client, context) => {
+    let result: StoreSqlResult;
+    try {
+      result = await client.dbQuery(invocation.sql, invocation.limit, context);
+    } catch (error) {
+      if (error instanceof LocalRemoteError && (error.code === "invalid" || error.code === "unavailable")) {
+        throw new DbCommandError(error.message);
+      }
+      throw new DbCommandError("the gateway did not answer; nothing was read.");
+    }
+    stdout.write(`${renderStoreSqlResult(result, invocation.json)}\n`);
+  });
+}
+
 /** `event` reads its configuration like every other process command and attaches to the gateway. */
 function eventInvocation(
   args: readonly string[],
@@ -380,6 +450,11 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
   const event = eventInvocation(args);
   if (event !== undefined) {
     await runEvent(event.invocation, await readConfig(event.config));
+    return;
+  }
+  const db = dbInvocation(args);
+  if (db !== undefined) {
+    await runDb(db, await readConfig(db.config));
     return;
   }
   const app = appInvocation(args);
@@ -1236,6 +1311,10 @@ export function runCli(): Promise<void> {
       console.error(error.message);
     } else if (error instanceof EventCommandError) {
       console.error(`pedellus event: ${error.message}`);
+    } else if (error instanceof DbUsageError) {
+      console.error(error.message);
+    } else if (error instanceof DbCommandError) {
+      console.error(`pedellus db: ${error.message}`);
     } else if (error instanceof AppUsageError) {
       console.error(error.message);
     } else if (error instanceof AppCommandError) {

@@ -71,6 +71,7 @@ import {
   classifyPathText,
   classifyPresets,
   classifyTreeOf,
+  describeAssistantAnswer,
   messageWithCheckOutput,
   messageWithClassifyPath,
   presetOf,
@@ -172,6 +173,7 @@ export {
   classifyPathText,
   classifyPresets,
   classifyTreeOf,
+  describeAssistantAnswer,
   messageWithCheckOutput,
   messageWithClassifyPath,
   resolveClassifyTree,
@@ -2682,12 +2684,20 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
       const answerEntry = settlement.status === "ok" && settlement.answerEntryId !== null
         ? await tx.entry(AssistantEntry, settlement.answerEntryId)
         : undefined;
+      let recordEmptyFault = false;
       if (settlement.status === "ok" && settlement.answerEntryId !== null && reportsFailure(answerEntry)) {
         settlement = { status: "error", error: "run reported failure", answerEntryId: null };
       } else if (job.allowQuiet === true && settlement.status === "ok" && settlement.answerEntryId !== null
         && choosesQuiet(answerEntry)) {
         // The job opted in at creation; the answer itself stays in its conversation.
         settlement = { ...settlement, error: "run chose to stay quiet", suppressDelivery: true };
+      } else if (settlement.status === "ok" && settlement.answerEntryId !== null
+        && settlement.suppressDelivery !== true && job.silent !== true && intentOf(job) !== "digest") {
+        const answerCheck = describeAssistantAnswer(answerEntry);
+        if (answerCheck.kind !== "usable" && answerCheck.reason !== null) {
+          settlement = { ...settlement, error: answerCheck.reason };
+          recordEmptyFault = true;
+        }
       }
       // An `allowQuiet` run investigates an event its check already detected. When that run fails
       // (a busy chat, a refused preset, a provider error, `[FAILED]`), the committed check output is
@@ -2751,7 +2761,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
         error: settlement.error,
         conversationId: targetConversationId,
       };
-      if (settlement.status === "error") {
+      if (settlement.status === "error" || recordEmptyFault) {
         job.lastFault = {
           taskId: Number(taskId),
           scheduledAtMs: input.scheduledAtMs,

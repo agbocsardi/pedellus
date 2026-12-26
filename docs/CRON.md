@@ -1006,35 +1006,25 @@ pedellus cron create --key daily-1 --cron "0 9 * * 1-5" --tz Europe/Budapest \
   (`conversationId`, `idempotencyKey`), server identity hashes (`mcpServers`), `classifierModelKey`,
   transcripts, credentials and raw storage exceptions are never returned. None of `list`, `show` or
   `inspect` reads a transcript, mutates state or calls a model.
-- **`diagnose` reads one explicitly selected failed occurrence.** It takes the job ID and either the
+- **`diagnose` reads any explicitly selected occurrence (CLI and foreground owner chat `cron` tool `action: "diagnose"`).** It takes the job ID and either the
   exact run task ID that `show` prints (`--run <id>`) or the exact ISO 8601 occurrence timestamp
-  from a failure notice (`--at <iso>`); there is no "latest failure", conversation or entry
-  selector. For `--at`, the gateway checks the job's current and retained fault pointers first, then
-  performs a bounded descending scan (up to 5,000 terminal cron run tasks) scoped strictly to that
-  job's own mapped origin conversation. The gateway checks that the task is a terminal cron run of
-  that job, that the job belongs to a currently mapped chat, and that the failure is recorded (a
-  `[FAILED]` receipt, an execution error, or a failed/faulted/orphaned run task). For a background
-  message job it then verifies the run's automation conversation marker (except one-off queue
-  refusals that settled before any catch-all conversation was created), the
-  `cron:<jobId>:<scheduledAtMs>` submission and its input entry, and that no other cron input, user
-  input or reset sits between that input and the final answer. Only then does it print the
-  occurrence times, the failure kind, any allowlisted host-produced failure reason (for pre-check,
-  classifier, preset, queue, authority or unanswered-submission errors — never raw stderr/stdout,
-  shell payloads or unrecognized exception strings), the final receipt's visible text (bounded to
-  8,000 characters, terminal-sanitized, labelled untrusted) and per-tool-result metadata (entry ID,
-  tool name, `isError`; at most 64, then a count). Tool arguments and bodies, other transcript text,
-  reasoning and provider payloads are never returned, and raw task errors are not copied.
-  Origin-mode, `command`, `digest` and `notify` jobs are refused (`unsupported-mode`): their runs
-  share a transcript with ordinary chat turns or have no model receipt. Every refusal is one fixed
-  reason (`not-found`, `not-failed`, `unsupported-mode`, `provenance-unavailable`, `scan-limit`,
-  `read-failed`); storage exceptions are never serialized. A run that failed before its turn was
-  submitted (a failed check, a refusal, a full queue) reports the task-derived times, failure kind,
-  and allowlisted reason, with no receipt. It reads without admitting, attaching, re-running or
-  writing anything. `show` prints the latest run task and, as `last failure: run task <id> for
-  <iso>, <recordedAt> (<error>)`, the newest failed occurrence (including completed error runs such
-  as pre-check failures and `[FAILED]` receipts, as well as failed/faulted/orphaned tasks) even
-  after later runs succeed or skip; older failures remain selectable by `--at <iso>` within the
-  bounded task scan or by `--run <id>`.
+  (`--at <iso>`). For `--at`, the gateway checks the job's current and retained fault pointers first, then
+  performs a bounded descending scan (up to 5,000 cron run tasks, active or terminal) scoped strictly to that
+  job's own mapped origin conversation. It reports timing, mode/intent, live/terminal task status and active phase,
+  classified outcome (`active`, `ok`, `quiet`, `empty-answer`, `skipped`, `reported-failure`, `execution-error`,
+  `unknown`, `cancelled`, `superseded`, `missing`, `failed`, `faulted`, `orphaned`), any allowlisted host reason
+  (including empty-answer sub-causes such as `empty answer (reasoning-only)`, `empty answer (no visible text)`,
+  `empty answer (retired [SILENT] marker)`, or `empty answer (missing answer entry)`), and the occurrence's
+  durable outbox delivery status. For a background message job it verifies the run's automation conversation marker,
+  the `cron:<jobId>:<scheduledAtMs>` submission and its input entry, and that no other cron input, user input or
+  reset sits between that input and the final answer; then it prints the answer block shape (`blockTypes`,
+  `textChars`, `stopReason`), the final receipt's visible text (bounded to 8,000 characters, terminal-sanitized,
+  labelled untrusted) and per-tool-result metadata (entry ID, tool name, `isError`; at most 64, then a count).
+  Origin-mode, `command`, `digest` and `notify` jobs return task-level and delivery-level diagnostics with an
+  explicit `transcriptScope` (`shared-origin-chat` or `no-model-turn`) instead of refusing. Every refusal is one
+  fixed reason (`not-found`, `provenance-unavailable`, `scan-limit`, `read-failed`); storage exceptions are never
+  serialized. `show` prints the latest run task, retained `lastFault` (including empty-answer incidents), and
+  concise `next actions` recovery/inspection hints (`diagnose` / `resume` / `cancel`).
 - **`create` needs an explicit durable request key** (`--key`). The foundation owns the idempotency:
   an identical retry (same key, same payload, same origin) returns the same job and arms no second
   timer; a different payload under the same key is refused; a key whose original job was cancelled

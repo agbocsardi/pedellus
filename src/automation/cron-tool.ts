@@ -55,6 +55,10 @@ import {
 import { sanitizedCronFaultError } from "./pipeline.js";
 import { CRON_DEFAULT_TIME_ZONE, CronScheduleError, MAX_DATE_MS, cronScheduleText, parseCronInstant } from "./cron-schedule.js";
 import {
+  diagnoseCronOccurrence,
+  renderCronDiagnostic,
+} from "./cron-diagnostics.js";
+import {
   CRON_INSPECT_DATA_NOTICE,
   CRON_INSPECT_LIMITS,
   CRON_INSPECT_SECTIONS,
@@ -130,7 +134,7 @@ export interface CronTool {
   readonly extension: Extension;
 }
 
-const ACTIONS = ["add", "list", "inspect", "resume", "remove"] as const;
+const ACTIONS = ["add", "list", "inspect", "diagnose", "resume", "remove"] as const;
 const SCHEDULE_FIELDS = ["at", "after_seconds", "every_seconds", "cron_expr", "event_source"] as const;
 const JOB_ID_PATTERN = /^[\x21-\x7e]{1,64}$/;
 const TOOL_INSPECT_BUDGET: CronInspectBudget = Object.freeze({
@@ -168,6 +172,7 @@ interface CronToolArguments {
   readonly route?: string;
   readonly route_mode?: "probe" | "direct";
   readonly job_id?: string;
+  readonly run_task_id?: number;
   readonly section?: CronInspectSection;
   readonly offset?: number;
   readonly limit?: number;
@@ -526,7 +531,11 @@ export function createCronTool(options: CronToolOptions): CronTool {
         })),
       }),
       job_id: Type.Optional(Type.String({
-        description: "inspect/resume/remove: the job ID from `list`.",
+        description: "inspect/diagnose/resume/remove: the job ID from `list`.",
+      })),
+      run_task_id: Type.Optional(Type.Integer({
+        description: "diagnose: exact run task ID to inspect (mutually exclusive with `at`).",
+        minimum: 1,
       })),
       section: Type.Optional(Type.Union(
         CRON_INSPECT_SECTIONS.map((name) => Type.Literal(name)),
@@ -709,6 +718,49 @@ export function createCronTool(options: CronToolOptions): CronTool {
           );
         }
         return text(serialized);
+      }
+      if (request.action === "diagnose") {
+        const jobId = typeof request.job_id === "string" ? request.job_id.trim() : "";
+        if (jobId === "") return text("diagnose requires job_id; use action `list` to see the IDs.", true);
+        const hasRun = request.run_task_id !== undefined;
+        const hasAt = request.at !== undefined;
+        if (hasRun === hasAt) {
+          return text("diagnose requires exactly one of `run_task_id` or `at` (ISO 8601 timestamp).", true);
+        }
+        let selector: { readonly runTaskId: number } | { readonly scheduledAtMs: number };
+        if (hasRun) {
+          if (typeof request.run_task_id !== "number" || !Number.isSafeInteger(request.run_task_id) || request.run_task_id < 1) {
+            return text("diagnose `run_task_id` must be a positive integer.", true);
+          }
+          selector = { runTaskId: request.run_task_id };
+        } else {
+          if (typeof request.at !== "string" || request.at.trim() === "") {
+            return text("diagnose `at` must be an ISO 8601 timestamp with an explicit offset or Z.", true);
+          }
+          try {
+            selector = { scheduledAtMs: parseCronInstant(request.at) };
+          } catch (error) {
+            return text(`Invalid diagnose timestamp: ${reasonText(error)}`, true);
+          }
+        }
+        const origins = async (ctx: Context) => {
+          if (options.chats !== undefined) {
+            const chats = await options.chats(ctx);
+            const list = [
+              { sessionKey: owner.sessionKey, conversationId: originId },
+              ...chats
+                .filter((chat) => chat.conversationId !== originId)
+                .map((chat) => ({ sessionKey: chat.owner.sessionKey, conversationId: chat.conversationId })),
+            ];
+            return list;
+          }
+          return [{ sessionKey: owner.sessionKey, conversationId: originId }];
+        };
+        const result = await diagnoseCronOccurrence({ harness: () => harness, origins }, jobId, selector, context);
+        if (result.status === "unavailable") {
+          return text(`Cron diagnostic unavailable: ${result.reason}.`, true);
+        }
+        return text(renderCronDiagnostic(result));
       }
       if (request.action === "resume") {
         const jobId = typeof request.job_id === "string" ? request.job_id.trim() : "";

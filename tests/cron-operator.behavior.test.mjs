@@ -887,7 +887,7 @@ test("pre-check error is retained across later skipped/successful runs and diagn
   ]) {
     const cli = await runCronCli(store.configFile, args);
     assert.equal(cli.code, 0, cli.stderr);
-    assert.match(cli.stdout, /failure: execution-error/);
+    assert.match(cli.stdout, /outcome: execution-error/);
     assert.match(cli.stdout, /reason: check failed: command exited with status 7/);
     assert.match(cli.stdout, /execution details: unavailable \(no model turn was completed\)/);
     assert.doesNotMatch(cli.stdout, /SECRET_STDERR_PAYLOAD/);
@@ -906,7 +906,7 @@ test("pre-check error is retained across later skipped/successful runs and diagn
   const historical = await client.cronDiagnose(created.jobId, { scheduledAtMs: firstFail.scheduledAtMs }, context);
   assert.equal(historical.status, "ready");
   assert.equal(historical.runTaskId, firstFail.taskId);
-  assert.equal(historical.failure, "execution-error");
+  assert.equal(historical.outcome, "execution-error");
   assert.equal(historical.reason, "check failed: command exited with status 7");
   assert.equal(historical.receipt, null);
   assert.equal(historical.execution, null);

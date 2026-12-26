@@ -677,8 +677,7 @@ export function createCronHost(options: CronHostOptions) {
       let text: string;
       let appAnswerEntry: EntryId | undefined;
       if (delivery.status === "error") {
-        const diagnosable = job.mode === "background" && (job.intent === undefined || job.intent === "message");
-        text = cronOutcomeNotice("failed", job.id, occurrence.scheduledAtMs, { diagnosable });
+        text = cronOutcomeNotice("failed", job.id, occurrence.scheduledAtMs, { diagnosable: true });
         // An `allowQuiet` run that failed after its check carries that check's output as evidence.
         if (delivery.text !== undefined && delivery.text.trim() !== "") {
           const room = CRON_DELIVERY_MAX_TEXT_CHARS - text.length - 64;
@@ -696,8 +695,7 @@ export function createCronHost(options: CronHostOptions) {
         if (job.owner.sessionKey.startsWith("app:") && answer?.conversationId === originConversationId &&
             body !== "" && body !== "[SILENT]") appAnswerEntry = answer.id;
         if (body === "" || body === "[SILENT]") {
-          const diagnosable = job.mode === "background" && (job.intent === undefined || job.intent === "message");
-          text = cronOutcomeNotice("failed", job.id, occurrence.scheduledAtMs, { diagnosable });
+          text = cronOutcomeNotice("failed", job.id, occurrence.scheduledAtMs, { diagnosable: true });
         } else {
           text = body.length > CRON_DELIVERY_MAX_TEXT_CHARS
             ? `${body.slice(0, CRON_DELIVERY_MAX_TEXT_CHARS - 16)}\n\n[truncated]`
@@ -717,7 +715,7 @@ export function createCronHost(options: CronHostOptions) {
         if (job.owner.sessionKey.startsWith("app:") && answer?.conversationId === originConversationId &&
             body !== "" && body !== "[SILENT]") appAnswerEntry = answer.id;
         text = body === "" || body === "[SILENT]"
-          ? cronOutcomeNotice("empty", job.id, occurrence.scheduledAtMs)
+          ? cronOutcomeNotice("empty", job.id, occurrence.scheduledAtMs, { diagnosable: true })
           : body.length > CRON_DELIVERY_MAX_TEXT_CHARS
             ? `${body.slice(0, CRON_DELIVERY_MAX_TEXT_CHARS - 16)}\n\n[truncated]`
             : body;

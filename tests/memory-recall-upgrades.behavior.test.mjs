@@ -9,6 +9,8 @@ import { parseConfig } from "../dist/config.js";
 import { loadMemoryContext } from "../dist/context/memory.js";
 import { formatProactiveMemoryHint } from "../dist/context/proactive-memory.js";
 import { compileFtsQuery } from "../dist/fts-query.js";
+import { LOCAL_RESULT_CHECKS, LOCAL_OPERATOR_METHODS } from "../dist/local/protocol.js";
+import { redactSqlSecrets } from "../dist/history/sql-query.js";
 import { openGateway } from "../dist/runtime.js";
 
 function extractMemoryOutput(request, toolName) {
@@ -323,4 +325,58 @@ test("notes FTS5/BM25 ranks headings/descriptions over body without age penalty,
   assert.equal(edited.hits.length, 1);
   assert.equal(edited.hits[0].source.path, "memory/projects/retrieval-design.md");
   assert.match(edited.hits[0].excerpt, /Memory > Updated Section:.*\[updated\]_\[section\]_\[marker\]/);
+});
+
+test("full-store read-only SQL queries literal nanobot.sqlite tables, redacts secrets, and blocks writes", async (t) => {
+  const { gateway, context, requests } = await openFixture(t, [
+    fauxAssistantMessage("recorded note with sk-proj-abcdefghijklmnopqrstuvwxyz123456"),
+    fauxAssistantMessage([
+      fauxToolCall("memory_search", { target: "sql", query: "SELECT name FROM durable.sqlite_master WHERE type='table' ORDER BY name" }, { id: "raw-schema" }),
+      fauxToolCall("memory_search", { target: "sql", query: "SELECT id, json_extract(record, '$.kind') AS kind FROM durable.entries ORDER BY id DESC LIMIT 5" }, { id: "raw-entries" }),
+      fauxToolCall("memory_search", { target: "sql", query: "SELECT e.id, j.value AS part FROM durable.entries e, json_each(e.record, '$.model[0].content') j LIMIT 5" }, { id: "raw-jeach" }),
+    ], { stopReason: "toolUse" }),
+    fauxAssistantMessage("raw sql done"),
+  ]);
+
+  await sendTurn(gateway, "cli:main", "seed turn", context);
+  await sendTurn(gateway, "cli:main", "run raw sql", context);
+
+  const req = requests.find((r) => r.messages.some((m) => m.role === "toolResult" && m.toolCallId === "raw-schema"));
+  assert.ok(req);
+  const byId = (id) => JSON.parse(req.messages.find((m) => m.role === "toolResult" && m.toolCallId === id).content.map((p) => p.text).join(""));
+
+  const schema = byId("raw-schema");
+  const tableNames = schema.sql.rows.map((r) => r.name);
+  assert.ok(tableNames.includes("entries"));
+  assert.ok(tableNames.includes("tasks"));
+  assert.ok(tableNames.includes("submissions"));
+
+  const entries = byId("raw-entries");
+  assert.ok(entries.sql.rows.length > 0);
+
+  const jeach = byId("raw-jeach");
+  assert.ok(jeach.sql.rows.length > 0);
+
+  // Direct gateway.dbQuery (backing `pedellus db describe|query`)
+  assert.equal(typeof gateway.dbQuery, "function");
+  const desc = gateway.dbQuery("DESCRIBE");
+  assert.equal(desc.mode, "describe");
+  assert.ok(desc.tables.some((tbl) => tbl.name === "entries"));
+  assert.deepEqual(LOCAL_RESULT_CHECKS.dbQuery(desc), desc);
+  assert.ok(LOCAL_OPERATOR_METHODS.includes("dbQuery"));
+
+  const q = gateway.dbQuery("SELECT id, record FROM entries ORDER BY id DESC LIMIT 10");
+  assert.equal(q.mode, "sql");
+  assert.ok(q.rows.length > 0);
+  assert.doesNotMatch(JSON.stringify(q), /sk-proj-abcdefghijklmnopqrstuvwxyz123456/);
+  assert.match(JSON.stringify(q), /\[REDACTED\]/);
+  assert.deepEqual(LOCAL_RESULT_CHECKS.dbQuery(q), q);
+
+  // Engine-enforced read-only: writes, PRAGMA, ATTACH, and recursive CTEs are denied
+  assert.throws(() => gateway.dbQuery("DELETE FROM entries"), /read-only SELECT/i);
+  assert.throws(() => gateway.dbQuery("PRAGMA user_version = 1"), /read-only SELECT/i);
+  assert.throws(() => gateway.dbQuery("WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM r) SELECT * FROM r"), /not authorized|rejected/i);
+
+  // Secret helper redacts explicit configured secrets while preserving normal text
+  assert.equal(redactSqlSecrets("token=my-super-secret-value ok", ["my-super-secret-value"]), "token=[REDACTED] ok");
 });

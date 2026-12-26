@@ -51,6 +51,7 @@ import { CronOperatorInputError, type CronOperator } from "../automation/operato
 import { CRON_INSPECT_LIMITS, CRON_INSPECT_SECTIONS, type CronInspectSection } from "../automation/cron-inspect.js";
 import { MAX_DATE_MS } from "../automation/cron-schedule.js";
 import { LocalEventInputError, parseLocalEventInput, type NormalizedLocalEvent } from "../automation/events.js";
+import { SQL_QUERY_LIMITS } from "../history/sql-query.js";
 import {
   renderRestartDeferredMessage,
   renderRestartExpiredMessage,
@@ -492,6 +493,23 @@ class LocalConnection {
         throw new LocalRequestError("unavailable", "local event intake is unavailable on this host");
       }
       return emitEvent(event, this.scope.context);
+    },
+    dbQuery: async (raw) => {
+      const params = strictParams(raw, ["sql", "limit"]);
+      const sql = requireString(params, "sql", SQL_QUERY_LIMITS.maxSqlChars);
+      const limit = params.limit === undefined
+        ? undefined
+        : requireInteger(params, "limit", 1, SQL_QUERY_LIMITS.maxRows);
+      const dbQuery = this.options.gateway.dbQuery;
+      if (typeof dbQuery !== "function") {
+        throw new LocalRequestError("unavailable", "read-only SQL queries are unavailable on this host");
+      }
+      try {
+        return dbQuery(sql, limit);
+      } catch (error) {
+        if (error instanceof TypeError) throw new LocalRequestError("invalid", error.message);
+        throw new LocalRequestError("unavailable", "SQL query failed");
+      }
     },
     appPair: async (raw) => {
       const params = optionalParams(raw, ["label"]);

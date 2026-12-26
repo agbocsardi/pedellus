@@ -871,7 +871,7 @@ test("a gateway event pushes into the origin outbox once, dedupes its key and di
   );
   assert.equal(diag.status, "ready");
   assert.equal(diag.runTaskId, failTaskId);
-  assert.equal(diag.failure, "reported-failure");
+  assert.equal(diag.outcome, "reported-failure");
 
   // Legacy/raw fault error strings are sanitized before reaching cron show / operator views.
   await origin.commit(async (tx) => {

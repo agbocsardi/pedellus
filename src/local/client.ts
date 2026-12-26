@@ -25,6 +25,7 @@ import type { CronScheduleInput } from "../automation/cron.js";
 import type { CronDiagnosticResult, CronDiagnosticSelector } from "../automation/cron-diagnostics.js";
 import type { CronInspectOptions, CronJobInspectResult } from "../automation/cron-inspect.js";
 import type { LocalEventEmitResult, LocalEventInput } from "../automation/events.js";
+import type { StoreSqlResult } from "../history/sql-query.js";
 import type { AppDeviceListing, AppPairingCreated, AppPairingRefusal } from "../channels/app-state.js";
 import type {
   AppShortcutCreated,
@@ -94,6 +95,7 @@ export interface LocalOperatorClient {
    * created: the gateway decides which mapped chats and triggers the event reaches.
    */
   eventEmit(event: LocalEventInput, context: Context): Promise<LocalEventEmitResult>;
+  dbQuery(sql: string, limit: number | undefined, context: Context): Promise<StoreSqlResult>;
   /** Owner controls for the app channel: pairing, device listing and exact-label revocation. */
   appPair(label: string | undefined, context: Context): Promise<AppPairingResult>;
   appDevices(context: Context): Promise<readonly AppDeviceRow[]>;
@@ -561,6 +563,10 @@ class LocalGatewayConnection implements LocalAcpSessionClient {
 
   eventEmit(event: LocalEventInput, context: Context): Promise<LocalEventEmitResult> {
     return this.call("eventEmit", { event }, context);
+  }
+
+  dbQuery(sql: string, limit: number | undefined, context: Context): Promise<StoreSqlResult> {
+    return this.call("dbQuery", { sql, ...(limit === undefined ? {} : { limit }) }, context);
   }
 
   appPair(label: string | undefined, context: Context): Promise<AppPairingResult> {

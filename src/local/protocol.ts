@@ -10,7 +10,15 @@
 import type { Cursor } from "@earendil-works/pi-durable";
 import type { CronOperatorCancelOutcome, CronOperatorCreateOutcome, CronOperatorJob, CronOperatorListing, CronOperatorResumeOutcome } from "../automation/operator.js";
 import { CRON_OPERATOR_LIMITS } from "../automation/operator-types.js";
-import { CRON_DIAGNOSTIC_LIMITS, CRON_DIAGNOSTIC_REFUSALS, type CronDiagnosticResult, type CronDiagnosticSelector } from "../automation/cron-diagnostics.js";
+import {
+  CRON_DIAGNOSTIC_LIMITS,
+  CRON_DIAGNOSTIC_OUTCOMES,
+  CRON_DIAGNOSTIC_REFUSALS,
+  CRON_DIAGNOSTIC_TASK_STATUSES,
+  CRON_DIAGNOSTIC_TRANSCRIPT_SCOPES,
+  type CronDiagnosticResult,
+  type CronDiagnosticSelector,
+} from "../automation/cron-diagnostics.js";
 import {
   CRON_INSPECT_LIMITS,
   CRON_INSPECT_REFUSALS,
@@ -20,6 +28,7 @@ import {
   type CronJobInspectResult,
 } from "../automation/cron-inspect.js";
 import type { LocalEventEmitResult, LocalEventInput } from "../automation/events.js";
+import { SQL_QUERY_LIMITS, type StoreSqlResult } from "../history/sql-query.js";
 import { sanitizeTerminalText } from "../types/text.js";
 import { CRON_MAX_FIRES_LIMIT, MAX_DATE_MS, type CronSchedule } from "../automation/cron-schedule.js";
 import { CRON_GATE_FAILURE_CLASSES, type CronClassifyTree, type CronScheduleInput } from "../automation/cron.js";
@@ -206,6 +215,7 @@ export interface LocalProtocolMethods {
   cronCancel: { params: { readonly id: string }; result: CronOperatorCancelOutcome };
   cronResume: { params: { readonly id: string }; result: CronOperatorResumeOutcome };
   eventEmit: { params: { readonly event: LocalEventInput }; result: LocalEventEmitResult };
+  dbQuery: { params: { readonly sql: string; readonly limit?: number }; result: StoreSqlResult };
   appPair: {
     params: { readonly label?: string };
     result: AppPairingCreated | { readonly refused: AppPairingRefusal };
@@ -278,7 +288,7 @@ export type LocalResult<M extends LocalMethod> = LocalProtocolMethods[M]["result
 
 /** Requests served on the private socket without an attach; everything else needs one. */
 export const LOCAL_OPERATOR_METHODS = Object.freeze([
-  "cronList", "cronShow", "cronInspect", "cronDiagnose", "cronCreate", "cronCancel", "cronResume", "eventEmit",
+  "cronList", "cronShow", "cronInspect", "cronDiagnose", "cronCreate", "cronCancel", "cronResume", "eventEmit", "dbQuery",
   "appPair", "appDevices", "appRevoke", "appShortcutAdd", "appShortcutList", "appShortcutRevoke",
 ] as const satisfies readonly LocalMethod[]);
 
@@ -421,9 +431,6 @@ const nullErrorLine = nullable(errorLine);
 const taskStatus = oneOf(CRON_TASK_STATUSES);
 const jobStatus = oneOf(CRON_JOB_STATUSES);
 
-/** Every failure the producer itself reports for a failed run. */
-const CRON_DIAGNOSTIC_FAILURES = ["reported-failure", "execution-error", "failed", "faulted", "orphaned"] as const;
-
 /** Receipt prose is already sanitized by the producer: sanitizing it again must change nothing. */
 const sanitizedText = (maxChars: number): Decoder<string> => (value, what) => {
   if (typeof value !== "string" || value.length > maxChars || sanitizeTerminalText(value) !== value) unexpected(what);
@@ -443,14 +450,34 @@ const toolName: Decoder<string> = (value, what) => {
   return value;
 };
 
+const cronDiagnosticBlockType: Decoder<string> = (value, what) => {
+  if (typeof value !== "string" || !/^[A-Za-z_][A-Za-z0-9_-]{0,47}$/.test(value)) unexpected(what);
+  return value;
+};
+
 const cronDiagnosticReady = shape({
   jobId: jobIdText,
   runTaskId: integer(1),
   scheduledAtMs: placedAt,
   startedAtMs: cronTimestamp,
   finishedAtMs: cronTimestamp,
-  failure: oneOf(CRON_DIAGNOSTIC_FAILURES),
+  mode: oneOf(["background", "origin"] as const),
+  intent: oneOf(["message", "command", "notify", "digest"] as const),
+  taskStatus: oneOf(CRON_DIAGNOSTIC_TASK_STATUSES),
+  phase: nullable(cronDiagnosticBlockType),
+  outcome: oneOf(CRON_DIAGNOSTIC_OUTCOMES),
   reason: nullable(sanitizedSingleLine(CRON_DIAGNOSTIC_LIMITS.reasonChars)),
+  delivery: nullable(shape({
+    status: sanitizedSingleLine(64),
+    createdAtMs: cronTimestamp,
+    settledAtMs: cronTimestamp,
+  })),
+  transcriptScope: oneOf(CRON_DIAGNOSTIC_TRANSCRIPT_SCOPES),
+  answerShape: nullable(shape({
+    blockTypes: arrayOf(cronDiagnosticBlockType, 16),
+    textChars: integer(0),
+    stopReason: nullable(cronDiagnosticBlockType),
+  })),
   receipt: nullable(shape({ text: sanitizedText(CRON_DIAGNOSTIC_LIMITS.receiptChars), truncated: bool })),
   execution: nullable(shape({
     scannedEntries: integer(1, CRON_DIAGNOSTIC_LIMITS.entries),
@@ -767,6 +794,23 @@ function eventEmitResult(value: unknown): LocalEventEmitResult {
   };
 }
 
+function dbQueryResult(value: unknown): StoreSqlResult {
+  const what = "db query result";
+  const result = resultObject(value, what);
+  if (result.mode === "describe") {
+    const tables = arrayOf(shape({ name: nonEmpty, columns: arrayOf(nonEmpty) }))(result.tables, what);
+    return { mode: "describe", tables };
+  }
+  if (result.mode === "sql") {
+    const columns = arrayOf(str)(result.columns, what);
+    const rows = arrayOf((item, w) => resultObject(item, w), SQL_QUERY_LIMITS.maxRows)(result.rows, what);
+    const rowCount = integer(0, SQL_QUERY_LIMITS.maxRows)(result.rowCount, what);
+    const truncated = bool(result.truncated, what);
+    return { mode: "sql", columns, rows, rowCount, truncated };
+  }
+  unexpected(what);
+}
+
 /** The revoke reply: the one closed set of outcomes, or the call fails. */
 const revokeResult = (what: string) => {
   const check = shape({ result: oneOf(["revoked", "missing"] as const) });
@@ -878,6 +922,7 @@ export const LOCAL_RESULT_CHECKS: { readonly [M in LocalMethod]: (value: unknown
   cronCancel: (value: unknown) => cronCancelOutcome(value, "job result"),
   cronResume: (value: unknown) => cronResumeOutcome(value, "job result"),
   eventEmit: (value: unknown) => eventEmitResult(value),
+  dbQuery: (value: unknown) => dbQueryResult(value),
   appPair: (value: unknown) => {
     const what = "pairing result";
     const result = resultObject(value, what);

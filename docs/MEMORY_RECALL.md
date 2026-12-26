@@ -118,21 +118,25 @@ view. Page `complete` means that enumeration/read is exhausted; coverage has its
 own completeness and reports unreadable and undated sources separately from
 freshness.
 
-## Scoped read-only SQL (`target: "sql"`)
+## Scoped read-only SQL (`target: "sql"`) and full-store CLI (`pedellus db`)
 
 `memory_search({ target: "sql", query: "DESCRIBE" })` lists the available scoped views
-and sanitized sample rows. Passing a single read-only `SELECT` (or `WITH ... SELECT`)
-statement runs against an ephemeral `:memory:` SQLite connection with `nanobot-history-index.sqlite`
-attached read-only (`mode=ro`), `PRAGMA query_only = ON`, `enableDefensive(true)`, and a
-`setAuthorizer()` policy allowing only `SELECT`, reads through the scoped views, and pure
-read-only functions (blocking writes, `PRAGMA`, `ATTACH`, raw tables, `sqlite_master`, and
-`RECURSIVE` CTEs).
+(and, for foreground owner chats, the attached raw `durable.*` tables from `nanobot.sqlite`).
+Passing a single read-only `SELECT` (or `WITH ... SELECT`) statement runs against an ephemeral
+`:memory:` SQLite connection with `nanobot-history-index.sqlite` and `nanobot.sqlite` attached
+read-only (`mode=ro`), `PRAGMA query_only = ON`, `enableDefensive(true)`, and a `setAuthorizer()`
+policy allowing only `SELECT`, `json_each`/`json_tree`, pure read-only functions, mapped-chat
+views, and (for foreground owner chats) all raw tables in `durable` (blocking writes, DDL,
+`PRAGMA`, `ATTACH`, `LOAD_EXTENSION`, raw `hist` base tables, and `RECURSIVE` CTEs). Returned
+cells redact configured env-referenced secret values and high-confidence credential patterns.
 
 - **Mapped-chat views (all authorized callers):** `sessions`, `episodes`, `messages`, `tools`, `notes`
   (strictly filtered to the caller's mapped-chat / workspace scope; no raw `conversation_id`).
-- **Owner-only diagnostic views (foreground owner chats only, never workers or cron runs):**
-  `durable_tasks` and `durable_errors`, attached read-only (`mode=ro`) from Durable's SQLite
-  store for inspecting task, cron, subagent, and tool-result failures without blocking writes.
+- **Owner-only full-store read-only SQL (foreground owner chats and local owner CLI `pedellus db describe|query`, never workers or cron runs):**
+  `durable_tasks`, `durable_errors`, and direct read-only access to every table in `nanobot.sqlite`
+  (`durable.conversations`, `durable.entries`, `durable.tasks`, `durable.submissions`,
+  `durable.documents`, `durable.document_revisions`, `durable.record_ids`, `durable.durable_metadata`,
+  `durable.durable_schema`, `durable.sqlite_master`; or unqualified in `pedellus db query`).
 
 SQL results return `{ hits: [], complete, coverage, freshness, sql: { mode, columns?, rows?, rowCount?, truncated?, views?, diagnosticsEnabled } }`.
 

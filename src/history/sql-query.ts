@@ -63,8 +63,32 @@ const SAFE_FUNCTIONS = new Set([
   "date", "time", "datetime", "julianday", "unixepoch", "strftime", "timediff",
   // JSON (read-only)
   "json", "json_extract", "json_type", "json_valid", "json_array_length", "json_quote",
-  "json_array", "json_object", "json_group_array", "json_group_object",
+  "json_array", "json_object", "json_group_array", "json_group_object", "json_each", "json_tree",
 ]);
+
+const EPONYMOUS_READ_TABLES = new Set(["json_each", "json_tree"]);
+
+const CREDENTIAL_PATTERNS: readonly RegExp[] = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}\b/g,
+  /\b(?:sk-(?:proj-|ant-|or-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[A-Za-z0-9-]{16,})\b/g,
+];
+
+/** Scrub known configured secret values and high-confidence token patterns from returned text. */
+export function redactSqlSecrets(text: string, secretValues?: readonly string[]): string {
+  let out = text;
+  if (secretValues !== undefined) {
+    for (const secret of secretValues) {
+      if (secret.length >= 8 && out.includes(secret)) {
+        out = out.split(secret).join("[REDACTED]");
+      }
+    }
+  }
+  for (const pattern of CREDENTIAL_PATTERNS) {
+    out = out.replace(pattern, "[REDACTED]");
+  }
+  return out;
+}
 
 function sqliteReadOnlyUri(filePath: string): string {
   const url = pathToFileURL(filePath);
@@ -77,14 +101,15 @@ function tableExists(db: DatabaseSync, schema: string, name: string): boolean {
   return row?.ok === 1;
 }
 
-function sanitizeCell(value: unknown): unknown {
+function sanitizeCell(value: unknown, secretValues?: readonly string[]): unknown {
   if (value === null || value === undefined) return null;
   if (typeof value === "bigint") {
     const asNumber = Number(value);
     return Number.isSafeInteger(asNumber) ? asNumber : value.toString();
   }
   if (typeof value === "string") {
-    const clean = value.replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+    const redacted = redactSqlSecrets(value, secretValues);
+    const clean = redacted.replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
     return clean.length > SQL_QUERY_LIMITS.maxCellChars
       ? `${clean.slice(0, SQL_QUERY_LIMITS.maxCellChars - 1)}…`
       : clean;
@@ -93,9 +118,9 @@ function sanitizeCell(value: unknown): unknown {
   return value;
 }
 
-function sanitizeRow(raw: Record<string, unknown>): Record<string, unknown> {
+function sanitizeRow(raw: Record<string, unknown>, secretValues?: readonly string[]): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(raw)) out[k] = sanitizeCell(v);
+  for (const [k, v] of Object.entries(raw)) out[k] = sanitizeCell(v, secretValues);
   return out;
 }
 
@@ -150,6 +175,44 @@ export interface RunMemorySqlOptions {
   readonly limit?: number;
   readonly coverage: MemoryCoverage;
   readonly freshness: Readonly<Record<string, unknown>>;
+  readonly secretValues?: readonly string[];
+}
+
+export interface StoreSqlTableDescription {
+  readonly name: string;
+  readonly columns: readonly string[];
+}
+
+export interface StoreSqlResult {
+  readonly mode: "describe" | "sql";
+  readonly tables?: readonly StoreSqlTableDescription[];
+  readonly columns?: readonly string[];
+  readonly rows?: readonly Readonly<Record<string, unknown>>[];
+  readonly rowCount?: number;
+  readonly truncated?: boolean;
+}
+
+export interface RunStoreSqlOptions {
+  readonly durablePath: string;
+  readonly sql: string;
+  readonly limit?: number;
+  readonly secretValues?: readonly string[];
+}
+
+function readSchemaTables(db: DatabaseSync, schema: "main" | "durable"): StoreSqlTableDescription[] {
+  const rows = db.prepare(
+    `SELECT name FROM "${schema}".sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC`,
+  ).all() as { name?: unknown }[];
+  const tables: StoreSqlTableDescription[] = [];
+  for (const row of rows) {
+    if (typeof row.name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(row.name)) continue;
+    const cols = db.prepare(`PRAGMA "${schema}".table_info("${row.name}")`).all() as { name?: unknown }[];
+    tables.push({
+      name: row.name,
+      columns: cols.flatMap((c) => (typeof c.name === "string" ? [c.name] : [])),
+    });
+  }
+  return tables;
 }
 
 export function runMemorySqlQuery(options: RunMemorySqlOptions): MemorySqlResult {
@@ -296,16 +359,18 @@ export function runMemorySqlQuery(options: RunMemorySqlOptions): MemorySqlResult
 
     const allowedViews = new Set<string>(CHAT_VIEWS);
     let diagnosticsEnabled = false;
+    let durableTables: StoreSqlTableDescription[] = [];
     const canAttachDurable = options.scope.diagnosticsAllowed === true
       && options.durablePath !== undefined
       && options.durablePath !== ":memory:"
       && existsSync(options.durablePath);
     if (canAttachDurable) {
       db.prepare("ATTACH DATABASE ? AS durable").run(sqliteReadOnlyUri(options.durablePath!));
+      durableTables = readSchemaTables(db, "durable");
+      diagnosticsEnabled = true;
       const hasDurableTasks = tableExists(db, "durable", "tasks");
       const hasDurableEntries = tableExists(db, "durable", "entries");
       if (hasDurableTasks) {
-        diagnosticsEnabled = true;
         allowedViews.add("durable_tasks");
         allowedViews.add("durable_errors");
         db.exec(`
@@ -371,7 +436,7 @@ export function runMemorySqlQuery(options: RunMemorySqlOptions): MemorySqlResult
     const SQLITE_READ = SQLITE_CONST.SQLITE_READ ?? 20;
     const SQLITE_SELECT = SQLITE_CONST.SQLITE_SELECT ?? 21;
     const SQLITE_FUNCTION = SQLITE_CONST.SQLITE_FUNCTION ?? 31;
-    secured.setAuthorizer((action, arg1, arg2, _dbName, triggerOrView) => {
+    secured.setAuthorizer((action, arg1, arg2, dbName, triggerOrView) => {
       if (action === SQLITE_SELECT) return SQLITE_OK;
       if (action === SQLITE_FUNCTION) {
         return typeof arg2 === "string" && SAFE_FUNCTIONS.has(arg2.toLowerCase())
@@ -379,6 +444,13 @@ export function runMemorySqlQuery(options: RunMemorySqlOptions): MemorySqlResult
           : SQLITE_DENY;
       }
       if (action === SQLITE_READ) {
+        if (typeof arg1 === "string" && EPONYMOUS_READ_TABLES.has(arg1.toLowerCase())) {
+          return SQLITE_OK;
+        }
+        // Full-store read-only access to the attached Durable SQLite database for foreground owner chats.
+        if (diagnosticsEnabled && dbName === "durable") {
+          return SQLITE_OK;
+        }
         if (typeof triggerOrView === "string" && allowedViews.has(triggerOrView)) {
           return SQLITE_OK;
         }
@@ -422,18 +494,26 @@ export function runMemorySqlQuery(options: RunMemorySqlOptions): MemorySqlResult
         columns: ["path", "description", "heading_path", "section_index", "updated_at", "text"],
       },
       ...(diagnosticsEnabled ? [
-        {
-          name: "durable_tasks",
+        ...(allowedViews.has("durable_tasks") ? [
+          {
+            name: "durable_tasks",
+            scope: "owner-diagnostics" as const,
+            description: "Owner-only read-only view of Durable background/cron/worker tasks and status",
+            columns: ["id", "conversation_id", "session", "kind", "status", "background", "abort_requested", "error", "outcome", "created_at_ms", "updated_at_ms"],
+          },
+          {
+            name: "durable_errors",
+            scope: "owner-diagnostics" as const,
+            description: "Owner-only read-only view of failed/aborted Durable tasks and errored tool results",
+            columns: ["source", "id", "conversation_id", "session", "kind", "status", "error", "timestamp_ms"],
+          },
+        ] : []),
+        ...durableTables.map((table) => ({
+          name: `durable.${table.name}`,
           scope: "owner-diagnostics" as const,
-          description: "Owner-only read-only view of Durable background/cron/worker tasks and status",
-          columns: ["id", "conversation_id", "session", "kind", "status", "background", "abort_requested", "error", "outcome", "created_at_ms", "updated_at_ms"],
-        },
-        {
-          name: "durable_errors",
-          scope: "owner-diagnostics" as const,
-          description: "Owner-only read-only view of failed/aborted Durable tasks and errored tool results",
-          columns: ["source", "id", "conversation_id", "session", "kind", "status", "error", "timestamp_ms"],
-        },
+          description: `Raw read-only Durable event-store table (${table.name})`,
+          columns: table.columns,
+        })),
       ] : []),
     ];
 
@@ -443,8 +523,10 @@ export function runMemorySqlQuery(options: RunMemorySqlOptions): MemorySqlResult
           : meta.name === "episodes" ? "start_entry_id DESC"
           : meta.name === "messages" || meta.name === "tools" ? "entry_id DESC"
           : meta.name === "notes" ? "path ASC, section_index ASC"
-          : "id DESC";
-        const sample = (db.prepare(`SELECT * FROM ${meta.name} ORDER BY ${orderCol} LIMIT 2`).all() as Record<string, unknown>[]).map(sanitizeRow);
+          : meta.columns.includes("id") ? "id DESC"
+          : "rowid DESC";
+        const sample = (db.prepare(`SELECT * FROM ${meta.name} ORDER BY ${orderCol} LIMIT 2`).all() as Record<string, unknown>[])
+          .map((row) => sanitizeRow(row, options.secretValues));
         return { ...meta, sampleRows: sample };
       });
       return {
@@ -464,7 +546,7 @@ export function runMemorySqlQuery(options: RunMemorySqlOptions): MemorySqlResult
       throw new TypeError(`SQL query rejected: ${msg}`);
     }
     const truncated = rawRows.length > limit;
-    const visible = (truncated ? rawRows.slice(0, limit) : rawRows).map(sanitizeRow);
+    const visible = (truncated ? rawRows.slice(0, limit) : rawRows).map((row) => sanitizeRow(row, options.secretValues));
     const columns = visible.length > 0 ? Object.keys(visible[0]!) : [];
     return {
       mode: "sql",
@@ -475,6 +557,84 @@ export function runMemorySqlQuery(options: RunMemorySqlOptions): MemorySqlResult
       diagnosticsEnabled,
       coverage: options.coverage,
       freshness: options.freshness,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Full-store, engine-enforced read-only SQL query directly against `nanobot.sqlite` (as `main`).
+ * Used by the local owner CLI (`pedellus db query` / `pedellus db describe`).
+ */
+export function runStoreSqlQuery(options: RunStoreSqlOptions): StoreSqlResult {
+  const rawSql = options.sql.trim();
+  if (rawSql.length === 0 || rawSql.length > SQL_QUERY_LIMITS.maxSqlChars) {
+    throw new TypeError(`SQL query must be non-empty and at most ${SQL_QUERY_LIMITS.maxSqlChars} characters`);
+  }
+  const limit = Math.min(Math.max(1, options.limit ?? SQL_QUERY_LIMITS.defaultRows), SQL_QUERY_LIMITS.maxRows);
+  const isDescribe = /^describe\b/iu.test(rawSql);
+  const cleanedSql = stripTrailingSemicolon(rawSql);
+  if (!isDescribe) {
+    if (hasMultipleStatements(cleanedSql)) {
+      throw new TypeError("SQL query must contain a single SELECT statement");
+    }
+    if (!/^(?:select|with)\b/iu.test(cleanedSql)) {
+      throw new TypeError("SQL query must be a read-only SELECT (or WITH ... SELECT) statement, or DESCRIBE");
+    }
+  }
+  if (options.durablePath === ":memory:" || !existsSync(options.durablePath)) {
+    throw new TypeError("Durable SQLite store is unavailable for read-only SQL queries");
+  }
+
+  const db = new DatabaseSync(sqliteReadOnlyUri(options.durablePath));
+  try {
+    const tables = isDescribe ? readSchemaTables(db, "main") : [];
+    db.exec("PRAGMA query_only = ON");
+    const secured = db as AuthorizerDatabaseSync;
+    if (typeof secured.setAuthorizer !== "function") {
+      throw new Error("SQLite authorizer is unavailable on this Node runtime; refusing SQL query");
+    }
+    secured.enableDefensive?.(true);
+    const SQLITE_OK = SQLITE_CONST.SQLITE_OK ?? 0;
+    const SQLITE_DENY = SQLITE_CONST.SQLITE_DENY ?? 1;
+    const SQLITE_READ = SQLITE_CONST.SQLITE_READ ?? 20;
+    const SQLITE_SELECT = SQLITE_CONST.SQLITE_SELECT ?? 21;
+    const SQLITE_FUNCTION = SQLITE_CONST.SQLITE_FUNCTION ?? 31;
+    secured.setAuthorizer((action, arg1, arg2, dbName) => {
+      if (action === SQLITE_SELECT) return SQLITE_OK;
+      if (action === SQLITE_FUNCTION) {
+        return typeof arg2 === "string" && SAFE_FUNCTIONS.has(arg2.toLowerCase())
+          ? SQLITE_OK
+          : SQLITE_DENY;
+      }
+      if (action === SQLITE_READ) {
+        if (dbName === "main") return SQLITE_OK;
+        if (typeof arg1 === "string" && EPONYMOUS_READ_TABLES.has(arg1.toLowerCase())) return SQLITE_OK;
+        return SQLITE_DENY;
+      }
+      return SQLITE_DENY;
+    });
+
+    if (isDescribe) {
+      return { mode: "describe", tables };
+    }
+    let rawRows: Record<string, unknown>[];
+    try {
+      rawRows = db.prepare(`SELECT * FROM (${cleanedSql}) LIMIT ?`).all(limit + 1) as Record<string, unknown>[];
+    } catch (cause) {
+      const msg = cause instanceof Error ? cause.message : "SQL query failed";
+      throw new TypeError(`SQL query rejected: ${msg}`);
+    }
+    const truncated = rawRows.length > limit;
+    const visible = (truncated ? rawRows.slice(0, limit) : rawRows).map((row) => sanitizeRow(row, options.secretValues));
+    const columns = visible.length > 0 ? Object.keys(visible[0]!) : [];
+    return {
+      mode: "sql",
+      columns,
+      rows: visible,
+      rowCount: visible.length,
+      truncated,
     };
   } finally {
     db.close();

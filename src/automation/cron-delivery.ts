@@ -128,7 +128,9 @@ export function cronOutcomeNotice(
     ? new Date(scheduledAtMs).toISOString()
     : String(scheduledAtMs);
   if (kind === "empty") {
-    return `Scheduled job ${jobId} finished its occurrence at ${at} without an answer. Ask me to list scheduled jobs to inspect it.`;
+    return options?.diagnosable === false
+      ? `Scheduled job ${jobId} finished its occurrence at ${at} without an answer. Ask me to list scheduled jobs to inspect it.`
+      : `Scheduled job ${jobId} finished its occurrence at ${at} without an answer. Ask me to list scheduled jobs to inspect it, or run \`pedellus cron diagnose ${jobId} --at ${at}\` to inspect this occurrence.`;
   }
   return options?.diagnosable === false
     ? `Scheduled job ${jobId} did not complete its occurrence at ${at}. Ask me to list scheduled jobs for its status.`

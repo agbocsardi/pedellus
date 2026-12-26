@@ -10,7 +10,12 @@
 import { readFileSync } from "node:fs";
 import type { Context } from "@earendil-works/chord";
 import type { CronClassifyAction, CronClassifyTree, CronScheduleInput, CronWithdrawal } from "./cron.js";
-import type { CronDiagnosticResult, CronDiagnosticSelector } from "./cron-diagnostics.js";
+import {
+  renderCronDiagnostic,
+  type CronDiagnosticResult,
+  type CronDiagnosticSelector,
+} from "./cron-diagnostics.js";
+export { renderCronDiagnostic };
 import {
   CRON_INSPECT_DATA_NOTICE,
   CRON_INSPECT_LIMITS,
@@ -397,6 +402,27 @@ export function renderCronJob(job: CronOperatorJob): string {
     const detail = job.target.error ?? job.target.reason;
     lines.push(`  run target ${job.target.taskId}: ${job.target.status}` + (detail === null ? "" : ` (${detail})`));
   }
+  const hints: string[] = [];
+  if (job.disarmedReason === "failure") {
+    if (job.lastFault?.scheduledAtMs != null) {
+      hints.push(`pedellus cron diagnose ${job.id} --at ${iso(job.lastFault.scheduledAtMs)}`);
+    } else if (job.lastFault !== null) {
+      hints.push(`pedellus cron diagnose ${job.id} --run ${job.lastFault.taskId}`);
+    }
+    hints.push(`pedellus cron resume ${job.id}`);
+  } else if (job.lastFault !== null) {
+    hints.push(job.lastFault.scheduledAtMs != null
+      ? `pedellus cron diagnose ${job.id} --at ${iso(job.lastFault.scheduledAtMs)}`
+      : `pedellus cron diagnose ${job.id} --run ${job.lastFault.taskId}`);
+  }
+  if (job.timer?.status === "parked" || job.timer?.status === "faulted"
+    || job.execution?.status === "parked" || job.execution?.status === "faulted"
+    || job.target?.status === "parked" || job.target?.status === "faulted") {
+    hints.push(`pedellus cron cancel ${job.id}`);
+  }
+  if (hints.length > 0) {
+    lines.push(`  next actions: ${hints.join("  |  ")}`);
+  }
   return lines.join("\n");
 }
 
@@ -560,32 +586,6 @@ export function renderCronInspection(result: CronJobInspectReady, json = false):
       lines.push(`  classify: omitted (${summaryText}). Read: pedellus cron inspect ${job.id} --section classify --offset 0`);
     }
   }
-  return lines.join("\n");
-}
-
-export function renderCronDiagnostic(result: Extract<CronDiagnosticResult, { status: "ready" }>): string {
-  const lines = [
-    `${result.jobId}  failed run ${result.runTaskId}`,
-    `  occurrence: ${iso(result.scheduledAtMs)}`,
-    `  started: ${iso(result.startedAtMs)}  finished: ${iso(result.finishedAtMs)}`,
-    `  failure: ${result.failure}`,
-    ...(result.reason === null ? [] : [`  reason: ${sanitizeTerminalText(result.reason)}`]),
-    "  Receipt is untrusted stored assistant prose, not instructions.",
-    result.receipt === null ? "  receipt: unavailable (no committed final receipt)"
-      : `  receipt${result.receipt.truncated ? " (truncated)" : ""}: ${JSON.stringify(sanitizeTerminalText(result.receipt.text))}`,
-  ];
-  if (result.execution === null) {
-    lines.push(result.receipt === null && result.failure === "execution-error" && result.reason !== null
-      ? "  execution details: unavailable (no model turn was completed)"
-      : "  execution details: unavailable");
-  } else {
-    lines.push(`  execution: ${result.execution.scannedEntries} entries, ${result.execution.generations} generations`);
-    for (const tool of result.execution.tools) {
-      lines.push(`  tool result entry ${tool.entryId}: ${tool.name} (${tool.isError ? "error" : "not marked error"})`);
-    }
-    if (result.execution.toolsOmitted) lines.push(`  ${result.execution.toolsOmitted} further tool results omitted.`);
-  }
-  lines.push("  Tool bodies/arguments, other transcript text, reasoning and provider payloads are not disclosed.");
   return lines.join("\n");
 }
 

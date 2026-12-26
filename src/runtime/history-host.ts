@@ -107,6 +107,7 @@ export interface HistoryHostOptions {
   readonly context: Context;
   readonly now: () => number;
   readonly dbPath: string;
+  readonly secretValues?: readonly string[];
   readonly workspace: string;
   readonly memoryFiles: readonly string[];
   readonly historyEnabled: boolean;
@@ -426,6 +427,7 @@ export async function openHistoryHost(options: HistoryHostOptions, parts: Histor
         scope,
         sql,
         ...(limit === undefined ? {} : { limit }),
+        ...(options.secretValues === undefined ? {} : { secretValues: options.secretValues }),
         coverage: {
           complete: sync.coverage.complete,
           unreadable: sync.coverage.malformedEntries + sync.coverage.malformedMessages,

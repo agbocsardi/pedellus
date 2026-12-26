@@ -31,7 +31,7 @@ const DEFAULT_CONFIG_FILE = "~/.pedellus/config.json";
 
 /** The one sentence the usage block adds after its synopses, because it is the only configuration default. */
 const DEFAULT_CONFIG_NOTE =
-  `Without --config, init, gateway, agent, acp, login, logout, models, recovery, cron, event, app and doctor use ${DEFAULT_CONFIG_FILE}.`;
+  `Without --config, init, gateway, agent, acp, login, logout, models, recovery, cron, event, db, app and doctor use ${DEFAULT_CONFIG_FILE}.`;
 
 const CONFIG_OPTION: HelpOption = {
   flags: "--config <path>",
@@ -224,6 +224,24 @@ export const COMMANDS: readonly CommandHelp[] = [
     examples: [
       "pedellus event emit --source ci --key run-1 --payload \"all green\"",
       "git log -1 --format=%B | pedellus event emit --source git --key HEAD --payload-stdin",
+    ],
+  },
+  {
+    name: "db",
+    synopsis: "pedellus db (describe | query <sql> [--limit <n>]) [--json] [--config <path>]",
+    summary: "Run engine-enforced read-only SQL against the full Durable event store",
+    options: [
+      CONFIG_OPTION,
+      { flags: "--limit <n>", text: "Maximum rows returned (default 50, max 200)." },
+      { flags: "--json", text: "Print structured JSON output." },
+    ],
+    details: [
+      "Runs through the running gateway over the private socket with SQLite mode=ro, PRAGMA query_only=ON, and setAuthorizer.",
+      "All tables in nanobot.sqlite are readable; writes, DDL, PRAGMA, ATTACH and recursive CTEs are denied at compile time.",
+    ],
+    examples: [
+      "pedellus db describe",
+      "pedellus db query \"SELECT id, kind, status FROM tasks ORDER BY id DESC LIMIT 10\"",
     ],
   },
   {
