@@ -208,7 +208,7 @@ const TRUSTED_CONFIG_FIELDS = new Set([
   "workspace", "dataDir", "extraAllowedDirs", "model", "allowedModels", "modelPresets", "modelPreset",
   "classifierModel", "toolAllowlist", "toolSandbox", "bwrapPath", "toolTimeoutSeconds", "followUpMode",
   "restrictToWorkspace", "thinkingLevel",
-  "toolClassifier", "toolClassifier.enabled", "toolClassifier.timeoutSeconds", "toolClassifier.approvalTtlSeconds",
+  "toolClassifier", "toolClassifier.enabled", "toolClassifier.scope", "toolClassifier.timeoutSeconds", "toolClassifier.approvalTtlSeconds",
   "toolClassifier.includeTools", "toolClassifier.excludeTools",
   "workspaceContext", "workspaceContext.memoryFiles", "workspaceContext.memory", "workspaceContext.memoryManifest", "workspaceContext.skills",
   "workspaceContext.skills.builtinSkillsRoot", "workspaceContext.skills.disabledSkills",

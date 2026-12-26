@@ -48,6 +48,7 @@ import { memoryDigestCurationTools } from "../history/memory-digest.js";
 import { isChatSessionKey } from "../history/scope.js";
 import type { McpAdmin, McpIntegration } from "../mcp/index.js";
 import type { SessionMcpManager } from "../acp/session-mcp.js";
+import type { ToolClassifierScope } from "../types/config.js";
 import { MEMORY_TOOL_NAMES } from "../types/tool-names.js";
 
 import { ConfigToolCaptureDoc, validCapturedToolNames, verifyCapturedTool } from "../tools/config-authority.js";
@@ -288,7 +289,7 @@ export interface AuthorityCapabilities {
   readonly acpProjectContext?: Extension;
   readonly digestScope: Extension;
   /** Optional classifier-based tool-call safety gate; always selected last so authority hooks run first. */
-  readonly toolClassifier?: Extension;
+  readonly toolClassifier?: { readonly extension: Extension; readonly scope: ToolClassifierScope };
   /** Late-bound: created after this policy, or replaced by a live MCP change. */
   readonly live: {
     readonly mcp: () => McpIntegration | undefined;
@@ -546,8 +547,16 @@ export function createAuthorityPolicy(options: AuthorityOptions) {
     const worker = live.worker();
     if (worker !== undefined && chat && registry.isWorkerSpawner(id)) selected.push(worker.extension);
     // Tool-call safety classification always runs last, after every authority and scope hook,
-    // so unauthorized tool calls are rejected before spending a classifier request.
-    if (caps.toolClassifier !== undefined) selected.push(caps.toolClassifier);
+    // so unauthorized tool calls are rejected before spending a classifier request. Under the
+    // default `"unattended"` scope, owner-spawned workers and memory digests skip classification;
+    // scheduled runs are always classified and chats self-gate on untrusted triggers (inbound email).
+    if (caps.toolClassifier !== undefined) {
+      const selectClassifier =
+        caps.toolClassifier.scope === "all"
+        || role?.kind === "scheduledRun"
+        || chat;
+      if (selectClassifier) selected.push(caps.toolClassifier.extension);
+    }
     return { extensions: selected };
   };
 

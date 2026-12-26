@@ -334,10 +334,17 @@ function toolClassifierConfig(value: unknown): ToolClassifierConfig {
   const raw = object(value, "toolClassifier");
   rejectUnknownKeys(
     raw,
-    ["enabled", "timeoutSeconds", "approvalTtlSeconds", "includeTools", "excludeTools"],
+    ["enabled", "scope", "timeoutSeconds", "approvalTtlSeconds", "includeTools", "excludeTools"],
     "toolClassifier",
   );
   if (typeof raw.enabled !== "boolean") throw new Error("toolClassifier.enabled must be a boolean");
+  let scope = TOOL_CLASSIFIER_DEFAULTS.scope;
+  if (raw.scope !== undefined) {
+    if (raw.scope !== "unattended" && raw.scope !== "all") {
+      throw new Error('toolClassifier.scope must be "unattended" or "all"');
+    }
+    scope = raw.scope;
+  }
   let timeoutSeconds = TOOL_CLASSIFIER_DEFAULTS.timeoutSeconds;
   if (raw.timeoutSeconds !== undefined) {
     if (typeof raw.timeoutSeconds !== "number" || !Number.isSafeInteger(raw.timeoutSeconds)
@@ -376,6 +383,7 @@ function toolClassifierConfig(value: unknown): ToolClassifierConfig {
   }
   return Object.freeze({
     enabled: raw.enabled,
+    scope,
     timeoutSeconds,
     approvalTtlSeconds,
     ...(includeTools === undefined ? {} : { includeTools }),

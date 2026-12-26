@@ -11,15 +11,16 @@ workspace import/admission, daemon, launch-intent or workspace lifecycle.
   [`DIRECT_BWRAP.md`](./DIRECT_BWRAP.md).
 
 `src/execution/policy.ts` is the shared execution policy for both: the ported
-shell deny patterns (`DEFAULT_SHELL_DENY_PATTERNS`, omitted only when the host
-enables `toolClassifier` covering `bash` via `disableDefaultDenyPatterns: true`,
-while keeping any explicit caller `denyPatterns` and keeping defaults active
-whenever `bash` is excluded), the environment allowlist, the Python
-timeout rules, shell command/allowlist/path filtering, and the filesystem
-containment check. `protectedRoots` (`dataDir`), `restrictToWorkspace`,
-`extraAllowedDirs`, the environment allowlist and timeout caps remain strictly
-enforced whether `DEFAULT_SHELL_DENY_PATTERNS` is active or replaced by the
-tool-call safety classifier ([`TOOLS.md`](./TOOLS.md#classifier-tool-call-safety-gate)).
+shell deny patterns (`DEFAULT_SHELL_DENY_PATTERNS`, omitted on interactive
+foreground chats and owner-spawned workers unless `toolClassifier` is enabled
+with `bash` excluded, retained on unattended `scheduledRun` model turns when
+`toolClassifier` is disabled or excludes `bash`, and always retained on direct
+cron `command`/`check` shells), the environment allowlist, the Python timeout rules, shell command/allowlist/path filtering,
+and the filesystem containment check. `protectedRoots` (`dataDir`),
+`restrictToWorkspace`, `extraAllowedDirs`, the environment allowlist and
+timeout caps remain strictly enforced whether `DEFAULT_SHELL_DENY_PATTERNS` is
+active or replaced by the tool-call safety classifier
+([`TOOLS.md`](./TOOLS.md#classifier-tool-call-safety-gate)).
 `src/execution/host.ts` imports it, and the optional Bubblewrap shell reuses that
 same policy and the direct-workspace argv builder rather than a second policy.
 

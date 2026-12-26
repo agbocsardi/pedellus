@@ -1,4 +1,4 @@
-import type { ModelReference } from "../types/config.js";
+import type { ModelReference, ToolClassifierScope } from "../types/config.js";
 /**
  * Classifier-based tool-call safety gate (`allow` / `ask` / `reject`).
  *
@@ -30,6 +30,7 @@ import {
   UserEntry,
   defineExtension,
   hook,
+  type ConversationId,
   type Extension,
   type HookApi,
   type JsonObject,
@@ -134,7 +135,7 @@ const READ_ONLY_TOOLS = new Set<string>([
   APP_TOOL_NAME,
   TELEGRAM_TOOL_NAME,
   EMAIL_TOOL_NAME,
-  // Bounded background delegation; every mutating call inside a worker still hits this classifier hook.
+  // Bounded background delegation (non-exempt on untrusted-trigger turns; inner calls classified under `scope: "all"`).
   WORKER_TOOL_NAME,
 ]);
 
@@ -230,6 +231,7 @@ function matchCompiledToolRules(
   compiled: CompiledToolRules,
   name: string,
   args: Readonly<Record<string, unknown>>,
+  tainted = false,
 ): boolean {
   // Never classify the internal Code Mode classifier tool; doing so would recurse indefinitely.
   if (name === CLASSIFIER_MODEL_TOOL_NAME) return false;
@@ -252,7 +254,18 @@ function matchCompiledToolRules(
     if (compiled.excludeAllMcp) return false;
   }
 
-  // 4. Built-in default: classify everything except vetted read-only tools/actions.
+  // 4. On untrusted-trigger turns (e.g. inbound email), never exempt worker spawning or mutating
+  // cron creation so untrusted data cannot elevate into an unclassified background worker or
+  // persistent schedule.
+  if (tainted) {
+    if (name === WORKER_TOOL_NAME) return true;
+    if (name === CRON_TOOL_NAME) {
+      const action = typeof args.action === "string" ? args.action : "";
+      if (!READ_ONLY_ACTIONS[CRON_TOOL_NAME]!.has(action)) return true;
+    }
+  }
+
+  // 5. Built-in default: classify everything except vetted read-only tools/actions.
   return !isExemptReadOnlyToolCall(name, args);
 }
 
@@ -642,6 +655,41 @@ async function readRecentConversation(api: HookApi, context: Context): Promise<J
   return undefined;
 }
 
+const TURN_TRIGGER_ENTRY_KINDS = new Set<string>([
+  UserEntry.kind,
+  EMAIL_INBOUND_ENTRY_KIND,
+  CRON_INPUT_ENTRY_KIND,
+]);
+
+/**
+ * True when the current turn's latest triggering entry came from an untrusted source (an inbound
+ * email or cron payload) rather than a direct owner message. Fails closed (`true`) if the
+ * transcript cannot be read or the scan cap is reached before finding a triggering entry.
+ */
+async function isUntrustedTriggeredTurn(api: HookApi, context: Context): Promise<boolean> {
+  try {
+    let scanned = 0;
+    let cursor = undefined;
+    while (scanned < ARGUMENT_LIMITS.recentMessagesScanMax) {
+      const pageLimit = Math.min(ARGUMENT_LIMITS.recentMessagesScan, ARGUMENT_LIMITS.recentMessagesScanMax - scanned);
+      const page = await api.entries({ order: "descending" }, pageLimit, cursor, context);
+      if (page.items.length === 0) return true;
+      scanned += page.items.length;
+      for (const entry of page.items) {
+        if (!TURN_TRIGGER_ENTRY_KINDS.has(entry.kind)) continue;
+        if (entry.kind === EMAIL_INBOUND_ENTRY_KIND || entry.kind === CRON_INPUT_ENTRY_KIND) return true;
+        return readEmailInboundOwnerNote(entry.data).isInboundEmail;
+      }
+      if (page.next === undefined) return true;
+      cursor = page.next;
+    }
+    // Reached scan cap without finding the triggering entry: fail closed.
+    return true;
+  } catch {
+    return true;
+  }
+}
+
 export interface ToolClassifierExtensionOptions extends ToolClassifierToolRules {
   /** The one configured classifier model (`classifierModel`). */
   readonly classifier: ModelReference;
@@ -655,6 +703,10 @@ export interface ToolClassifierExtensionOptions extends ToolClassifierToolRules 
   readonly codeModeTimeoutMs?: number;
   /** Whether workspace restriction is active (context hint only, never a host path). */
   readonly restrictToWorkspace: boolean;
+  /** Classification scope (`"unattended"` default vs `"all"`). */
+  readonly scope?: ToolClassifierScope;
+  /** True when `conversationId` is an authenticated foreground chat (not a scheduled run/worker/digest). */
+  readonly isChat?: (conversationId: ConversationId) => boolean;
 }
 
 /** Bound a nested Code Mode call's approval wait against the outer script deadline. */
@@ -671,12 +723,23 @@ export function effectiveApprovalTtlMs(
 export function createToolClassifierExtension(options: ToolClassifierExtensionOptions): Extension {
   const codeModeTimeoutMs = options.codeModeTimeoutMs ?? CODEMODE_BUDGETS.timeoutMs;
   const compiledRules = compileToolRules(options);
+  const scope: ToolClassifierScope = options.scope ?? "unattended";
 
   return defineExtension({
     name: "nanobot-tool-classifier",
     hooks: [hook(ToolTask, {
       async beforeTool(call, api, context) {
-        if (!matchCompiledToolRules(compiledRules, call.name, call.arguments)) return undefined;
+        const isChat = options.isChat?.(api.conversationId) ?? false;
+        let tainted = false;
+        if (isChat) {
+          if (scope === "unattended") {
+            tainted = await isUntrustedTriggeredTurn(api, context);
+            if (!tainted) return undefined;
+          } else if (call.name === WORKER_TOOL_NAME || call.name === CRON_TOOL_NAME) {
+            tainted = await isUntrustedTriggeredTurn(api, context);
+          }
+        }
+        if (!matchCompiledToolRules(compiledRules, call.name, call.arguments, tainted)) return undefined;
 
         const nested = call.parent !== undefined;
         const model = api.models.getModelOfType("classifier", options.classifier.provider, options.classifier.modelId);
