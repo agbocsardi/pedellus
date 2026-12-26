@@ -9,6 +9,7 @@ import {
   type ActivityEvent, type CommandInfo, type DurableEvent, type LoginEvent, type ModelEvent, type ModelFailureReason, type PresetInfo,
   type Reaction, type StatusEvent, type ThreadId, type ThreadInfo, type ThreadOrigin,
 } from "./protocol";
+import { looksLikeOAuthCallback } from "./oauth-callback";
 import { withoutSpeechTags } from "./speech-tags";
 
 export type { Outgoing, OutgoingState, PendingFile, PushState, ThreadCreate } from "./db";
@@ -1121,6 +1122,9 @@ export class Store {
   async createOutgoing(thread: ThreadId, text: string, retryKey?: string,
     picked: NewAttachment[] = []): Promise<Outgoing | undefined> {
     if (!this.db) throw new Error("IndexedDB unavailable");
+    // A pasted sign-in callback is never persisted, with or without files: the UI sends it
+    // directly on the live stream and the gateway consumes it before admission.
+    if (looksLikeOAuthCallback(text)) return undefined;
     const tx = this.db.transaction(["outbox", "files", "events"], "readwrite");
     const old = retryKey ? await tx.objectStore("outbox").get(retryKey) : undefined;
     if (retryKey) {

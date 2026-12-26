@@ -241,6 +241,9 @@ once when it finishes, if the reader was pinned.
   resumed.
 - Sends are idempotent by `key`; queued rows and their uploaded blobs survive a
   reload, and every pending/sent row is re-sent with the same key on reconnect.
+- A callback-shaped pasted MCP callback is never persisted: it is sent directly on
+  the live stream with a fresh key and no outbox row, never combined with files,
+  and never retried. Composer drafts stay memory-only.
 - Uploads run before the send they belong to, retry with backoff on
   rate-limit/network errors, and fail honestly (with a note) when the gateway
   refuses them. A file picked in the composer and its queued send share one
@@ -325,9 +328,11 @@ checkpoint are ever dropped, oldest first, so each thread keeps its newest
 and superseded `thread` snapshots go too. Records that fail validation on load
 are skipped, not shown.
 
-Never persisted: MCP login URLs (memory only, dropped on reload, expiry or the
-outcome notice), `activity` steps, `status`, `model`, `preview` text, upload
-retry timers, and every per-turn scratch list. The store is a cache:
+Never persisted: pasted MCP callback text (sent directly on the live stream,
+never in the outbox), MCP login URLs (memory only, dropped on reload, expiry or
+the outcome notice), `activity` steps, `status`, `model`, `preview` text, upload
+retry timers, and every per-turn scratch list. Composer drafts live only in
+component state. The store is a cache:
 iOS may evict web storage, and losing it means a full replay, nothing more.
 
 ## Security model

@@ -5,6 +5,7 @@ import {
 import { lengthText } from "./Attachments";
 import { canRun, FINE_POINTER, SLASH, type CommandState } from "./chat-shared";
 import type { Connection } from "./conn";
+import { callbackDraftAction, callbackSendResult } from "./oauth-callback";
 import { LIMITS, type CommandInfo, type ThreadInfo } from "./protocol";
 import { canRecord } from "./recorder";
 import type { NewAttachment, Store } from "./store";
@@ -158,11 +159,35 @@ export function Composer({
     }
     const t = text.trim();
     if ((!t && !files.length) || t.length > LIMITS.sendTextChars) return;
+    const callback = callbackDraftAction(t, files.length > 0);
+    if (callback) {
+      if (callback.kind === "refuse") {
+        setError(callback.notice);
+        return;
+      }
+      await sendCallback(t);
+      return;
+    }
     if (!canSendFiles) {
       setError("Remove the files that could not be uploaded, then send.");
       return;
     }
     await queueMessage(t, undefined, files);
+  }
+
+  /** A pasted sign-in callback goes straight through the live stream: never into the outbox. */
+  async function sendCallback(value: string) {
+    if (saving.current || !store.canWrite(thread)) return;
+    saving.current = true;
+    setError("");
+    pinned.current = true;
+    try {
+      const { clear, notice } = callbackSendResult(await conn.sendCallback(thread, value));
+      if (notice) setError(notice);
+      if (clear) setDrafts((prev) => prev[thread]?.trim() === value ? { ...prev, [thread]: "" } : prev);
+    } finally {
+      saving.current = false;
+    }
   }
 
   async function queueMessage(value: string, retryKey?: string, attach?: Pick[]) {

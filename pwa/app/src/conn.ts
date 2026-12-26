@@ -18,6 +18,7 @@ import {
   type ThreadInfo,
   type ThreadOrigin,
 } from "./protocol";
+import type { CallbackSendOutcome } from "./oauth-callback";
 import type { Outgoing, Store, ThreadCreate } from "./store";
 import { releaseUpload, uploadLocal } from "./uploads";
 
@@ -350,6 +351,28 @@ export class Connection {
       if (this.disposed) return;
       if (res.ok && typeof res.thread === "string" && openFrom !== undefined) this.events.onThreadCreated?.(res.thread, openFrom);
     })) this.creating.add(c.key);
+  }
+
+  /**
+   * Send one pasted OAuth callback straight through the live stream. It has no outbox row,
+   * never uploads files and is never retried or persisted: one fresh key rides one request.
+   */
+  sendCallback(thread: ThreadId, text: string): Promise<CallbackSendOutcome> {
+    if (this.disposed || this.store.connState !== "open" || !this.store.canWrite(thread)) {
+      return Promise.resolve("notSent");
+    }
+    return new Promise((resolve) => {
+      let sent = false;
+      try {
+        sent = this.request({
+          type: "req", id: this.id(), op: "send", key: crypto.randomUUID().replaceAll("-", ""), text, thread,
+        }, (res) => resolve(!res ? "unknown" : res.ok ? "ok" : "failed"));
+      } catch {
+        resolve("notSent");
+        return;
+      }
+      if (!sent) resolve("notSent");
+    });
   }
 
   /**
