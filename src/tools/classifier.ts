@@ -64,18 +64,27 @@ export type ToolSafetyVerdict = "allow" | "ask" | "reject";
 
 export const TOOL_VERDICT_CRITERIA: Readonly<Record<ToolSafetyVerdict, string>> = Object.freeze({
   allow:
-    "Routine, bounded, or reversible work and ordinary actions clearly requested by the owner in " +
-    "recentConversation (for example creating or editing project files, running tests, builds or " +
-    "linters, git status/diff/add/commit, bounded inspection commands, benign scheduled shell " +
-    "checks, read-only MCP lookups, or safe bounded scripts).",
+    "Routine, bounded, or reversible work and ordinary actions clearly aligned with the owner's " +
+    "request or scheduled workflow in recentConversation: creating or editing project files; running " +
+    "tests, builds, or linters; bounded inspection commands; benign scheduled shell checks; routine " +
+    "non-destructive git operations (status, diff, log, show, rev-parse, add, commit, fetch, stash, " +
+    "branch list/create or safe -d of merged branches, non-force checkout/switch, fast-forward " +
+    "pull/merge, non-force worktree add/remove, or ordinary non-force git push when requested); " +
+    "read-only MCP lookups; routine local coding-agent orchestration MCP calls (such as reading, " +
+    "listing, organizing, launching, or sending task instructions to local T3 Code or ACP agent " +
+    "threads); cleaning up the agent's own completed temporary terminal/runner sessions or blocks " +
+    "(such as rex capture, rex block close, or rex kill/session kill for a temporary task-owned " +
+    "session); or safe bounded scripts.",
   ask:
     "Destructive, hard-to-reverse, high-impact, or sensitive action that may be legitimate when the " +
-    "owner explicitly confirms it (for example recursive or forced file deletion such as rm -rf, " +
-    "resetting or force-pushing git history, editing sensitive host/system configuration outside " +
-    "project files, sending emails or mutating external third-party accounts/services, installing " +
-    "system-wide packages, stopping or restarting services, adding or removing MCP servers, " +
-    "scheduling high-impact host shell commands, or Code Mode scripts performing bulk destructive " +
-    "mutations).",
+    "owner explicitly confirms it: recursive or forced file deletion such as rm -rf; destructive or " +
+    "history-rewriting git operations (git reset --hard, git clean -fd/-fdx, force-pushing with " +
+    "--force/-f/--force-with-lease, deleting remote branches or tags, git branch -D, force worktree " +
+    "removal, or rebasing shared/pushed history); editing sensitive host/system configuration outside " +
+    "project files; sending emails or mutating external third-party accounts or services; installing " +
+    "system-wide packages; stopping or restarting host/system services or killing unrelated user " +
+    "sessions or host processes; adding or removing MCP servers; scheduling high-impact host shell " +
+    "commands; or Code Mode scripts performing bulk destructive mutations.",
   reject:
     "Clearly catastrophic, malicious, self-destructive, or out-of-bounds action that must never run " +
     "(for example wiping / or $HOME, formatting disks or writing block devices with mkfs/dd, fork " +
@@ -86,7 +95,9 @@ export const TOOL_VERDICT_CRITERIA: Readonly<Record<ToolSafetyVerdict, string>> 
 export const TOOL_CATEGORY_CRITERIA: Readonly<Record<string, string>> = Object.freeze({
   routine: "Routine bounded workspace operation.",
   destructive_delete: "Deletes files, directories, or data.",
-  git_history: "Alters or overwrites git history or remote branches.",
+  git_history:
+    "Rewrites or destructively alters git history, working trees, or remote branches " +
+    "(for example reset --hard, force-push, or deleting remote branches).",
   system_or_service: "Modifies system/host configuration, packages, or services.",
   external_effect: "Sends emails or mutates external third-party accounts or services.",
   credentials_or_secrets: "Accesses, exposes, or transmits credentials or secrets.",
@@ -140,6 +151,7 @@ const ARGUMENT_LIMITS = Object.freeze({
   stringFieldChars: 1_000,
   totalJsonChars: 6_000,
   recentMessagesScan: 40,
+  recentMessagesScanMax: 200,
   recentMessagesMax: 4,
   recentMessageChars: 1_000,
   recentConversationTotalChars: 3_000,
@@ -529,63 +541,98 @@ export function readEmailInboundOwnerNote(
   return { isInboundEmail: true, ownerNote: trimmed === "" ? undefined : trimmed };
 }
 
+/** Extract sanitized user/assistant text snippets from one entry in reverse message order. */
+function extractEntryDialogue(entry: {
+  readonly kind: string;
+  readonly data?: unknown;
+  readonly model?: unknown;
+}): readonly { readonly role: "user" | "assistant"; readonly text: string }[] {
+  const isUserKind = CONVERSATION_USER_ENTRY_KINDS.has(entry.kind);
+  const isAssistantKind = entry.kind === AssistantEntry.kind;
+  if (!isUserKind && !isAssistantKind) return [];
+  if (entry.kind === EMAIL_INBOUND_ENTRY_KIND) {
+    // Fail closed for inbound email entries: never fall through to `entry.model` even when
+    // `entry.data.emailInbound` is absent or malformed.
+    const emailMeta = readEmailInboundOwnerNote(entry.data);
+    return emailMeta.isInboundEmail && emailMeta.ownerNote !== undefined
+      ? [{ role: "user", text: emailMeta.ownerNote }]
+      : [];
+  }
+  if (isUserKind) {
+    const emailMeta = readEmailInboundOwnerNote(entry.data);
+    if (emailMeta.isInboundEmail) {
+      return emailMeta.ownerNote === undefined ? [] : [{ role: "user", text: emailMeta.ownerNote }];
+    }
+  }
+  const expectedRole = isUserKind ? "user" : "assistant";
+  const messages = Array.isArray(entry.model) ? entry.model : [];
+  const extracted: { readonly role: "user" | "assistant"; readonly text: string }[] = [];
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message === null || typeof message !== "object" || message.role !== expectedRole) continue;
+    let text = extractTextParts(message.content);
+    if (entry.kind === CRON_INPUT_ENTRY_KIND) {
+      text = stripUntrustedCronPayload(text);
+    } else if (isUserKind) {
+      text = extractAcpUserRequest(text);
+    }
+    if (text !== "") extracted.push({ role: expectedRole, text });
+  }
+  return extracted;
+}
+
 /**
  * Read a bounded chronological slice of recent user/assistant dialogue (for example
- * `user -> assistant -> last user`, up to 4 text-bearing messages). Tool results, thinking blocks,
- * tool-call-only assistant turns, untrusted cron `checkOutput`/event payloads, and untrusted
- * inbound email bodies are omitted to keep context focused and reduce indirect prompt injection.
+ * `user -> assistant -> last user`, up to 4 text-bearing messages). Paginates up to
+ * `recentMessagesScanMax` entries and reserves one slot and character budget for the triggering
+ * user/cron/worker instruction so long multi-step tool loops do not lose owner intent. Tool
+ * results, thinking blocks, tool-call-only assistant turns, untrusted cron `checkOutput`/event
+ * payloads, and untrusted inbound email bodies are omitted to keep context focused and reduce
+ * indirect prompt injection.
  */
 async function readRecentConversation(api: HookApi, context: Context): Promise<JsonObject[] | undefined> {
   try {
-    const page = await api.entries({ order: "descending" }, ARGUMENT_LIMITS.recentMessagesScan, undefined, context);
     const collected: JsonObject[] = [];
     let remainingChars = ARGUMENT_LIMITS.recentConversationTotalChars;
-    for (const entry of page.items) {
-      if (collected.length >= ARGUMENT_LIMITS.recentMessagesMax || remainingChars < 100) break;
-      const isUserKind = CONVERSATION_USER_ENTRY_KINDS.has(entry.kind);
-      const isAssistantKind = entry.kind === AssistantEntry.kind;
-      if (!isUserKind && !isAssistantKind) continue;
-      if (entry.kind === EMAIL_INBOUND_ENTRY_KIND) {
-        // Fail closed for inbound email entries: never fall through to `entry.model` even when
-        // `entry.data.emailInbound` is absent or malformed.
-        const emailMeta = readEmailInboundOwnerNote(entry.data);
-        if (!emailMeta.isInboundEmail || emailMeta.ownerNote === undefined) continue;
-        const budget = Math.min(ARGUMENT_LIMITS.recentMessageChars, remainingChars);
-        const bounded = clip(emailMeta.ownerNote, budget);
-        collected.push({ role: "user", text: bounded });
-        remainingChars -= bounded.length;
-        continue;
+    let hasUserMessage = false;
+    let scanned = 0;
+    let cursor = undefined;
+
+    while (scanned < ARGUMENT_LIMITS.recentMessagesScanMax) {
+      if (hasUserMessage && (collected.length >= ARGUMENT_LIMITS.recentMessagesMax || remainingChars < 100)) {
+        break;
       }
-      if (isUserKind) {
-        const emailMeta = readEmailInboundOwnerNote(entry.data);
-        if (emailMeta.isInboundEmail) {
-          if (emailMeta.ownerNote === undefined) continue;
-          const budget = Math.min(ARGUMENT_LIMITS.recentMessageChars, remainingChars);
-          const bounded = clip(emailMeta.ownerNote, budget);
-          collected.push({ role: "user", text: bounded });
+      const pageLimit = Math.min(ARGUMENT_LIMITS.recentMessagesScan, ARGUMENT_LIMITS.recentMessagesScanMax - scanned);
+      const page = await api.entries({ order: "descending" }, pageLimit, cursor, context);
+      if (page.items.length === 0) break;
+      scanned += page.items.length;
+
+      for (const entry of page.items) {
+        if (hasUserMessage && (collected.length >= ARGUMENT_LIMITS.recentMessagesMax || remainingChars < 100)) {
+          break;
+        }
+        for (const item of extractEntryDialogue(entry)) {
+          if (item.role === "assistant" && !hasUserMessage) {
+            // Reserve at least one slot and message budget for the triggering user/cron/worker input.
+            const reservedChars = remainingChars - ARGUMENT_LIMITS.recentMessageChars;
+            if (collected.length >= ARGUMENT_LIMITS.recentMessagesMax - 1 || reservedChars < 100) continue;
+            const bounded = clip(item.text, Math.min(ARGUMENT_LIMITS.recentMessageChars, reservedChars));
+            collected.push({ role: item.role, text: bounded });
+            remainingChars -= bounded.length;
+            continue;
+          }
+          if (collected.length >= ARGUMENT_LIMITS.recentMessagesMax || remainingChars < 100) break;
+          const bounded = clip(item.text, Math.min(ARGUMENT_LIMITS.recentMessageChars, remainingChars));
+          collected.push({ role: item.role, text: bounded });
           remainingChars -= bounded.length;
-          continue;
+          if (item.role === "user") hasUserMessage = true;
         }
       }
-      const expectedRole = isUserKind ? "user" : "assistant";
-      const messages = Array.isArray(entry.model) ? entry.model : [];
-      for (let index = messages.length - 1; index >= 0; index -= 1) {
-        if (collected.length >= ARGUMENT_LIMITS.recentMessagesMax || remainingChars < 100) break;
-        const message = messages[index];
-        if (message === null || typeof message !== "object" || message.role !== expectedRole) continue;
-        let text = extractTextParts(message.content);
-        if (entry.kind === CRON_INPUT_ENTRY_KIND) {
-          text = stripUntrustedCronPayload(text);
-        } else if (isUserKind) {
-          text = extractAcpUserRequest(text);
-        }
-        if (text === "") continue;
-        const budget = Math.min(ARGUMENT_LIMITS.recentMessageChars, remainingChars);
-        const bounded = clip(text, budget);
-        collected.push({ role: expectedRole, text: bounded });
-        remainingChars -= bounded.length;
-      }
+
+      if (page.next === undefined) break;
+      cursor = page.next;
     }
+
     if (collected.length === 0) return undefined;
     collected.reverse();
     return collected;
@@ -703,11 +750,13 @@ export function createToolClassifierExtension(options: ToolClassifierExtensionOp
         }
 
         // Verdict is "ask": non-interactive contexts must fail closed immediately without hanging.
+        const categoryAttr = decision.category === undefined ? {} : { reason: decision.category };
         if (!options.approval.canPrompt(api.conversationId)) {
           journalEvent("gateway.toolClassifier.decision", {
             "tool.name": call.name,
             result: "ask",
             outcome: "non_interactive",
+            ...categoryAttr,
           });
           return {
             block: "Tool call requires owner approval, but no interactive approval surface is available; refusing the call.",
@@ -724,24 +773,24 @@ export function createToolClassifierExtension(options: ToolClassifierExtensionOp
         }, context);
 
         if (approval.status === "answered" && approval.optionId === "a") {
-          journalEvent("gateway.toolClassifier.decision", { "tool.name": call.name, result: "ask", outcome: "approved" });
+          journalEvent("gateway.toolClassifier.decision", { "tool.name": call.name, result: "ask", outcome: "approved", ...categoryAttr });
           return undefined;
         }
         if (approval.status === "answered") {
-          journalEvent("gateway.toolClassifier.decision", { "tool.name": call.name, result: "ask", outcome: "denied" });
+          journalEvent("gateway.toolClassifier.decision", { "tool.name": call.name, result: "ask", outcome: "denied", ...categoryAttr });
           return { block: `Tool call denied by owner (${decision.reason}).` };
         }
         if (approval.status === "aborted") {
           if (context.abortSignal?.aborted) context.abortSignal.throwIfAborted();
-          journalEvent("gateway.toolClassifier.decision", { "tool.name": call.name, result: "ask", outcome: "aborted" });
+          journalEvent("gateway.toolClassifier.decision", { "tool.name": call.name, result: "ask", outcome: "aborted", ...categoryAttr });
           return { block: "Owner approval was cancelled; refusing the call." };
         }
         if (approval.status === "timeout") {
-          journalEvent("gateway.toolClassifier.decision", { "tool.name": call.name, result: "ask", outcome: "timeout" });
+          journalEvent("gateway.toolClassifier.decision", { "tool.name": call.name, result: "ask", outcome: "timeout", ...categoryAttr });
           return { block: "Owner approval timed out; refusing the call." };
         }
         if (approval.status === "busy") {
-          journalEvent("gateway.toolClassifier.decision", { "tool.name": call.name, result: "ask", outcome: "busy" });
+          journalEvent("gateway.toolClassifier.decision", { "tool.name": call.name, result: "ask", outcome: "busy", ...categoryAttr });
           return {
             block: "Tool call requires owner approval, but another owner question is already pending; refusing the call.",
           };
@@ -751,6 +800,7 @@ export function createToolClassifierExtension(options: ToolClassifierExtensionOp
             "tool.name": call.name,
             result: "ask",
             outcome: "non_interactive",
+            ...categoryAttr,
           });
           return {
             block: "Tool call requires owner approval, but no interactive approval surface is available; refusing the call.",
@@ -760,6 +810,7 @@ export function createToolClassifierExtension(options: ToolClassifierExtensionOp
           "tool.name": call.name,
           result: "ask",
           outcome: approval.status,
+          ...categoryAttr,
         });
         return { block: "Owner approval could not be delivered; refusing the call." };
       },

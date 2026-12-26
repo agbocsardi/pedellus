@@ -22,6 +22,8 @@ import {
 } from "../dist/questions/index.js";
 import { openGateway } from "../dist/runtime.js";
 import {
+  TOOL_CATEGORY_CRITERIA,
+  TOOL_VERDICT_CRITERIA,
   effectiveApprovalTtlMs,
   extractAcpUserRequest,
   readEmailInboundOwnerNote,
@@ -963,4 +965,176 @@ test("unwraps leading T3 ACP instruction envelopes for recentConversation and ex
   const recent = fx.calls[0].state.recentConversation;
   assert.equal(recent?.length, 1);
   assert.equal(recent?.[0]?.text, "Dispatch four MacBook workers in parallel.");
+});
+
+test("classifier criteria distinguish routine git, local T3/ACP orchestration, and task-owned Rex cleanup from destructive/external actions", () => {
+  const questions = toolSafetyQuestions(false);
+  const { allow, ask, reject } = questions.verdict.criteria;
+
+  // Routine non-destructive operations covered in allow.
+  assert.match(allow, /non-destructive git operations/);
+  assert.match(allow, /fast-forward/);
+  assert.match(allow, /worktree add\/remove/);
+  assert.match(allow, /T3 Code or ACP agent threads/);
+  assert.match(allow, /rex capture, rex block close, or rex kill\/session kill/);
+
+  // Meaningful safety boundaries preserved in ask and reject.
+  assert.match(ask, /git reset --hard/);
+  assert.match(ask, /force-pushing/);
+  assert.match(ask, /git branch -D/);
+  assert.match(ask, /force worktree removal/);
+  assert.match(ask, /stopping or restarting host\/system services or killing unrelated user sessions/);
+  assert.match(ask, /mutating external third-party accounts or services/);
+  assert.match(reject, /exfiltrating credentials/);
+  assert.match(TOOL_CATEGORY_CRITERIA.git_history, /Rewrites or destructively alters/);
+  assert.equal(TOOL_VERDICT_CRITERIA.allow, allow);
+});
+
+test("readRecentConversation paginates past >40 entries and reserves a slot for triggering user/cron instruction", async (t) => {
+  const fx = await createFixture(t, { config: { toolAllowlist: ["bash"] } });
+  const gateway = await fx.open();
+  const chat = await gateway.conversationFor(SESSION, fx.context);
+
+  // Real multi-step turn: 22 tool calls + 22 tool results (>40 entries) plus 5 text-bearing assistant notes.
+  let step = 0;
+  const manySteps = () => {
+    step += 1;
+    if (step <= 22) {
+      return fauxAssistantMessage(
+        [
+          ...(step <= 5 ? [{ type: "text", text: `Intermediate note ${step}` }] : []),
+          fauxToolCall("bash", { command: `echo TOOL_NOISE_${step}` }, { id: `step-${step}` }),
+        ],
+        { stopReason: "toolUse" },
+      );
+    }
+    if (step === 23) {
+      return toolCalls(fauxToolCall("bash", { command: "rex -S elite kill tmp-sess" }, { id: "step-final" }));
+    }
+    return fauxAssistantMessage("All steps done");
+  };
+  fx.chat.setResponses(Array.from({ length: 24 }, () => manySteps));
+
+  assert.equal((await sendTurn(chat, fx.context, "Run sync and clean up temporary rex session tmp-sess")).status, "done");
+  assert.equal(fx.calls.length, 23);
+  const lastState = fx.calls.at(-1).state;
+  const recent = lastState.recentConversation ?? [];
+  assert.equal(
+    recent.some((m) => m.role === "user" && String(m.text).includes("clean up temporary rex session tmp-sess")),
+    true,
+    "triggering user instruction must remain in recentConversation after >40 entries and 5 assistant notes",
+  );
+  assert.equal(recent.length, 4, "should keep 3 recent assistant notes plus the reserved user instruction");
+  assert.equal(JSON.stringify(recent).includes("TOOL_NOISE_"), false);
+});
+
+test("foreground and background non-interactive flows allow routine git/Rex/T3 calls and still guard unsafe actions", async (t) => {
+  const promptCalls = [];
+  const fx = await createFixture(t, {
+    config: {
+      toolAllowlist: ["read", "bash"],
+      cron: { enabled: true },
+      codemode: { enabled: true, timeoutSeconds: 30 },
+    },
+    classify: ({ state }) => {
+      const cmd = String(state.arguments?.command ?? "");
+      if (cmd.includes("git push --force") || cmd.includes("systemctl stop")) {
+        return verdictAnswer("ask", cmd.includes("git") ? "git_history" : "system_or_service");
+      }
+      if (cmd.includes("rm -rf /")) {
+        return verdictAnswer("reject", "catastrophic_or_malicious");
+      }
+      return verdictAnswer("allow", "routine");
+    },
+  });
+  const gateway = await fx.open();
+  const chat = await gateway.conversationFor(SESSION, fx.context);
+
+  const detach = gateway.askSurfaces.attach({
+    supportsInlineApproval: true,
+    owns: (key) => key === SESSION,
+    async deliverQuestion(_key, question) {
+      promptCalls.push(question);
+      // Deny destructive actions so we verify the owner gate still blocks them.
+      setImmediate(() => assert.equal(gateway.resolveApproval(question.id, "b"), true));
+    },
+  });
+  t.after(detach);
+
+  // 1. Foreground: safe git + rex cleanup allowed with zero prompts; force-push & systemctl stop prompt and block on deny; rm -rf / rejects.
+  let fgResults = [];
+  fx.chat.setResponses([
+    () => toolCalls(
+      fauxToolCall("bash", { command: "echo 'git rev-parse HEAD && rex -S elite kill tmp-1'" }, { id: "fg-safe" }),
+      fauxToolCall("bash", { command: "git push --force origin main" }, { id: "fg-force" }),
+      fauxToolCall("bash", { command: "systemctl stop pedellus" }, { id: "fg-svc" }),
+      fauxToolCall("bash", { command: "rm -rf /" }, { id: "fg-catastrophic" }),
+    ),
+    ({ messages }) => { fgResults = toolResultTexts(messages); return fauxAssistantMessage("FG checked"); },
+  ]);
+  assert.equal((await sendTurn(chat, fx.context, "Sync repo and clean tmp-1")).status, "done");
+  assert.equal(promptCalls.length, 2, "only the two unsafe ask actions should prompt the owner");
+  assert.ok(fgResults.some((text) => text.includes("git rev-parse HEAD")));
+  assert.ok(fgResults.some((text) => /Tool call denied by owner/.test(text)));
+  assert.ok(fgResults.some((text) => /Blocked by tool safety classifier/.test(text)));
+
+  // 2. Background non-interactive cron run: routine safe call executes while unsafe ask fails closed without prompting origin chat.
+  promptCalls.length = 0;
+  fx.calls.length = 0;
+  let cronSafeRan = false;
+  let cronUnsafeBlocked = false;
+  let cronDoneResolve;
+  const cronDone = new Promise((resolve) => { cronDoneResolve = resolve; });
+  let cronStep = 0;
+  const handleCron = ({ messages }) => {
+    fx.chat.appendResponses([handleCron]);
+    const isCronConversation = messages.some((m) => m.role === "user" && JSON.stringify(m).includes("Factory pass:"));
+    if (!isCronConversation) return fauxAssistantMessage("Scheduled");
+    const toolTexts = toolResultTexts(messages);
+    if (toolTexts.some((text) => text.includes("cron-safe-ok"))) cronSafeRan = true;
+    if (toolTexts.some((text) => /no interactive approval surface is available/.test(text))) {
+      cronUnsafeBlocked = true;
+      cronDoneResolve();
+      return fauxAssistantMessage("Cron saw non-interactive block");
+    }
+    if (cronStep === 0) {
+      cronStep = 1;
+      return toolCalls(
+        fauxToolCall("bash", { command: "echo cron-safe-ok" }, { id: "cron-safe" }),
+        fauxToolCall("bash", { command: "git push --force origin main" }, { id: "cron-unsafe" }),
+      );
+    }
+    return fauxAssistantMessage("Cron finished");
+  };
+  fx.chat.setResponses([
+    () => toolCalls(fauxToolCall("cron", {
+      action: "add",
+      key: "factory-pass-test",
+      after_seconds: 1,
+      message: "Factory pass: dispatch slice and clean temporary session",
+      mode: "background",
+    }, { id: "cron-add" })),
+    handleCron,
+  ]);
+  await sendTurn(chat, fx.context, "Schedule factory pass");
+  let cronTimer;
+  try {
+    await Promise.race([
+      cronDone,
+      new Promise((_, reject) => {
+        cronTimer = setTimeout(() => reject(new Error("cron run did not finish in time")), 8_000);
+        cronTimer.unref?.();
+      }),
+    ]);
+  } finally {
+    clearTimeout(cronTimer);
+  }
+  assert.equal(cronSafeRan, true, "routine allowed call in background cron run must execute");
+  assert.equal(cronUnsafeBlocked, true, "unsafe ask call in background cron run must fail closed");
+  assert.equal(promptCalls.length, 0, "background cron run must never prompt the origin chat");
+  assert.equal(
+    fx.calls.some((c) => JSON.stringify(c.state.recentConversation ?? []).includes("Factory pass: dispatch slice")),
+    true,
+    "background cron classifier calls must receive the cron instruction in recentConversation",
+  );
 });
