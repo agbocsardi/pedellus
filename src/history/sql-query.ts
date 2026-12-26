@@ -425,6 +425,17 @@ export function runMemorySqlQuery(options: RunMemorySqlOptions): MemorySqlResult
     }
 
     // Lock down the connection before running any user-supplied SQL or DESCRIBE sampling.
+    // Raw history-index tables stay closed to the unqualified-name pseudo READ below.
+    const histObjectNames = new Set<string>();
+    if (hasIndexFile) {
+      const histRows = db.prepare(
+        "SELECT name FROM hist.sqlite_master WHERE type IN ('table', 'view')",
+      ).all() as { name?: unknown }[];
+      for (const row of histRows) {
+        if (typeof row.name === "string") histObjectNames.add(row.name.toLowerCase());
+      }
+    }
+
     db.exec("PRAGMA query_only = ON");
     const secured = db as AuthorizerDatabaseSync;
     if (typeof secured.setAuthorizer !== "function") {
@@ -455,6 +466,18 @@ export function runMemorySqlQuery(options: RunMemorySqlOptions): MemorySqlResult
           return SQLITE_OK;
         }
         if (triggerOrView === null && typeof arg1 === "string" && allowedViews.has(arg1)) {
+          return SQLITE_OK;
+        }
+        // SQLite emits a table-level pseudo READ (empty column, null database) while resolving an
+        // unqualified table, view or CTE name. Real column reads still carry their resolved database,
+        // so allow only names that are not raw history tables, SQLite internals or pragma functions;
+        // unqualified durable tables are allowed only because diagnosticsEnabled attached durable
+        // above, and raw history tables stay denied even when reached through an unqualified name.
+        if (dbName === null && arg2 === "" && typeof arg1 === "string") {
+          const name = arg1.toLowerCase();
+          if (name.startsWith("sqlite_") || name.startsWith("pragma_") || histObjectNames.has(name)) {
+            return SQLITE_DENY;
+          }
           return SQLITE_OK;
         }
         return SQLITE_DENY;
@@ -611,6 +634,16 @@ export function runStoreSqlQuery(options: RunStoreSqlOptions): StoreSqlResult {
       if (action === SQLITE_READ) {
         if (dbName === "main") return SQLITE_OK;
         if (typeof arg1 === "string" && EPONYMOUS_READ_TABLES.has(arg1.toLowerCase())) return SQLITE_OK;
+        // SQLite emits a table-level pseudo READ (empty column, null database) while resolving an
+        // unqualified main table, view or CTE name; no other database is attached to this connection
+        // and ATTACH is denied, so allow that exact shape while denying the empty temp schema.
+        if (dbName === null && arg2 === "" && typeof arg1 === "string") {
+          const name = arg1.toLowerCase();
+          if (name === "sqlite_temp_master" || name === "sqlite_temp_schema" || name.startsWith("pragma_")) {
+            return SQLITE_DENY;
+          }
+          return SQLITE_OK;
+        }
         return SQLITE_DENY;
       }
       return SQLITE_DENY;

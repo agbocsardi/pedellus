@@ -1,7 +1,7 @@
 # Cron: deterministic timer plus finite run
 
 This replaces the parked recurring-task foundation. The opt-in `cron` config installs it in the
-gateway together with a model-callable `cron` tool (`add`/`list`/`inspect`/`resume`/`remove`); chat conversations have
+gateway together with a model-callable `cron` tool (`add`/`list`/`inspect`/`diagnose`/`resume`/`remove`); chat conversations have
 no scheduling command, while the owner's terminal has [`pedellus cron`](#operator-controls).
 Calendar expressions and IANA time zones are schedule math; parsing user text or ISO datetimes
 stays outside. A normal settlement, isolated or origin, is also queued in a
@@ -1071,9 +1071,9 @@ pedellus cron create --key daily-1 --cron "0 9 * * 1-5" --tz Europe/Budapest \
   shell authority in between reports that refusal, and `cron show` confirms the original) and
   `cancel`/`resume` say the change may already be recorded and point at `cron show` before any retry. The command never
   reports a made-up result.
-- There is no bulk operation, run-now, schedule editing or direct SQL path, and `diagnose`
-  and the local operator commands are not model tools (the model-facing `cron` tool separately
-  exposes `add`, `list`, `inspect`, `resume`, and `remove` for authenticated mapped chats). With `cron.enabled`
+- There is no bulk operation, run-now, schedule editing or direct SQL path. The local operator
+  commands are not model tools; the model-facing `cron` tool separately exposes `add`, `list`,
+  `inspect`, `diagnose`, `resume`, and `remove` for authenticated mapped chats. With `cron.enabled`
   false the gateway exposes none of it and the command refuses with one fixed message.
 
 Jobs are stored in their origin's document and are never deleted, so `cron list` also shows
