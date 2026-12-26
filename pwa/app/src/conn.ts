@@ -3,12 +3,8 @@ import {
   LIMITS,
   MAIN_THREAD,
   PROTOCOL_VERSION,
-  parseActivitySteps,
-  parseDurableEvent,
-  parsePresets,
-  parseThreadInfo,
-  validAgentName,
-  validPresetToken,
+  parseWire,
+  validWireField,
   type CommandInfo,
   type ControlCommand,
   type DurableEvent,
@@ -639,7 +635,7 @@ export class Connection {
       case "thread": {
         // Only a well-formed durable event is stored; a malformed one from a broken gateway is
         // dropped (and never acked as stored) instead of corrupting the cache or the UI.
-        const ev = parseDurableEvent(raw);
+        const ev = parseWire("durable-event", raw);
         const known = durableCursor(raw);
         // Replay accounting counts every durable frame the gateway sent, refused or not, so a full
         // batch with a bad event in it is still recognised as full.
@@ -706,7 +702,7 @@ export class Connection {
         break;
       case "activity": {
         // Tool steps are display-only: keep well-formed steps, never renderer input.
-        const steps = parseActivitySteps(f.steps);
+        const steps = parseWire("activity-steps", f.steps);
         const omitted = typeof f.omitted === "number" && Number.isSafeInteger(f.omitted) && f.omitted > 0
           ? f.omitted : undefined;
         if (typeof f.thread === "string" && typeof f.key === "string" && steps.length > 0) {
@@ -769,10 +765,10 @@ export class Connection {
       this.store.resetActivities();
       const device = typeof res.device === "string" ? res.device : undefined;
       const name = typeof res.agent === "string" ? res.agent.trim() : "";
-      this.store.setIdentity(device, validAgentName(name) ? name : undefined, commandList(res.commands),
-        parsePresets(res.presets), typeof res.uploads === "boolean" ? res.uploads : false,
+      this.store.setIdentity(device, validWireField("agent-name", name) ? name : undefined, commandList(res.commands),
+        parseWire("presets", res.presets), typeof res.uploads === "boolean" ? res.uploads : false,
         res.voice === true,
-        res.voice === true && validPresetToken(res.voicePreset, LIMITS.presetNameChars) ? res.voicePreset : undefined);
+        res.voice === true && validWireField("preset-name", res.voicePreset) ? res.voicePreset : undefined);
       this.store.setMode("chat");
     });
   }
@@ -857,7 +853,7 @@ function durableCursor(raw: unknown): number | undefined {
 /** A `threads` reply's well-formed entries; `undefined` when the field is not a list. */
 function threadList(raw: unknown): ThreadInfo[] | undefined {
   if (!Array.isArray(raw)) return undefined;
-  return raw.flatMap((t) => parseThreadInfo(t) ?? []);
+  return raw.flatMap((t) => parseWire("thread-info", t) ?? []);
 }
 
 /** Keeps only well-formed `hello.commands` entries; undefined if none were sent. */

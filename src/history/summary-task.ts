@@ -59,7 +59,6 @@ import {
   type TaskRuntime,
   type Tx,
 } from "@earendil-works/pi-durable";
-import { terminalAborted, terminalCompleted, terminalFailed } from "../tasks/background.js";
 import { EPISODE_SUMMARIZER_VERSION, EpisodeDoc, type HistoryEpisode } from "./episodes.js";
 import {
   EPISODE_SUMMARY_FAILURES,
@@ -95,6 +94,14 @@ import {
   summaryTitle,
   type OpenChunk,
 } from "./summary-source.js";
+
+const terminalCompleted = <S, R>(result: R): NextTaskState<S, R> =>
+  ({ status: "terminal", outcome: { status: "completed", result } });
+const terminalAborted = <S, R>(result: R, reason: string): NextTaskState<S, R> =>
+  ({ status: "terminal", outcome: { status: "aborted", reason, result } });
+const terminalFailed = <S, R>(result: R, message: string): NextTaskState<S, R> =>
+  ({ status: "terminal", outcome: { status: "failed", error: { message }, result } });
+
 
 export const EPISODE_SUMMARY_TASK_NAME = "nanobot.episode-summary";
 export const EPISODE_SUMMARY_EXTENSION_NAME = "nanobot.episode-summary";

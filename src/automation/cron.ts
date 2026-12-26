@@ -55,14 +55,8 @@ import {
   readOneOffQueue,
   type CronOneOffQueueEntry,
 } from "./cron-conversations.js";
-import {
-  extractAssistantText,
-  terminalAborted,
-  terminalCompleted,
-  terminalFailed,
-  waitForTurnAnswer,
-  type ConversationCommitter,
-} from "../tasks/background.js";
+import { assistantEntryText } from "../transcript.js";
+import { waitForTurnAnswer, type ConversationCommitter } from "../background.js";
 import {
   CRON_MCP_REVOKED,
   CRON_SHELL_REVOKED,
@@ -119,6 +113,14 @@ import {
   type ShellGatePurpose,
   type ShellGateRequest,
 } from "./cron-types.js";
+const terminalCompleted = <S, R>(result: R): NextTaskState<S, R> =>
+  ({ status: "terminal", outcome: { status: "completed", result } });
+const terminalAborted = <S, R>(result: R, reason: string): NextTaskState<S, R> =>
+  ({ status: "terminal", outcome: { status: "aborted", reason, result } });
+const terminalFailed = <S, R>(result: R, message: string): NextTaskState<S, R> =>
+  ({ status: "terminal", outcome: { status: "failed", error: { message }, result } });
+
+
 export { CRON_GATE_FAILURE_CLASSES } from "./cron-types.js";
 export type {
   ClassifyGateOutcome,
@@ -1143,7 +1145,7 @@ const CRON_FAILURE_MARKER = "[FAILED]";
 export const CRON_QUIET_MARKER = "[QUIET]";
 const CRON_QUIET_PREFIX = /^\[QUIET\](?:$|\s|[:.](?:$|\s)|[–—])/;
 function firstLineIs(entry: { readonly model?: readonly unknown[] } | undefined, marker: string): boolean {
-  return extractAssistantText(entry).trimStart().split(/\r?\n/, 1)[0]!.trim() === marker;
+  return assistantEntryText(entry).trimStart().split(/\r?\n/, 1)[0]!.trim() === marker;
 }
 /**
  * Whether `text` begins with an unambiguous leading `[QUIET]` marker. Rejects attached word/token
@@ -1157,7 +1159,7 @@ export function isCronQuietAnswer(text: string): boolean {
 const reportsFailure = (entry: { readonly model?: readonly unknown[] } | undefined): boolean =>
   firstLineIs(entry, CRON_FAILURE_MARKER);
 const choosesQuiet = (entry: { readonly model?: readonly unknown[] } | undefined): boolean =>
-  isCronQuietAnswer(extractAssistantText(entry));
+  isCronQuietAnswer(assistantEntryText(entry));
 function outcomeOf(record: SubmissionRecord): WaitSettlement {
   if (record.status === "done" && record.type === "input") {
     return { status: "ok", error: null, answerEntryId: record.answer };
@@ -2878,7 +2880,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
                 const entry = answerEntryId === null
                   ? undefined
                   : await tx.entry(AssistantEntry, answerEntryId);
-                const body = extractAssistantText(entry).trim();
+                const body = assistantEntryText(entry).trim();
                 if (entry === undefined || reportsFailure(entry) || body === "" || body === "[SILENT]") {
                   resolvedMode = "fallback";
                   resolvedReason = entry !== undefined && reportsFailure(entry)

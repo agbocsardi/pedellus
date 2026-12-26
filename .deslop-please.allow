@@ -1,7 +1,5 @@
 # Existing architectural debt suppressed by `deslop-please --allow`.
 # Fixing an entry here never fails CI; new issues not listed here fail.
-shallow-module pedellus/pwa/protocol
-shallow-module pedellus/src/tasks
 wide-directory pwa/app/src/
 wide-directory src/
 wide-directory src/channels/

@@ -24,6 +24,7 @@ import { WORKER_TASK_NAME } from "../workers/worker-task.js";
 import {
   addInterruptedRunReport,
   addTurnInterruptionMark,
+  hasPersistedNanobotContext,
   INTERRUPTED_RUN_REPORT_MAX,
   INTERRUPTION_RECORD_DAMAGED_FAULT,
   InterruptedRunReportsDoc,
@@ -36,10 +37,10 @@ import {
   turnInterruptionDelivery,
   type InterruptedPreparedKind,
   type InterruptionSurface,
+  type PreparedContextReplay,
   type TurnInterruptionMark,
   type TurnInterruptionOrigin,
-} from "../tasks/interruption.js";
-import { hasPersistedNanobotContext, type PreparedContextReplay } from "../tasks/prepared.js";
+} from "../recovery/index.js";
 
 export interface StartupRecoveryOptions {
   readonly harness: HarnessType;

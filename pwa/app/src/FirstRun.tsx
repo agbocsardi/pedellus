@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore, type FormEvent } fr
 import type { Connection } from "./conn";
 import type { Store } from "./store";
 import { Woodland } from "./Woodland";
-import { LIMITS, normalizePairCode, validDeviceLabel, validPairCode } from "./protocol";
+import { LIMITS, normalizePairCode, validWireField } from "./protocol";
 
 interface StandaloneNavigator extends Navigator {
   standalone?: boolean;
@@ -52,11 +52,11 @@ export function FirstRun({ store, conn }: { store: Store; conn: Connection }) {
     setPress((value) => value + 1);
     const c = code.trim();
     const l = label.trim();
-    if (!validPairCode(c)) {
+    if (!validWireField("pair-code", c)) {
       setError(`Enter the ${LIMITS.pairCodeChars}-character code from your gateway.`);
       return;
     }
-    if (!validDeviceLabel(l)) {
+    if (!validWireField("device-label", l)) {
       setError("Enter a short device label.");
       return;
     }

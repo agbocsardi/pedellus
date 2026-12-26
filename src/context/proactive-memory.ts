@@ -9,7 +9,7 @@ import {
 
 import { reportFailure } from "../failure-diagnostics.js";
 import { journalEvent } from "../observability.js";
-import { preparedContextReplay } from "../tasks/prepared.js";
+import { preparedContextReplay } from "../recovery/index.js";
 import { loadMemoryContext, type MemoryTopicEntry } from "./memory.js";
 
 type Topic = Pick<MemoryTopicEntry, "path" | "description" | "updatedAt">;

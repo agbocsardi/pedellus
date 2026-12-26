@@ -32,6 +32,7 @@ import {
   type SubmissionRecord,
   type Task,
   type TaskId,
+  type NextTaskState,
   type TaskRecord,
   type TaskRuntime,
   type TaskState,
@@ -39,23 +40,20 @@ import {
 } from "@earendil-works/pi-durable";
 import { withoutAbortSignal, type Context } from "@earendil-works/chord/context";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import {
-  consumeInterruptedRun,
-  interruptedRunSuppressed,
-  isInternalResultEntry,
-  placedEntryOf,
-  queuedResultMatches,
-  terminalAborted,
-  terminalCompleted,
-  terminalFailed,
-  waitForTurnAnswer,
-  withdrawTargetWork,
-  type ConversationCommitter,
-} from "../tasks/background.js";
+import { InternalResultMatcher, waitForTurnAnswer, withdrawTargetWork, type ConversationCommitter } from "../background.js";
+import { consumeInterruptedRun, interruptedRunSuppressed } from "../recovery/index.js";
 import { WORKER_LIMITS, WORKER_WORKSPACE_MODES, type WorkerWorkspaceMode } from "./limits.js";
 import type { WorkerWorkspace, WorkerWorkspaceInfo } from "./workspace.js";
 
 import { WORKER_INPUT_ENTRY_KIND, WORKER_RESULT_ENTRY_KIND, WORKER_STEER_ENTRY_KIND } from "../types/entry-kinds.js";
+
+const terminalCompleted = <S, R>(result: R): NextTaskState<S, R> =>
+  ({ status: "terminal", outcome: { status: "completed", result } });
+const terminalAborted = <S, R>(result: R, reason: string): NextTaskState<S, R> =>
+  ({ status: "terminal", outcome: { status: "aborted", reason, result } });
+const terminalFailed = <S, R>(result: R, message: string): NextTaskState<S, R> =>
+  ({ status: "terminal", outcome: { status: "failed", error: { message }, result } });
+
 
 export const WORKER_TASK_NAME = "nanobot.worker-run";
 export const WORKER_EXTENSION_NAME = "nanobot.workers";
@@ -353,7 +351,7 @@ const hold = (record: WorkerRecord): ResultDelivery => {
 async function reconcileResultDelivery(tx: Tx, conversationId: ConversationId, record: WorkerRecord): Promise<ResultDelivery> {
   // A deliberately suppressed result needs no admission, and none exists to verify.
   if (record.resultSuppressed === true && record.notified === true) return "delivered";
-  const expected = { kind: WORKER_RESULT_ENTRY_KIND, taskId: record.taskId };
+  const matcher = new InternalResultMatcher(conversationId, { kind: WORKER_RESULT_ENTRY_KIND, taskId: record.taskId });
   const attempt = record.resultAttempt ?? 0;
   const submission = await tx.submissionByRequest(conversationId, workerResultRequestId(record.taskId, attempt));
   if (submission === undefined) {
@@ -364,16 +362,16 @@ async function reconcileResultDelivery(tx: Tx, conversationId: ConversationId, r
   }
   if (submission.type !== "input") return hold(record);
   if (submission.status === "queued") {
-    if (!(await queuedResultMatches(tx, conversationId, submission.id, expected))) return hold(record);
+    if (!(await matcher.matchesQueued(tx, submission.id))) return hold(record);
     // Queued is not delivered. A legacy row marked notified on queue admission is downgraded here;
     // the recorded submission ID is the ownership proof a withdrawal needs.
     record.notified = false;
     record.resultSubmissionId = Number(submission.id);
     return "pending";
   }
-  const entryId = placedEntryOf(submission);
+  const entryId = matcher.placedEntry(submission);
   if (entryId !== undefined) {
-    if (!isInternalResultEntry(await tx.entry(entryId), conversationId, expected)) return hold(record);
+    if (!matcher.matchesEntry(await tx.entry(entryId))) return hold(record);
     record.notified = true;
     delete record.resultSubmissionId;
     return "delivered";

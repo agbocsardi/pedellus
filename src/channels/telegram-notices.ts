@@ -13,7 +13,7 @@ import { defineDoc } from "@earendil-works/pi-durable";
 import type { CronDeliveryOutbox } from "../automation/cron-delivery.js";
 import type { CronDeliveryRecord } from "../types/cron-delivery.js";
 import { boundedLabel } from "../media/outbound.js";
-import { isTurnInterruptionNotice } from "../tasks/interruption.js";
+import { isTurnInterruptionNotice } from "../recovery/index.js";
 
 export type TelegramNoticeDismissal = {
   id: string;

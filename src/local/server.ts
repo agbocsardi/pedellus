@@ -45,7 +45,7 @@ import {
   type AskOptionId,
   type AskQuestionView,
 } from "../questions/index.js";
-import { isTurnInterruptionNotice } from "../tasks/interruption.js";
+import { isTurnInterruptionNotice } from "../recovery/index.js";
 import { CRON_OPERATOR_LIMITS } from "../automation/operator-types.js";
 import { CronOperatorInputError, type CronOperator } from "../automation/operator.js";
 import { CRON_INSPECT_LIMITS, CRON_INSPECT_SECTIONS, type CronInspectSection } from "../automation/cron-inspect.js";

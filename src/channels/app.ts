@@ -41,7 +41,7 @@ import type { Conversation, ConversationId, DocumentReader, EntryId, Harness, Li
 
 import type { CronDeliveryRecord } from "../types/cron-delivery.js";
 import { createAppLoginSurface } from "./app-login.js";
-import { isTurnInterruptionNotice } from "../tasks/interruption.js";
+import { isTurnInterruptionNotice } from "../recovery/index.js";
 import { CHANNEL_STATE_SESSION_SUFFIX } from "../history/scope.js";
 import { AskQuestionsDoc, cancelPendingQuestions, type AskQuestionsDocument } from "../questions/index.js";
 import {

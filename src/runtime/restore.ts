@@ -26,7 +26,7 @@ import { MEMORY_DIGEST_TASK_NAME, memoryDigestTaskPolicy, memoryDigestTaskTarget
 import { encodedSessionKey, readMappedSessions, type ChatScopeExclusion, type HistoryChatSession, type MappedSession } from "../history/scope.js";
 
 
-import { preparedContextReplay, preparedTaskModel, type PreparedContextReplay } from "../tasks/prepared.js";
+import { preparedContextReplay as readPreparedContextReplay, preparedTaskModel, type PreparedContextReplay } from "../recovery/index.js";
 import { boundedCapturedTools, ConfigToolCaptureDoc } from "../tools/index.js";
 import { WORKER_TASK_NAME, workerBackgroundTarget, workerChildPolicy } from "../workers/worker-task.js";
 import type { AuthorityPolicy, BackgroundRoleKind } from "./authority.js";
@@ -331,7 +331,7 @@ export async function restoreAuthority(options: RestoreOptions): Promise<Restore
         if (preparedModel !== undefined && !allowed(preparedModel)) {
           throw new Error(`Cannot resume ${task.kind} task ${task.id}: prepared model ${modelKey(preparedModel)} is outside allowedModels`);
         }
-        const contextReplay = preparedContextReplay(task);
+        const contextReplay = readPreparedContextReplay(task);
         if (preparedModel !== undefined && contextReplay?.kind === "pi.generation" && contextReplay.phase === "request") {
           // Only a saved request still owes its model-bound dispatch. A poll resumes an already-sent
           // request without beforeRequest, and a later retry re-prepares from the reset AgentDoc.

@@ -2998,7 +2998,8 @@ test('the idle archive cancels a quarantined question whose live open card the r
 // The wire validators live once in pwa/protocol/v2.ts; the gateway and the app both apply them.
 test('hello.presets at the gateway bounds survive the app parser; past them they are dropped', async () => {
   const { appPresetInfos } = await import('../dist/channels/app-protocol.js');
-  const { LIMITS, parsePresets } = await import('../dist/channels/generated/protocol-v2.js');
+  const { LIMITS, parseWire } = await import('../dist/channels/generated/protocol-v2.js');
+  const parsePresets = (raw) => parseWire('presets', raw);
   const name = 'p'.repeat(LIMITS.presetNameChars);
   const longName = 'q'.repeat(65); // the app used to drop 65–80 characters
   const provider = 'fixture';
@@ -3026,28 +3027,42 @@ test('hello.presets at the gateway bounds survive the app parser; past them they
 test('shared field validators: titles, labels, agent names, pair codes, thread ids', async () => {
   const v = await import('../dist/channels/generated/protocol-v2.js');
   const gateway = await import('../dist/channels/app-protocol.js');
-  assert.ok(v.validThreadTitle('Trip ✈ plans'));
-  assert.ok(v.validThreadTitle('x'.repeat(v.LIMITS.threadTitleChars)));
-  assert.ok(!v.validThreadTitle('x'.repeat(v.LIMITS.threadTitleChars + 1)));
-  assert.ok(!v.validThreadTitle('   '));
-  assert.ok(!v.validThreadTitle('line break'));
-  assert.ok(!v.validThreadTitle('tab\there'));
+  assert.ok(v.validWireField("thread-title", 'Trip ✈ plans'));
+  assert.ok(v.validWireField("thread-title", 'x'.repeat(v.LIMITS.threadTitleChars)));
+  assert.ok(!v.validWireField("thread-title", 'x'.repeat(v.LIMITS.threadTitleChars + 1)));
+  assert.ok(!v.validWireField("thread-title", '   '));
+  assert.ok(!v.validWireField("thread-title", 'line break'));
+  assert.ok(!v.validWireField("thread-title", 'tab\there'));
   assert.equal(gateway.validThreadTitle('ok'), true);
   for (const label of ["Gergo's iPhone", ' padded', 'x'.repeat(41), '', 'bidi‮']) {
-    assert.equal(v.validDeviceLabel(label), gateway.validAppLabel(label), label);
+    assert.equal(v.validWireField("device-label", label), gateway.validAppLabel(label), label);
   }
-  assert.ok(v.validDeviceLabel("Gergo's iPhone") && !v.validDeviceLabel(' padded') && !v.validDeviceLabel('bidi‮'));
-  assert.ok(v.validAgentName('Pedellus') && !v.validAgentName('x'.repeat(41)) && !v.validAgentName('  '));
+  assert.ok(v.validWireField("device-label", "Gergo's iPhone") && !v.validWireField("device-label", ' padded') && !v.validWireField("device-label", 'bidi‮'));
+  assert.ok(v.validWireField("agent-name", 'Pedellus') && !v.validWireField("agent-name", 'x'.repeat(41)) && !v.validWireField("agent-name", '  '));
   assert.equal(v.normalizePairCode('ab-cd io23 9xyz'), 'ABCD239X');
-  assert.ok(v.validPairCode('ABCD2345') && !v.validPairCode('ABCD234') && !v.validPairCode('ABCDI234'));
-  assert.ok(v.validThreadId('main') && v.validThreadId('t_abc') && !v.validThreadId('t_') && !v.validThreadId('other'));
+  assert.ok(v.validWireField("pair-code", 'ABCD2345') && !v.validWireField("pair-code", 'ABCD234') && !v.validWireField("pair-code", 'ABCDI234'));
+  assert.ok(v.validWireField("thread-id", 'main') && v.validWireField("thread-id", 't_abc') && !v.validWireField("thread-id", 't_') && !v.validWireField("thread-id", 'other'));
   assert.equal(gateway.parseThreadId('t_abc'), 't_abc');
   assert.ok(v.LIMITS.taskIdPattern.test('w:12') && v.LIMITS.taskIdPattern.test('c:job_1') && !v.LIMITS.taskIdPattern.test('x:1'));
   assert.equal(gateway.APP_LIMITS.taskIdPattern, v.LIMITS.taskIdPattern, 'one task id rule for both sides');
 });
 
+test('wire codec refuses unknown and prototype-named event kinds safely', async () => {
+  const { parseWire, validWireField } = await import('../dist/channels/generated/protocol-v2.js');
+  for (const event of ['unknown', 'constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__']) {
+    assert.equal(parseWire('durable-event', { type: 'event', event, cursor: 1, thread: 'main', extra: 'bad' }), undefined,
+      `event ${event} is refused`);
+  }
+  for (const kind of ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__']) {
+    assert.equal(parseWire(kind, { type: 'event', event: 'message' }), undefined, `parse kind ${kind} is refused`);
+    assert.equal(validWireField(kind, 'x'), false, `field kind ${kind} is refused`);
+  }
+});
+
 test('parseDurableEvent keeps well-formed events and refuses malformed ones before the app stores them', async () => {
-  const { parseDurableEvent, parseThreadInfo } = await import('../dist/channels/generated/protocol-v2.js');
+  const { parseWire } = await import('../dist/channels/generated/protocol-v2.js');
+  const parseDurableEvent = (raw) => parseWire('durable-event', raw);
+  const parseThreadInfo = (raw) => parseWire('thread-info', raw);
   const message = {
     type: 'event', event: 'message', cursor: 7, thread: 'main', id: 'm1', role: 'assistant', text: 'hi',
     at: '2026-11-24T10:00:00.000Z', key: 'k1', extra: 'dropped',

@@ -76,6 +76,7 @@ import {
   type Submission,
   type SubmissionRecord,
   type Task,
+  type NextTaskState,
   type TaskId,
   type Tx,
 } from "@earendil-works/pi-durable";
@@ -110,21 +111,18 @@ import {
   memoryDigestCurationTools,
 } from "./digest-scope.js";
 import { isRecord } from "../transcript.js";
-import { InterruptedRunReportsDoc } from "../tasks/interruption.js";
-import {
-  consumeInterruptedRun,
-  interruptedRunSuppressed,
-  placedEntryOf,
-  resultEntryMatches as committedResultMatches,
-  terminalAborted,
-  terminalCompleted,
-  terminalFailed,
-  waitForTurnAnswer,
-  withdrawTargetWork,
-  type ConversationCommitter,
-} from "../tasks/background.js";
+import { InternalResultMatcher, waitForTurnAnswer, withdrawTargetWork, type ConversationCommitter } from "../background.js";
+import { InterruptedRunReportsDoc, consumeInterruptedRun, interruptedRunSuppressed } from "../recovery/index.js";
 
 // The scope guard, prompt and verifier are separate modules; their public surface stays here.
+const terminalCompleted = <S, R>(result: R): NextTaskState<S, R> =>
+  ({ status: "terminal", outcome: { status: "completed", result } });
+const terminalAborted = <S, R>(result: R, reason: string): NextTaskState<S, R> =>
+  ({ status: "terminal", outcome: { status: "aborted", reason, result } });
+const terminalFailed = <S, R>(result: R, message: string): NextTaskState<S, R> =>
+  ({ status: "terminal", outcome: { status: "failed", error: { message }, result } });
+
+
 export {
   DEFAULT_MEMORY_DIGEST_PROMPT,
   MEMORY_DIGEST_LIMITS,
@@ -975,7 +973,8 @@ export function createMemoryDigest(options: MemoryDigestOptions): MemoryDigest {
     entryId: EntryId | undefined,
     context: Context,
   ): Promise<boolean> =>
-    committedResultMatches(harness, origin, { kind: MEMORY_DIGEST_RESULT_ENTRY_KIND, taskId }, entryId, context);
+    new InternalResultMatcher(origin, { kind: MEMORY_DIGEST_RESULT_ENTRY_KIND, taskId })
+      .matchesCommitted(harness, entryId, context);
 
   /**
    * Keep a terminal run visible when its record is missing and Durable holds a foreign or queued
@@ -1048,9 +1047,8 @@ export function createMemoryDigest(options: MemoryDigestOptions): MemoryDigest {
         return false;
       }
       // Only an already-placed matching entry proves the event was admitted.
-      if (existing !== undefined && await resultEntryMatches(
-        harness, origin, taskId, placedEntryOf(existing), context,
-      )) {
+      const matcher = new InternalResultMatcher(origin, { kind: MEMORY_DIGEST_RESULT_ENTRY_KIND, taskId });
+      if (existing !== undefined && await matcher.matchesCommitted(harness, matcher.placedEntry(existing), context)) {
         return false;
       }
     }
@@ -1081,7 +1079,8 @@ export function createMemoryDigest(options: MemoryDigestOptions): MemoryDigest {
       return false;
     }
     // A queued, missing or foreign entry under this request ID is not this result's admission.
-    if (!(await resultEntryMatches(harness, origin, taskId, placedEntryOf(record), context))) {
+    const matcher = new InternalResultMatcher(origin, { kind: MEMORY_DIGEST_RESULT_ENTRY_KIND, taskId });
+    if (!(await matcher.matchesCommitted(harness, matcher.placedEntry(record), context))) {
       if (notice === undefined) await ensurePendingNotice(harness, origin, taskId, context);
       return false;
     }

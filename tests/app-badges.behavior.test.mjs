@@ -120,7 +120,8 @@ test('app.threadBadges is off by default, strict, and requires classifierModel',
 });
 
 test('a wire badge is printable, non-blank text and never on main', async () => {
-  const { parseThreadInfo } = await import('../dist/channels/generated/protocol-v2.js');
+  const { parseWire } = await import('../dist/channels/generated/protocol-v2.js');
+  const parseThreadInfo = (raw) => parseWire('thread-info', raw);
   const side = { id: 't_a', title: 'Side', archived: false, createdAt: 'c', lastAt: 'l' };
   assert.equal(parseThreadInfo(side).badge, undefined, 'a thread without one still parses');
   assert.deepEqual(parseThreadInfo({ ...side, badge: { emoji: '✈️', verb: 'Look up' } }).badge,

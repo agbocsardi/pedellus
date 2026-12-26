@@ -1,12 +1,9 @@
 /**
- * Shared Durable task-runtime primitives for background work (cron runs, workers, memory digestion
- * and episode summaries).
+ * Shared Durable task-runtime mechanics for background work (cron runs, workers, memory digestion
+ * and episode summaries): waiting on a submitted turn without hanging on an unanswered run,
+ * withdrawing a task-owned target conversation, and proving internal-result admission.
  *
- * These are the mechanical pieces every background task repeats: a terminal outcome, waiting for a
- * submitted turn without hanging on a run that ended unanswered, reading the assistant's answer,
- * stopping a task-owned target conversation, the startup-interruption disposition, and proving that
- * an internal result was really admitted before a record is marked delivered. Authority, outcome
- * policy and record shapes stay in each task module.
+ * Authority, outcome policy and record shapes stay in each task module.
  */
 import type { Context } from "@earendil-works/chord";
 import {
@@ -15,16 +12,10 @@ import {
   type ConversationId,
   type EntryId,
   type EntryRecord,
-  type NextTaskState,
   type Submission,
   type SubmissionRecord,
   type Tx,
 } from "@earendil-works/pi-durable";
-import {
-  consumeInterruptedRunReport,
-  InterruptedRunReportsDoc,
-  interruptedRunReportPending,
-} from "./interruption.js";
 
 /** A committing handle: a Harness, a Session conversation or a host's session line. */
 export interface Committer {
@@ -38,27 +29,6 @@ export interface Committer {
 export interface ConversationCommitter extends Committer {
   readonly id: ConversationId;
 }
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-/* ------------------------------------------------------------------------ */
-/* Terminal outcomes                                                         */
-/* ------------------------------------------------------------------------ */
-
-export const terminalCompleted = <S, R>(result: R): NextTaskState<S, R> =>
-  ({ status: "terminal", outcome: { status: "completed", result } });
-
-export const terminalAborted = <S, R>(result: R, reason: string): NextTaskState<S, R> =>
-  ({ status: "terminal", outcome: { status: "aborted", reason, result } });
-
-export const terminalFailed = <S, R>(result: R, message: string): NextTaskState<S, R> =>
-  ({ status: "terminal", outcome: { status: "failed", error: { message }, result } });
-
-/* ------------------------------------------------------------------------ */
-/* Turn waits and answers                                                    */
-/* ------------------------------------------------------------------------ */
 
 /**
  * `settled`: the submission reached `done` or `unanswered`. `ended`: the target went idle and a
@@ -167,19 +137,6 @@ export async function waitForTurnAnswer(
   return { kind: "unresolved", record: record ?? await readStatus() };
 }
 
-/** The visible text of an entry's first model message (an assistant answer), joined without separators. */
-export function extractAssistantText(entry: { readonly model?: readonly unknown[] } | undefined): string {
-  const message = entry?.model?.[0];
-  if (!isRecord(message) || !Array.isArray(message.content)) return "";
-  return message.content
-    .flatMap((part) => (isRecord(part) && part.type === "text" && typeof part.text === "string" ? [part.text] : []))
-    .join("");
-}
-
-/* ------------------------------------------------------------------------ */
-/* Task-owned target conversations                                           */
-/* ------------------------------------------------------------------------ */
-
 /**
  * Stop a task-owned target conversation's pending work with the native conversation abort (withdraw
  * queued inputs, abort its live non-background tasks). Best effort and scoped to that target only:
@@ -199,98 +156,74 @@ export async function withdrawTargetWork(
   }
 }
 
-/**
- * Whether an automatic startup interruption is recorded for this run's target, which suppresses the
- * run's own internal report (manual continuation only). An unreadable record never blocks the
- * caller's terminal commit: it reads as "not suppressed" and the run reports as usual.
- */
-export async function interruptedRunSuppressed(
-  reader: { snapshot(doc: typeof InterruptedRunReportsDoc, context: Context): Promise<unknown> },
-  taskId: number,
-  target: ConversationId,
-  context: Context,
-): Promise<boolean> {
-  try {
-    return interruptedRunReportPending(
-      await reader.snapshot(InterruptedRunReportsDoc, context) as Parameters<typeof interruptedRunReportPending>[0],
-      taskId,
-      target,
-    );
-  } catch {
-    return false;
-  }
-}
-
-/** Consume the interruption disposition inside the terminal commit, so a reopen cannot resurrect it. */
-export async function consumeInterruptedRun(tx: Tx, taskId: number, target: ConversationId): Promise<void> {
-  consumeInterruptedRunReport(await tx.doc(InterruptedRunReportsDoc), taskId, target);
-}
-
-/* ------------------------------------------------------------------------ */
-/* Verified internal-result delivery                                         */
-/* ------------------------------------------------------------------------ */
-
 /** The entry kind and task id an internal result event is admitted as. */
 export interface InternalResultIdentity {
   readonly kind: string;
   readonly taskId: number;
 }
 
-/** The entry one submission has actually placed, if any. A queued input has none yet. */
-export function placedEntryOf(record: SubmissionRecord): EntryId | undefined {
-  if (record.type !== "input") return undefined;
-  if (record.status === "placed" || record.status === "done") return record.entry;
-  return record.status === "unanswered" ? record.entry : undefined;
-}
-
-/** True only for this task's internal result entry in exactly this conversation. */
-export function isInternalResultEntry(
-  entry: EntryRecord | undefined,
-  conversationId: ConversationId,
-  expected: InternalResultIdentity,
-): boolean {
-  return entry !== undefined
-    && entry.conversationId === conversationId
-    && entry.kind === expected.kind
-    && isRecord(entry.data)
-    && entry.data.taskId === expected.taskId;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 /**
- * Durable dedupes an input by request ID alone, not by entry kind. Before treating a request ID as a
- * result's admission, the placed entry must be this task's internal result in this exact
- * conversation. A missing or foreign entry is not proof; an unreadable one reads as no proof.
+ * Admission proof for one task's internal result event in one exact conversation.
+ *
+ * Durable dedupes an input by request ID alone, not by entry kind, so an accepted submission or a
+ * foreign entry under the same ID is not proof of delivery. The matcher binds the conversation and
+ * expected identity once; each check then verifies only that exact entry or queued item.
  */
-export async function resultEntryMatches(
-  committer: Committer,
-  conversationId: ConversationId,
-  expected: InternalResultIdentity,
-  entryId: EntryId | undefined,
-  context: Context,
-): Promise<boolean> {
-  if (entryId === undefined) return false;
-  try {
-    const entry = await committer.commit((tx) => tx.entry(entryId), context);
-    return isInternalResultEntry(entry, conversationId, expected);
-  } catch {
-    return false;
+export class InternalResultMatcher {
+  readonly #conversationId: ConversationId;
+  readonly #expected: InternalResultIdentity;
+
+  constructor(conversationId: ConversationId, expected: InternalResultIdentity) {
+    this.#conversationId = conversationId;
+    this.#expected = Object.freeze({ kind: expected.kind, taskId: expected.taskId });
   }
-}
 
-/**
- * Inside one commit: whether queued submission `id` waits in the conversation's inbox with exactly
- * this task's internal result entry. A queued input is not yet in the transcript; this only proves
- * the queued submission is ours, never that the result was delivered.
- */
-export async function queuedResultMatches(
-  tx: Tx,
-  conversationId: ConversationId,
-  id: SubmissionRecord["id"],
-  expected: InternalResultIdentity,
-): Promise<boolean> {
-  const inbox = await tx.doc(InboxDoc, conversationId);
-  const item = inbox.items.find((candidate) => candidate.id === id);
-  if (item === undefined || item.mode === "write") return false;
-  const entry = item.entry as unknown;
-  return isRecord(entry) && entry.kind === expected.kind && isRecord(entry.data) && entry.data.taskId === expected.taskId;
+  /** The entry one submission has actually placed, if any. A queued input has none yet. */
+  placedEntry(record: SubmissionRecord): EntryId | undefined {
+    if (record.type !== "input") return undefined;
+    if (record.status === "placed" || record.status === "done") return record.entry;
+    return record.status === "unanswered" ? record.entry : undefined;
+  }
+
+  /** True only for this task's internal result entry in exactly this conversation. */
+  matchesEntry(entry: EntryRecord | undefined): boolean {
+    return entry !== undefined
+      && entry.conversationId === this.#conversationId
+      && entry.kind === this.#expected.kind
+      && isRecord(entry.data)
+      && entry.data.taskId === this.#expected.taskId;
+  }
+
+  /**
+   * Verify a placed entry ID by committing a fresh read. A missing or foreign entry is not proof;
+   * an unreadable one reads as no proof.
+   */
+  async matchesCommitted(committer: Committer, entryId: EntryId | undefined, context: Context): Promise<boolean> {
+    if (entryId === undefined) return false;
+    try {
+      return this.matchesEntry(await committer.commit((tx) => tx.entry(entryId), context));
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Inside one commit: whether queued submission `id` waits in the conversation's inbox with exactly
+   * this task's internal result entry. A queued input is not yet in the transcript; this only proves
+   * the queued submission is ours, never that the result was delivered.
+   */
+  async matchesQueued(tx: Tx, id: SubmissionRecord["id"]): Promise<boolean> {
+    const inbox = await tx.doc(InboxDoc, this.#conversationId);
+    const item = inbox.items.find((candidate) => candidate.id === id);
+    if (item === undefined || item.mode === "write") return false;
+    const entry = item.entry as unknown;
+    return isRecord(entry)
+      && entry.kind === this.#expected.kind
+      && isRecord(entry.data)
+      && entry.data.taskId === this.#expected.taskId;
+  }
 }

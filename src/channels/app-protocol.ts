@@ -14,11 +14,8 @@ import {
   MAIN_THREAD,
   PAIR_ALPHABET,
   PROTOCOL_VERSION,
-  validAgentName,
-  validDeviceLabel,
-  validPresetToken,
-  validThreadId,
-  validThreadTitle as validWireThreadTitle,
+  parseWire,
+  validWireField,
   type ActivityStep,
   type CommandInfo,
   type AttachmentInfo,
@@ -92,21 +89,21 @@ export type AppActivityStep = ActivityStep;
 
 /** A thread title (shared wire validator): 1–80 characters, not blank, nothing unprintable. */
 export function validThreadTitle(value: unknown): value is string {
-  return validWireThreadTitle(value);
+  return validWireField("thread-title", value);
 }
 
 export function parseThreadId(value: unknown): string | undefined {
-  return validThreadId(value) ? value : undefined;
+  return validWireField("thread-id", value) ? value : undefined;
 }
 
 /** A printable device label: 1–40 characters, no control or format characters (shared wire validator). */
 export function validAppLabel(value: unknown): value is string {
-  return validDeviceLabel(value);
+  return validWireField("device-label", value);
 }
 
 /** The hello reply's agent display name: 1–40 printable characters (shared wire validator). */
 export function validAppAgentName(value: unknown): value is string {
-  return validAgentName(value);
+  return validWireField("agent-name", value);
 }
 
 /**
@@ -114,7 +111,7 @@ export function validAppAgentName(value: unknown): value is string {
  * `/model` control accepts the same names `appPresetInfos` can advertise, never a wider set.
  */
 export function validAppPresetName(value: unknown): value is string {
-  return validPresetToken(value, APP_LIMITS.presetNameChars);
+  return validWireField("preset-name", value);
 }
 
 /** Project configured presets onto the bounded wire shape; entries with unprintable fields are dropped. */
@@ -124,8 +121,8 @@ export function appPresetInfos(
   const out: AppPresetInfo[] = [];
   for (const preset of presets ?? []) {
     const model = `${preset.provider}/${preset.modelId}`;
-    if (!validPresetToken(preset.name, APP_LIMITS.presetNameChars) ||
-        !validPresetToken(model, APP_LIMITS.presetModelChars)) continue;
+    if (!validWireField("preset-name", preset.name) ||
+        !validWireField("preset-model", model)) continue;
     out.push({ name: preset.name, model, ...(preset.thinkingLevel === undefined ? {} : { thinking: preset.thinkingLevel }) });
     if (out.length >= APP_LIMITS.maxPresets) break;
   }

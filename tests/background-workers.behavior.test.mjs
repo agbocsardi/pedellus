@@ -49,9 +49,9 @@ const [
   import(`${modules}/pi-durable/dist/index.js`),
   import(new URL('../dist/tools/index.js', import.meta.url).href),
   import(new URL('../dist/extensions/codemode.js', import.meta.url).href),
-  import(new URL('../dist/tasks/background.js', import.meta.url).href),
+  import(new URL('../dist/background.js', import.meta.url).href),
   import(new URL('../dist/channels/app-tasks.js', import.meta.url).href),
-  import(new URL('../dist/tasks/interruption.js', import.meta.url).href),
+  import(new URL('../dist/recovery/index.js', import.meta.url).href),
 ]);
 const { WORKER_INPUT_ENTRY_KIND, WORKER_RESULT_ENTRY_KIND, WORKER_STEER_ENTRY_KIND } = await import(
   new URL('../dist/types/entry-kinds.js', import.meta.url).href
