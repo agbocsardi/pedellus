@@ -67,8 +67,8 @@ function newKey(): string {
 export class Store {
   events = new Map<ThreadId, ChatEvent[]>(); // ascending by cursor within each thread
   outbox = new Map<string, Outgoing>();
-  threads = new Map<ThreadId, ThreadInfo>([[MAIN_THREAD, MAIN]]);
-  creates = new Map<string, ThreadCreate>();
+  private threads = new Map<ThreadId, ThreadInfo>([[MAIN_THREAD, MAIN]]);
+  private creates = new Map<string, ThreadCreate>();
   threadListUnavailable = false;
   forkRejected = false;
   /** Persisted push enrolment; the service worker reads its own copies. */
@@ -104,7 +104,7 @@ export class Store {
   /** The gateway's shared read cursor per thread (v2.md, Read state), from `read` events. */
   private sharedRead = new Map<ThreadId, number>();
   /** Set by the connection: report a view mark above the shared read cursor to the gateway. */
-  onRead?: (thread: ThreadId, cursor: number) => void;
+  private readReporter?: (thread: ThreadId, cursor: number) => void;
   /** Split messages by `${thread}\u0000${id}`: the parts received so far, keyed by `i`. */
   private splitMessages = new Map<string, { n: number; texts: Map<number, string> }>();
   private db: AppDb | null = null;
@@ -415,6 +415,17 @@ export class Store {
     return true;
   }
 
+  /**
+   * Register the connection that reports view marks above the shared read cursor to the gateway.
+   * The returned disposer only detaches this reporter, never a replacement connection's.
+   */
+  setReadReporter(reporter: (thread: ThreadId, cursor: number) => void): () => void {
+    this.readReporter = reporter;
+    return () => {
+      if (this.readReporter === reporter) this.readReporter = undefined;
+    };
+  }
+
   /** The in-memory half of a durable event: derived state, and what the caller persists. */
   private absorbDurable(ev: DurableEvent): { outgoing?: Outgoing; info?: ThreadInfo } {
     let outgoing: Outgoing | undefined;
@@ -702,6 +713,57 @@ export class Store {
     if (!this.threads.has(id)) this.cacheThread({ ...MAIN, id, title: "Thread" });
   }
 
+  /** Cached metadata for a thread, if this device knows it. */
+  threadInfo(thread: ThreadId): ThreadInfo | undefined {
+    return this.threads.get(thread);
+  }
+
+  hasThread(thread: ThreadId): boolean {
+    return this.threads.has(thread);
+  }
+
+  /** Main first, then open side threads, newest activity first */
+  openThreads(): ThreadInfo[] {
+    const main = this.threads.get(MAIN_THREAD);
+    const side = [...this.threads.values()].filter((t) => t.id !== MAIN_THREAD && !t.archived)
+      .sort((a, b) => Date.parse(b.lastAt) - Date.parse(a.lastAt));
+    return main ? [main, ...side] : side;
+  }
+
+  /** Every side thread, archived included, newest activity first. */
+  sideThreads(): ThreadInfo[] {
+    return [...this.threads.values()].filter((t) => t.id !== MAIN_THREAD)
+      .sort((a, b) => Date.parse(b.lastAt) - Date.parse(a.lastAt));
+  }
+
+  openSideThreadCount(): number {
+    let count = 0;
+    for (const t of this.threads.values()) if (t.id !== MAIN_THREAD && !t.archived) count++;
+    return count;
+  }
+
+  /** Side threads forked from `parent`, grouped by the source message they answer. */
+  forkedThreads(parent: ThreadId): Map<string, ThreadInfo[]> {
+    const forks = new Map<string, ThreadInfo[]>();
+    for (const t of this.threads.values()) {
+      if (t.origin?.thread !== parent) continue;
+      const children = forks.get(t.origin.messageId) ?? [];
+      children.push(t);
+      forks.set(t.origin.messageId, children);
+    }
+    return forks;
+  }
+
+  /** Whether any thread other than `except` is unread or running. */
+  hasOtherActivity(except: ThreadId): boolean {
+    for (const t of this.threads.values()) {
+      if (t.id === except) continue;
+      const state = this.statuses.get(t.id)?.state;
+      if (this.isUnread(t.id) || state === "queued" || state === "thinking" || state === "tool") return true;
+    }
+    return false;
+  }
+
   canWrite(thread: ThreadId) {
     const t = this.threads.get(thread);
     return thread === MAIN_THREAD || !!t?.createdAt && !t.archived;
@@ -822,7 +884,7 @@ export class Store {
     this.viewed.set(thread, cursor);
     this.changed(thread);
     void this.putViewMark(thread).catch(console.error);
-    if (cursor > (this.sharedRead.get(thread) ?? 0)) this.onRead?.(thread, cursor);
+    if (cursor > (this.sharedRead.get(thread) ?? 0)) this.readReporter?.(thread, cursor);
   }
 
   /** The gateway refused this mark; treat it as shared so it is not resent on every reconnect. */
@@ -1222,6 +1284,21 @@ export class Store {
     // Another window may already have advanced or discarded this entry.
     if (saved && !terminal(saved.state) &&
         (saved.state !== "admitted" || settled)) await store.put(next);
+  }
+
+  /** Creates still waiting to be acknowledged or failed, in queue order. */
+  pendingCreates(): ThreadCreate[] {
+    return [...this.creates.values()].filter((c) => !c.failed);
+  }
+
+  /** Every queued create, including failed ones shown in the thread sheet. */
+  createQueue(): readonly ThreadCreate[] {
+    return [...this.creates.values()];
+  }
+
+  canSendCreate(key: string): boolean {
+    const current = this.creates.get(key);
+    return current !== undefined && !current.failed;
   }
 
   async queueCreate(title?: string, from?: ThreadOrigin): Promise<ThreadCreate> {

@@ -11,15 +11,6 @@ export function archivedLabel(t: ThreadInfo | undefined) {
   return t?.archivedReason ? `Archived · ${t.archivedReason}` : "Archived";
 }
 
-/** Main first, then open side threads, newest activity first: the sidebar order
- * and the order Alt+↑/↓ steps through. */
-export function openThreads(store: Store): ThreadInfo[] {
-  const main = store.threads.get(MAIN_THREAD);
-  const side = [...store.threads.values()].filter((t) => t.id !== MAIN_THREAD && !t.archived)
-    .sort((a, b) => Date.parse(b.lastAt) - Date.parse(a.lastAt));
-  return main ? [main, ...side] : side;
-}
-
 export function ThreadSignals({ store, thread }: { store: Store; thread: string }) {
   const state = store.status(thread).state;
   return <>
@@ -43,9 +34,8 @@ export function ThreadList({ store, conn, online, onNew, onSelect }: {
     return () => { current = false; clearTimeout(timer); };
   }, [conn, online, query]);
 
-  const side = [...store.threads.values()].filter((t) => t.id !== MAIN_THREAD)
-    .sort((a, b) => Date.parse(b.lastAt) - Date.parse(a.lastAt));
-  const open = openThreads(store);
+  const side = store.sideThreads();
+  const open = store.openThreads();
   const archived = side.filter((t) => t.archived);
   const results = query ? store.searchThreads(query, remote?.query === query ? remote.ids : undefined) : [];
   const row = (t: ThreadInfo, snippet?: string) => (
@@ -74,7 +64,7 @@ export function ThreadList({ store, conn, online, onNew, onSelect }: {
         )
       ) : <>
         <SheetItem icon={PLUS_ICON} title="New thread" sub="Start an empty conversation" onClick={onNew} />
-        {[...store.creates.values()].map((c) => <p className="sheet-help" key={c.key}>
+        {store.createQueue().map((c) => <p className="sheet-help" key={c.key}>
           {c.title || "New thread"} · {c.failed ? "Could not create" : "Waits for connection"}
         </p>)}
         {open.map((t) => row(t))}

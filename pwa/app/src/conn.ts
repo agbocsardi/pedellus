@@ -103,6 +103,7 @@ export class Connection {
   private ackTimer: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
   private readonly offQueueChange: () => void;
+  private readonly detachReadReporter: () => void;
   private readonly onVisible = () => {
     if (!document.hidden) {
       this.suppressed = false;
@@ -121,7 +122,7 @@ export class Connection {
     );
     document.addEventListener("visibilitychange", this.onVisible);
     addEventListener("online", this.onOnline);
-    store.onRead = (thread, cursor) => this.read(thread, cursor);
+    this.detachReadReporter = store.setReadReporter((thread, cursor) => this.read(thread, cursor));
     this.offQueueChange = store.onQueueChange(() => {
       void store.reloadQueue().then(() => this.flushQueue()).catch(console.error);
     });
@@ -135,7 +136,7 @@ export class Connection {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
-    if (this.store.onRead) this.store.onRead = undefined;
+    this.detachReadReporter();
     this.dead = true;
     this.replayWrites = [];
     clearInterval(this.pingTimer);
@@ -344,8 +345,7 @@ export class Connection {
   }
 
   sendCreate(c: ThreadCreate, openFrom?: ThreadId) {
-    const current = this.store.creates.get(c.key);
-    if (this.disposed || this.store.connState !== "open" || this.creating.has(c.key) || !current || current.failed) return;
+    if (this.disposed || this.store.connState !== "open" || this.creating.has(c.key) || !this.store.canSendCreate(c.key)) return;
     if (this.request({ type: "req", id: this.id(), op: "thread.create", key: c.key, title: c.title, from: c.from }, async (res) => {
       this.creating.delete(c.key);
       if (!res || this.disposed) return; // No reply: retry the same key after replay.
@@ -486,7 +486,7 @@ export class Connection {
     if (this.disposed) return;
     this.flushOutgoing();
     for (const [thread, cursor] of this.store.unsharedReads()) this.read(thread, cursor);
-    for (const c of this.store.creates.values()) if (!c.failed) this.sendCreate(c);
+    for (const c of this.store.pendingCreates()) this.sendCreate(c);
   }
 
   // -- lifecycle ---------------------------------------------------------

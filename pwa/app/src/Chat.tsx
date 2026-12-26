@@ -14,7 +14,7 @@ import { clearAppBadge } from "./push";
 import { badTitle, SheetHost, type Sheet } from "./Sheets";
 import type { Store } from "./store";
 import { ThreadBubbles } from "./ThreadBubbles";
-import { openThreads, ThreadList } from "./ThreadList";
+import { ThreadList } from "./ThreadList";
 import { Icon } from "./ui";
 import { VoiceCall } from "./voice";
 
@@ -63,15 +63,15 @@ export function Chat({ store, conn }: { store: Store; conn: Connection }) {
 
   const thread = store.openThread;
   const main = thread === MAIN_THREAD;
-  const info = store.threads.get(thread);
+  const info = store.threadInfo(thread);
   const title = main ? store.agentName : info?.title ?? "New thread";
   const archived = !!info?.archived;
   const writable = store.canWrite(thread);
   const online = store.connState === "open";
   const running = !archived && isRunning(store.status(thread).state);
   const p = presence(store, thread);
-  const source = store.threads.get(info?.origin?.thread ?? MAIN_THREAD);
-  const back = source ?? store.threads.get(MAIN_THREAD)!;
+  const source = store.threadInfo(info?.origin?.thread ?? MAIN_THREAD);
+  const back = source ?? store.threadInfo(MAIN_THREAD)!;
   const cmdState: CommandState = { online, writable, running };
   const commands = store.commands ?? FALLBACK_COMMANDS;
   const presets = store.presets ?? [];
@@ -81,13 +81,7 @@ export function Chat({ store, conn }: { store: Store; conn: Connection }) {
   const chipText = shown === null ? "custom" : shown === undefined ? "model"
     : presetName(presets.find((p) => p.name === shown) ?? { name: shown, model: "" });
   const forkError = store.forkRejected ? "Could not start a side thread from that message." : "";
-  let hasOtherActivity = false;
-  for (const t of store.threads.values()) {
-    if (t.id !== thread && (store.isUnread(t.id) || isRunning(store.status(t.id).state))) {
-      hasOtherActivity = true;
-      break;
-    }
-  }
+  const hasOtherActivity = store.hasOtherActivity(thread);
 
   // The viewer belongs to one message of one thread; a thread switch closes it.
   useEffect(() => { setArtifact(null); }, [thread]);
@@ -142,8 +136,7 @@ export function Chat({ store, conn }: { store: Store; conn: Connection }) {
     const from = thread;
     const next = new VoiceCall();
     setCall(next);
-    const open = [...store.threads.values()].filter((t) => t.id !== MAIN_THREAD && !t.archived).length;
-    if (open >= LIMITS.maxOpenThreads) {
+    if (store.openSideThreadCount() >= LIMITS.maxOpenThreads) {
       next.fail("threadLimit");
       return;
     }
@@ -214,8 +207,7 @@ export function Chat({ store, conn }: { store: Store; conn: Connection }) {
     setBusy(true);
     setError("");
     try {
-      const count = [...store.threads.values()].filter((t) => t.id !== MAIN_THREAD && !t.archived).length;
-      if (count >= LIMITS.maxOpenThreads) {
+      if (store.openSideThreadCount() >= LIMITS.maxOpenThreads) {
         setError("Archive a side thread before creating another.");
         return;
       }
@@ -253,7 +245,7 @@ export function Chat({ store, conn }: { store: Store; conn: Connection }) {
   // postMessage from the service worker into the window it focused.
   useEffect(() => {
     const open = (id: string | undefined) => {
-      if (!id || !store.threads.has(id)) return false;
+      if (!id || !store.hasThread(id)) return false;
       store.selectThread(id);
       return true;
     };
@@ -315,7 +307,7 @@ export function Chat({ store, conn }: { store: Store; conn: Connection }) {
     const field = e.target instanceof HTMLElement && e.target.matches("input, textarea, select, [contenteditable]");
     if (field || e.ctrlKey || e.metaKey || sheet) return;
     if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
-    const ids = openThreads(store).map((t) => t.id);
+    const ids = store.openThreads().map((t) => t.id);
     const i = ids.indexOf(thread);
     if (i < 0) return;
     const next = ids[(i + (e.key === "ArrowDown" ? 1 : -1) + ids.length) % ids.length];

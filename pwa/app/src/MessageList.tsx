@@ -47,7 +47,7 @@ export const MessageList = memo(function MessageList({
   const main = thread === MAIN_THREAD;
   // A catch-up is streaming in: the list holds its place instead of chasing every append.
   const replaying = store.connState === "replaying";
-  const info = store.threads.get(thread);
+  const info = store.threadInfo(thread);
   const title = main ? store.agentName : info?.title ?? "New thread";
   const archived = !!info?.archived;
   const writable = store.canWrite(thread);
@@ -59,13 +59,7 @@ export const MessageList = memo(function MessageList({
   const p = presence(store, thread);
   const latest = store.latestViewable(thread);
   const origin = info?.origin;
-  const forks = new Map<string, ThreadInfo[]>();
-  for (const t of store.threads.values()) {
-    if (t.origin?.thread !== thread) continue;
-    const children = forks.get(t.origin.messageId) ?? [];
-    children.push(t);
-    forks.set(t.origin.messageId, children);
-  }
+  const forks = store.forkedThreads(thread);
 
   // A split message is one row: its parts are joined in `i` order here, and a message whose other
   // parts have not arrived yet is marked incomplete.
@@ -175,7 +169,7 @@ function OriginCard({ store, origin, onJump }: {
   store: Store; origin: ThreadOrigin; onJump: (cursor: number | undefined) => void;
 }) {
   useSyncExternalStore(store.subscribe, () => store.threadSnapshot(origin.thread));
-  const source = store.threads.get(origin.thread);
+  const source = store.threadInfo(origin.thread);
   const sourceMessage = store.events.get(origin.thread)?.find((ev): ev is MessageEvent =>
     ev.event === "message" && ev.id === origin.messageId);
   const sourceText = sourceMessage?.role === "assistant" ? withoutSpeechTags(sourceMessage.text) : sourceMessage?.text ?? "";

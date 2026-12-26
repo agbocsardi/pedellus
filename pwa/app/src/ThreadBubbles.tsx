@@ -1,6 +1,5 @@
 import { MAIN_THREAD, type ThreadInfo } from "./protocol";
 import type { Store } from "./store";
-import { openThreads } from "./ThreadList";
 
 /** The row stays one short line on a 320px phone; the thread sheet lists the rest. */
 const MAX_BUBBLES = 5;
@@ -47,7 +46,7 @@ function Bubble({ store, thread }: { store: Store; thread: ThreadInfo }) {
  */
 export function ThreadBubbles({ store }: { store: Store }) {
   // Only confirmed, writable threads: an unconfirmed or placeholder record would open read-only.
-  const threads = openThreads(store).filter((t) => t.id !== store.openThread && store.canWrite(t.id)).slice(0, MAX_BUBBLES);
+  const threads = store.openThreads().filter((t) => t.id !== store.openThread && store.canWrite(t.id)).slice(0, MAX_BUBBLES);
   if (!threads.length) return null;
   return (
     <nav className="thread-bubbles" aria-label="Recent threads">

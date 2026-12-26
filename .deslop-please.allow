@@ -1,8 +1,5 @@
 # Existing architectural debt suppressed by `deslop-please --allow`.
 # Fixing an entry here never fails CI; new issues not listed here fail.
-field-leak pedellus/pwa/app/src/store/Store::creates
-field-leak pedellus/pwa/app/src/store/Store::onRead
-field-leak pedellus/pwa/app/src/store/Store::threads
 shallow-module pedellus/pwa/protocol
 shallow-module pedellus/src/tasks
 wide-directory pwa/app/src/
