@@ -23,7 +23,7 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { createEditTool } from "@earendil-works/pi-durable/tools";
-import { extractAssistantText } from "../tasks/background.js";
+import { TaskLifecycle } from "../tasks/background.js";
 import type { DigestRunLimits } from "./digest-limits.js";
 import { bounded, MEMORY_DIGEST_LIMITS } from "./digest-prompt.js";
 import { mutationPathOf } from "./digest-paths.js";
@@ -381,7 +381,7 @@ export async function digestRunUsage(
 }
 
 export function answerText(entry: { readonly model?: readonly unknown[] } | undefined): string | null {
-  const body = extractAssistantText(entry).trim();
+  const body = TaskLifecycle.assistantText(entry).trim();
   return body === "" ? null : bounded(body, MEMORY_DIGEST_LIMITS.maxAnswerChars);
 }
 

@@ -22,11 +22,9 @@ const [
     BACKGROUND_INTERRUPTION_NOTICE,
     DIGEST_INTERRUPTION_NOTICE,
     INTERRUPTION_RECORD_DAMAGED_FAULT,
-    interruptionNoticeText,
-    interruptionOrigin,
+    InterruptionNotices,
     TURN_INTERRUPTION_NOTICE,
     TurnInterruptionMarksDoc,
-    turnInterruptionNoticeId,
   },
   { runTelegram },
   { BACKGROUND_CONTEXT, withCancel },
@@ -146,7 +144,7 @@ async function openRecovered(store) {
   assert.equal(task.state.status, "terminal");
   assert.equal(task.state.outcome.status, "orphaned");
   const outbox = await gateway.harness.snapshot(CronDeliveriesDoc, store.conversationId, context);
-  const notice = outbox.deliveries.find((record) => record.id === turnInterruptionNoticeId(store.taskId));
+  const notice = outbox.deliveries.find((record) => record.id === InterruptionNotices.noticeId(store.taskId));
   assert.ok(notice);
   assert.equal(notice.status, "pending");
   assert.equal(notice.text, TURN_INTERRUPTION_NOTICE);
@@ -283,30 +281,30 @@ test("interruption origin follows the active task class rather than a target con
         ? { originConversationId: chat, surface: "digest" }
         : undefined,
   };
-  assert.deepEqual(interruptionOrigin(chat, sources),
+  assert.deepEqual(InterruptionNotices.origin(chat, sources),
     { conversationId: chat, sessionKey: "telegram:7:chat:501", surface: "chat" });
-  assert.deepEqual(interruptionOrigin(automation, sources),
+  assert.deepEqual(InterruptionNotices.origin(automation, sources),
     { conversationId: chat, sessionKey: "telegram:7:chat:501", surface: "scheduled" });
-  assert.deepEqual(interruptionOrigin(workerTarget, sources),
+  assert.deepEqual(InterruptionNotices.origin(workerTarget, sources),
     { conversationId: chat, sessionKey: "telegram:7:chat:501", surface: "worker" });
-  assert.deepEqual(interruptionOrigin(digestTarget, sources),
+  assert.deepEqual(InterruptionNotices.origin(digestTarget, sources),
     { conversationId: chat, sessionKey: "telegram:7:chat:501", surface: "digest" });
-  assert.equal(interruptionOrigin(99, sources), undefined, "an unmapped target is never guessed");
-  assert.equal(interruptionNoticeText("pi.generation"), TURN_INTERRUPTION_NOTICE);
-  assert.equal(interruptionNoticeText("pi.generation", "chat"), TURN_INTERRUPTION_NOTICE);
+  assert.equal(InterruptionNotices.origin(99, sources), undefined, "an unmapped target is never guessed");
+  assert.equal(InterruptionNotices.text("pi.generation"), TURN_INTERRUPTION_NOTICE);
+  assert.equal(InterruptionNotices.text("pi.generation", "chat"), TURN_INTERRUPTION_NOTICE);
   assert.match(TURN_INTERRUPTION_NOTICE, /Previous turn was interrupted/);
-  assert.equal(interruptionNoticeText("pi.generation", "worker"), BACKGROUND_INTERRUPTION_NOTICE);
-  assert.equal(interruptionNoticeText("pi.generation", "scheduled"), BACKGROUND_INTERRUPTION_NOTICE);
-  assert.equal(interruptionNoticeText("pi.generation", "digest"), DIGEST_INTERRUPTION_NOTICE);
+  assert.equal(InterruptionNotices.text("pi.generation", "worker"), BACKGROUND_INTERRUPTION_NOTICE);
+  assert.equal(InterruptionNotices.text("pi.generation", "scheduled"), BACKGROUND_INTERRUPTION_NOTICE);
+  assert.equal(InterruptionNotices.text("pi.generation", "digest"), DIGEST_INTERRUPTION_NOTICE);
   for (const surface of ["worker", "scheduled", "digest"]) {
-    const text = interruptionNoticeText("pi.generation", surface);
+    const text = InterruptionNotices.text("pi.generation", surface);
     assert.doesNotMatch(text, /Previous turn/, `background ${surface} wording must not claim a user turn`);
     assert.match(text, /Recorded progress is preserved/);
   }
   assert.match(BACKGROUND_INTERRUPTION_NOTICE, /Ask me to continue/);
   assert.match(DIGEST_INTERRUPTION_NOTICE, /no action is needed/);
-  assert.equal(interruptionNoticeText("pi.compaction"), COMPACTION_INTERRUPTION_NOTICE);
-  assert.equal(interruptionNoticeText("pi.compaction", "digest"), COMPACTION_INTERRUPTION_NOTICE);
+  assert.equal(InterruptionNotices.text("pi.compaction"), COMPACTION_INTERRUPTION_NOTICE);
+  assert.equal(InterruptionNotices.text("pi.compaction", "digest"), COMPACTION_INTERRUPTION_NOTICE);
   assert.match(COMPACTION_INTERRUPTION_NOTICE, /compaction was interrupted/);
   assert.doesNotMatch(COMPACTION_INTERRUPTION_NOTICE, /Previous turn/);
 });
@@ -372,7 +370,7 @@ test("an unreadable interruption record is retired so startup stays available", 
 
     // The retired record is replaced by a fresh one, and the current cancellation still gets its notice.
     const outbox = await gateway.harness.snapshot(CronDeliveriesDoc, store.conversationId, context);
-    const notices = outbox.deliveries.filter((record) => record.id === turnInterruptionNoticeId(store.taskId));
+    const notices = outbox.deliveries.filter((record) => record.id === InterruptionNotices.noticeId(store.taskId));
     assert.equal(notices.length, 1);
     assert.equal(notices[0].text, TURN_INTERRUPTION_NOTICE);
     assert.deepEqual((await gateway.harness.snapshot(TurnInterruptionMarksDoc, context))?.marks ?? [], []);
@@ -442,7 +440,7 @@ test("a recovered notice reaches the authenticated Telegram chat once through th
     const recovered = await openRecovered(store);
     gateway = recovered.gateway;
     recovered.faux.setResponses([() => fauxAssistantMessage("hello reply")]);
-    const noticeId = turnInterruptionNoticeId(store.taskId);
+    const noticeId = InterruptionNotices.noticeId(store.taskId);
     watcher = outboxWatcher(
       gateway.harness,
       store.conversationId,
@@ -487,7 +485,7 @@ test("an ambiguous Telegram send is retained as unknown and never resent on reop
     const recovered = await openRecovered(store);
     gateway = recovered.gateway;
     recovered.faux.setResponses([() => fauxAssistantMessage("hello reply")]);
-    const noticeId = turnInterruptionNoticeId(store.taskId);
+    const noticeId = InterruptionNotices.noticeId(store.taskId);
     unknownWatcher = outboxWatcher(
       gateway.harness,
       store.conversationId,

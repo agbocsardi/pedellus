@@ -1,7 +1,7 @@
 /** Regenerate the native decoder's independent TypeScript contract oracle. */
 import { writeFileSync, mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { parseDurableEvent } from "../../pwa/protocol/v2.ts";
+import { ThreadProtocol } from "../../pwa/protocol/v2.ts";
 
 const at = "2026-12-11T12:00:00.000Z";
 const message = {
@@ -55,7 +55,7 @@ const cases: { name: string; raw: unknown }[] = [
   { name: "unknown-durable-kind", raw: { type: "event", event: "future", cursor: 16, thread: "main" } },
 ];
 
-const output = cases.map(({ name, raw }) => ({ name, raw, expected: parseDurableEvent(raw) ?? null }));
+const output = cases.map(({ name, raw }) => ({ name, raw, expected: ThreadProtocol.parseEvent(raw) ?? null }));
 const directory = new URL("../Fixtures/", import.meta.url);
 mkdirSync(directory, { recursive: true });
 writeFileSync(new URL("protocol-v2.json", directory), `${JSON.stringify(output, null, 2)}\n`);

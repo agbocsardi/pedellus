@@ -26,7 +26,7 @@ export interface PreparedContextReplay {
 
 /**
  * What Durable's durable state records about a pinned dispatch's provider response.
- * Nothing is claimed as "never dispatched": see `preparedResponseEvidence()`.
+ * Nothing is claimed as "never dispatched": see `PreparedDispatch.responseEvidence()`.
  */
 export type PreparedResponseEvidence =
   /** A committed partial of this attempt: the provider stream produced content; its remote outcome is unknown. */
@@ -40,8 +40,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+// "nanobot_tools" is no longer rendered, but historical transcripts may still persist it, so it
+// stays recognized here to keep prepared-context recovery of those turns intact.
+const NANOBOT_CONTEXT_SECTION_KEYS = new Set<string>([...Object.values(CONTEXT_SECTION_KEYS), "nanobot_tools"]);
+
+/** Inspection of prepared provider dispatches from Durable's durable state. */
+export class PreparedDispatch {
 /** Models selected into checkpoints by Durable's native provider-dispatch tasks. */
-export function preparedTaskModel(task: unknown): { provider: string; modelId: string } | undefined {
+static taskModel(task: unknown): { provider: string; modelId: string } | undefined {
   if (!isRecord(task) || typeof task.kind !== "string") return undefined;
   const { kind, id } = task;
   if (kind !== "pi.generation" && kind !== "pi.compaction") return undefined;
@@ -79,7 +85,7 @@ export function preparedTaskModel(task: unknown): { provider: string; modelId: s
 }
 
 /** The pinned model input of a live generation request/poll or compaction summarize. */
-export function preparedContextReplay(task: unknown): PreparedContextReplay | undefined {
+static contextReplay(task: unknown): PreparedContextReplay | undefined {
   if (!isRecord(task) || (task.kind !== "pi.generation" && task.kind !== "pi.compaction")) return undefined;
   const { id, conversationId, state } = task;
   if (!isRecord(state) || state.status === "terminal" || state.status === "completing" ||
@@ -123,7 +129,7 @@ export function preparedContextReplay(task: unknown): PreparedContextReplay | un
  * `poll` checkpoint records a received deferred handle, not whether a fetch was
  * attempted or answered. Compaction records no dispatch marker at all.
  */
-export function preparedResponseEvidence(
+static responseEvidence(
   replay: PreparedContextReplay,
   live: unknown,
 ): PreparedResponseEvidence {
@@ -142,12 +148,8 @@ export function preparedResponseEvidence(
   return generation.message === undefined ? "unrecorded" : "partial-response";
 }
 
-// "nanobot_tools" is no longer rendered, but historical transcripts may still persist it, so it
-// stays recognized here to keep prepared-context recovery of those turns intact.
-const NANOBOT_CONTEXT_SECTION_KEYS = new Set<string>([...Object.values(CONTEXT_SECTION_KEYS), "nanobot_tools"]);
-
 /** Whether the pinned model messages still carry a nonempty Nanobot context section. */
-export function hasPersistedNanobotContext(messages: readonly unknown[]): boolean {
+static hasNanobotContext(messages: readonly unknown[]): boolean {
   const effective = new Map<string, string>();
   for (const message of messages) {
     if (!isRecord(message) || message.role !== "system" || !isRecord(message.sections)) continue;
@@ -159,4 +161,5 @@ export function hasPersistedNanobotContext(messages: readonly unknown[]): boolea
     }
   }
   return [...effective.values()].some((value) => value.length > 0);
+}
 }

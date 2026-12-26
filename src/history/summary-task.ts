@@ -59,7 +59,7 @@ import {
   type TaskRuntime,
   type Tx,
 } from "@earendil-works/pi-durable";
-import { terminalAborted, terminalCompleted, terminalFailed } from "../tasks/background.js";
+import { TaskLifecycle } from "../tasks/background.js";
 import { EPISODE_SUMMARIZER_VERSION, EpisodeDoc, type HistoryEpisode } from "./episodes.js";
 import {
   EPISODE_SUMMARY_FAILURES,
@@ -585,7 +585,7 @@ export function createEpisodeSummaries(options: EpisodeSummaryOptions): EpisodeS
       const job = findJob(queue, input.startEntryId, input.summarizerVersion);
       if (job === undefined) {
         await endChain(tx, conversationId, taskId, now);
-        return terminalAborted(
+        return TaskLifecycle.aborted(
           resultOf(input, "superseded", EPISODE_SUMMARY_FAILURES.jobNotQueued),
           EPISODE_SUMMARY_FAILURES.jobNotQueued,
         );
@@ -602,7 +602,7 @@ export function createEpisodeSummaries(options: EpisodeSummaryOptions): EpisodeS
           job.updatedAtMs = now;
           dropFailedOverflow(queue);
           await endChain(tx, conversationId, taskId, now);
-          return terminalFailed(
+          return TaskLifecycle.failed(
             resultOf(input, "failed", EPISODE_SUMMARY_FAILURES.conversationOutOfScope),
             EPISODE_SUMMARY_FAILURES.conversationOutOfScope,
           );
@@ -612,7 +612,7 @@ export function createEpisodeSummaries(options: EpisodeSummaryOptions): EpisodeS
         // The claim belongs to a newer replacement. Leave the job alone; this task is stale, but its
         // terminal state must still hand the chain over so nothing stalls.
         await endChain(tx, conversationId, taskId, now);
-        return terminalAborted(
+        return TaskLifecycle.aborted(
           resultOf(input, "superseded", EPISODE_SUMMARY_FAILURES.jobClaimedElsewhere),
           EPISODE_SUMMARY_FAILURES.jobClaimedElsewhere,
         );
@@ -625,7 +625,7 @@ export function createEpisodeSummaries(options: EpisodeSummaryOptions): EpisodeS
         job.updatedAtMs = now;
         dropFailedOverflow(queue);
         await endChain(tx, conversationId, taskId, now);
-        return terminalFailed(
+        return TaskLifecycle.failed(
           resultOf(input, "failed", EPISODE_SUMMARY_FAILURES.boundaryMissing),
           EPISODE_SUMMARY_FAILURES.boundaryMissing,
         );
@@ -636,7 +636,7 @@ export function createEpisodeSummaries(options: EpisodeSummaryOptions): EpisodeS
         // the version that produced it stays durable. Removing this redundant job loses no work.
         removeJob(queue, input.startEntryId, input.summarizerVersion);
         await endChain(tx, conversationId, taskId, now);
-        return terminalAborted(
+        return TaskLifecycle.aborted(
           resultOf(input, "superseded", EPISODE_SUMMARY_FAILURES.alreadyReady),
           EPISODE_SUMMARY_FAILURES.alreadyReady,
         );
@@ -652,7 +652,7 @@ export function createEpisodeSummaries(options: EpisodeSummaryOptions): EpisodeS
         // live job or a ready/failed record.
         removeJob(queue, input.startEntryId, input.summarizerVersion);
         await endChain(tx, conversationId, taskId, now);
-        return terminalAborted(
+        return TaskLifecycle.aborted(
           resultOf(input, "superseded", EPISODE_SUMMARY_FAILURES.versionChanged),
           EPISODE_SUMMARY_FAILURES.versionChanged,
         );
@@ -774,7 +774,7 @@ export function createEpisodeSummaries(options: EpisodeSummaryOptions): EpisodeS
     const queue = await tx.doc(EpisodeSummaryQueueDoc, conversationId);
     removeJob(queue, input.startEntryId, input.summarizerVersion);
     await endChain(tx, conversationId, taskId, now);
-    return terminalCompleted(resultOf(input, "ready", null));
+    return TaskLifecycle.completed(resultOf(input, "ready", null));
   };
 
   /** Record a classified failure in the episode document, the summary record and the queue. */
@@ -817,7 +817,7 @@ export function createEpisodeSummaries(options: EpisodeSummaryOptions): EpisodeS
     }
     dropFailedOverflow(queue);
     await endChain(tx, conversationId, taskId, now);
-    return terminalFailed(resultOf(input, "failed", failure), failure);
+    return TaskLifecycle.failed(resultOf(input, "failed", failure), failure);
   };
 
   const summaryTask = defineTask<
@@ -846,7 +846,7 @@ export function createEpisodeSummaries(options: EpisodeSummaryOptions): EpisodeS
             const episode = await episodeDoc(tx, runtime.conversationId, task.input.startEntryId);
             if (episode.endEntryId <= 0) {
               await endChain(tx, runtime.conversationId, runtime.taskId as number, runtime.now());
-              return terminalAborted(
+              return TaskLifecycle.aborted(
                 resultOf(task.input, "superseded", EPISODE_SUMMARY_FAILURES.boundaryMissing),
                 EPISODE_SUMMARY_FAILURES.boundaryMissing,
               );
@@ -1294,7 +1294,7 @@ export function createEpisodeSummaries(options: EpisodeSummaryOptions): EpisodeS
           // without a worker; spend is bounded by the attempt budget and explicit retry policy.
           await startIfIdle(tx, conversationId, runtime.now());
         }
-        return terminalAborted(resultOf(input, "aborted", null), "aborted");
+        return TaskLifecycle.aborted(resultOf(input, "aborted", null), "aborted");
       }, context);
     },
   });

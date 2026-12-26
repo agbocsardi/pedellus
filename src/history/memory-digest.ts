@@ -111,18 +111,7 @@ import {
 } from "./digest-scope.js";
 import { isRecord } from "../transcript.js";
 import { InterruptedRunReportsDoc } from "../tasks/interruption.js";
-import {
-  consumeInterruptedRun,
-  interruptedRunSuppressed,
-  placedEntryOf,
-  resultEntryMatches as committedResultMatches,
-  terminalAborted,
-  terminalCompleted,
-  terminalFailed,
-  waitForTurnAnswer,
-  withdrawTargetWork,
-  type ConversationCommitter,
-} from "../tasks/background.js";
+import { InternalResults, TaskLifecycle, type ConversationCommitter } from "../tasks/background.js";
 
 // The scope guard, prompt and verifier are separate modules; their public surface stays here.
 export {
@@ -709,7 +698,7 @@ async function waitForAnswer(
   conversation: Pick<ConversationHandle, "waitForIdle">,
   context: Context,
 ): Promise<Settlement> {
-  const wait = await waitForTurnAnswer(submission, conversation, context);
+  const wait = await TaskLifecycle.waitForAnswer(submission, conversation, context);
   if (wait.kind === "settled") return settlementOf(wait.record);
   if (wait.kind === "unresolved") {
     return {
@@ -975,7 +964,7 @@ export function createMemoryDigest(options: MemoryDigestOptions): MemoryDigest {
     entryId: EntryId | undefined,
     context: Context,
   ): Promise<boolean> =>
-    committedResultMatches(harness, origin, { kind: MEMORY_DIGEST_RESULT_ENTRY_KIND, taskId }, entryId, context);
+    InternalResults.resultEntryMatches(harness, origin, { kind: MEMORY_DIGEST_RESULT_ENTRY_KIND, taskId }, entryId, context);
 
   /**
    * Keep a terminal run visible when its record is missing and Durable holds a foreign or queued
@@ -1049,7 +1038,7 @@ export function createMemoryDigest(options: MemoryDigestOptions): MemoryDigest {
       }
       // Only an already-placed matching entry proves the event was admitted.
       if (existing !== undefined && await resultEntryMatches(
-        harness, origin, taskId, placedEntryOf(existing), context,
+        harness, origin, taskId, InternalResults.placedEntryOf(existing), context,
       )) {
         return false;
       }
@@ -1081,7 +1070,7 @@ export function createMemoryDigest(options: MemoryDigestOptions): MemoryDigest {
       return false;
     }
     // A queued, missing or foreign entry under this request ID is not this result's admission.
-    if (!(await resultEntryMatches(harness, origin, taskId, placedEntryOf(record), context))) {
+    if (!(await resultEntryMatches(harness, origin, taskId, InternalResults.placedEntryOf(record), context))) {
       if (notice === undefined) await ensurePendingNotice(harness, origin, taskId, context);
       return false;
     }
@@ -1246,11 +1235,11 @@ export function createMemoryDigest(options: MemoryDigestOptions): MemoryDigest {
             let reportSuppressed = false;
             if (target !== null && settle.status === "failed") {
               // An unreadable record must not fail the terminal commit; the run reports as usual.
-              reportSuppressed = await interruptedRunSuppressed(lazyHarnessReader, Number(running.id), target, context);
+              reportSuppressed = await InternalResults.suppressed(lazyHarnessReader, Number(running.id), target, context);
             }
             await runtime.commit(async (tx) => {
               if (reportSuppressed) {
-                await consumeInterruptedRun(tx, Number(running.id), target!);
+                await InternalResults.consume(tx, Number(running.id), target!);
               }
               if (target !== null) {
                 try {
@@ -1283,10 +1272,10 @@ export function createMemoryDigest(options: MemoryDigestOptions): MemoryDigest {
                 ...(reportSuppressed ? { interruptedByStartupRecovery: true } : {}),
               };
               return settle.status === "completed"
-                ? terminalCompleted(next)
+                ? TaskLifecycle.completed(next)
                 : settle.status === "unknown"
-                  ? terminalAborted(next, settle.message)
-                  : terminalFailed(next, settle.message);
+                  ? TaskLifecycle.aborted(next, settle.message)
+                  : TaskLifecycle.failed(next, settle.message);
             }, context);
             if (nextInput !== undefined) return;
             try {
@@ -1337,7 +1326,7 @@ export function createMemoryDigest(options: MemoryDigestOptions): MemoryDigest {
 
           if (parsed === undefined) {
             // A damaged record still retires whatever target it already prepared.
-            if (target !== null) await withdrawTargetWork(runtime, target, context);
+            if (target !== null) await TaskLifecycle.withdrawTargetWork(runtime, target, context);
             const result: MemoryDigestRunResult = {
               outcome: "failed",
               error: "memory digest task input is invalid",
@@ -1366,7 +1355,7 @@ export function createMemoryDigest(options: MemoryDigestOptions): MemoryDigest {
           if (consumedThrough(cursor, parsed)) {
             // An earlier attempt acknowledged this batch and then crashed before its terminal
             // commit. Nothing is re-run: report the durable truth and let this task settle.
-            if (target !== null) await withdrawTargetWork(runtime, target, context);
+            if (target !== null) await TaskLifecycle.withdrawTargetWork(runtime, target, context);
             const result: MemoryDigestRunResult = {
               outcome: "consumed",
               error: null,
@@ -1434,7 +1423,7 @@ export function createMemoryDigest(options: MemoryDigestOptions): MemoryDigest {
           // The model chosen at start must still be configured. A narrowed catalog never silently
           // substitutes another model: this run fails closed without a provider call or cursor move.
           if (!options.allowModel(parsed.model)) {
-            if (target !== null) await withdrawTargetWork(runtime, target, context);
+            if (target !== null) await TaskLifecycle.withdrawTargetWork(runtime, target, context);
             await failed("the digest model is no longer in the configured model catalog");
             return;
           }
@@ -1455,7 +1444,7 @@ export function createMemoryDigest(options: MemoryDigestOptions): MemoryDigest {
             try {
               use = await digestRunUsage(options.harness(), target, parsed.limits, context);
             } catch (error) {
-              await withdrawTargetWork(runtime, target, context);
+              await TaskLifecycle.withdrawTargetWork(runtime, target, context);
               await failed(
                 `the digest run's spending budget could not be read: ` +
                 `${error instanceof Error ? error.message : String(error)}`,
@@ -1463,7 +1452,7 @@ export function createMemoryDigest(options: MemoryDigestOptions): MemoryDigest {
               return;
             }
             if (!parsed.limits.spendingAdmissionOnly && use.successfulRequests >= parsed.limits.maxRequests) {
-              await withdrawTargetWork(runtime, target, context);
+              await TaskLifecycle.withdrawTargetWork(runtime, target, context);
               await failed(
                 "memory digestion reached its configured successful-response budget before another request; " +
                 "the batch was not acknowledged",
@@ -1471,7 +1460,7 @@ export function createMemoryDigest(options: MemoryDigestOptions): MemoryDigest {
               return;
             }
             if (use.unaccountedResponses > 0) {
-              await withdrawTargetWork(runtime, target, context);
+              await TaskLifecycle.withdrawTargetWork(runtime, target, context);
               await failed(
                 "memory digestion cannot verify a committed response's reported usage; " +
                 "the batch was not acknowledged",
@@ -1479,7 +1468,7 @@ export function createMemoryDigest(options: MemoryDigestOptions): MemoryDigest {
               return;
             }
             if (!parsed.limits.spendingAdmissionOnly && use.chargedInputTokens >= parsed.limits.maxInputTokens) {
-              await withdrawTargetWork(runtime, target, context);
+              await TaskLifecycle.withdrawTargetWork(runtime, target, context);
               await failed(
                 "memory digestion reached its configured input-token budget before another request; " +
                 "the batch was not acknowledged",
@@ -1532,7 +1521,7 @@ export function createMemoryDigest(options: MemoryDigestOptions): MemoryDigest {
             prompt = await loadCurationPrompt(options.workspaceRoot);
             index = await loadWorkspaceIndex(options.workspaceRoot);
           } catch (error) {
-            await withdrawTargetWork(runtime, targetId, context);
+            await TaskLifecycle.withdrawTargetWork(runtime, targetId, context);
             await failed(
               `the digest prompt or workspace index could not be read: ${error instanceof Error ? error.message : String(error)}`,
             );
@@ -1540,7 +1529,7 @@ export function createMemoryDigest(options: MemoryDigestOptions): MemoryDigest {
           }
 
           if (deadline !== null && clock() >= deadline) {
-            await withdrawTargetWork(runtime, targetId, context);
+            await TaskLifecycle.withdrawTargetWork(runtime, targetId, context);
             await failed("the digest turn exceeded its time budget before it settled");
             return;
           }
@@ -1586,7 +1575,7 @@ export function createMemoryDigest(options: MemoryDigestOptions): MemoryDigest {
               } finally {
                 disarm?.();
               }
-              if (settlement.status === "error") await withdrawTargetWork(runtime, targetId, context);
+              if (settlement.status === "error") await TaskLifecycle.withdrawTargetWork(runtime, targetId, context);
             }
           } catch (error) {
             if (runtime.signal.aborted) return;
@@ -1622,7 +1611,7 @@ export function createMemoryDigest(options: MemoryDigestOptions): MemoryDigest {
           // unverifiable range or an empty report fails the batch without an acknowledgement, and the
           // same accounting applies to a resumed attempt after a reopen.
           if (settlement.entryId === null || settlement.answerEntryId === null) {
-            await withdrawTargetWork(runtime, targetId, context);
+            await TaskLifecycle.withdrawTargetWork(runtime, targetId, context);
             await failed(TURN_FAILURE_REASONS.unverifiable);
             return;
           }
@@ -1641,7 +1630,7 @@ export function createMemoryDigest(options: MemoryDigestOptions): MemoryDigest {
             checked = { status: "failed", reason: TURN_FAILURE_REASONS.unverifiable };
           }
           if (checked.status !== "ok") {
-            await withdrawTargetWork(runtime, targetId, context);
+            await TaskLifecycle.withdrawTargetWork(runtime, targetId, context);
             await failed(checked.reason);
             return;
           }
@@ -1712,11 +1701,11 @@ export function createMemoryDigest(options: MemoryDigestOptions): MemoryDigest {
             // An unreadable frontier is reported as not consumed; the cursor is never inferred.
           }
         }
-        if (target !== null) await withdrawTargetWork(runtime, target, context);
+        if (target !== null) await TaskLifecycle.withdrawTargetWork(runtime, target, context);
         let reportSuppressed = false;
         if (target !== null) {
           // Same bounded rule: an unreadable record never blocks the cancellation commit.
-          reportSuppressed = await interruptedRunSuppressed(lazyHarnessReader, Number(running.id), target, context);
+          reportSuppressed = await InternalResults.suppressed(lazyHarnessReader, Number(running.id), target, context);
         }
         const result: MemoryDigestRunResult = {
           outcome: "aborted",
@@ -1740,7 +1729,7 @@ export function createMemoryDigest(options: MemoryDigestOptions): MemoryDigest {
         };
         await runtime.commit(async (tx) => {
           if (reportSuppressed) {
-            await consumeInterruptedRun(tx, Number(running.id), target!);
+            await InternalResults.consume(tx, Number(running.id), target!);
           }
           if (target !== null) {
             try {
@@ -1754,7 +1743,7 @@ export function createMemoryDigest(options: MemoryDigestOptions): MemoryDigest {
               // Unchanged outcome; a reopened gateway prunes the terminal target.
             }
           }
-          return terminalAborted(result, "memory digestion was cancelled");
+          return TaskLifecycle.aborted(result, "memory digestion was cancelled");
         }, context);
         try {
           await notifyThrough(options.harness(), running.conversationId, Number(running.id), context);

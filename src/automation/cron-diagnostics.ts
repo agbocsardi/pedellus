@@ -9,7 +9,7 @@ import {
   type TaskRecord,
 } from "@earendil-works/pi-durable";
 import { completePrefix, sanitizeTerminalText } from "../types/text.js";
-import { extractAssistantText } from "../tasks/background.js";
+import { TaskLifecycle } from "../tasks/background.js";
 import { classifyAutomationConversation, CronConversationDoc } from "./cron-conversations.js";
 import { CronDeliveriesDoc } from "./cron-delivery.js";
 import { CRON_RUN_TASK_NAME, CronJobsDoc, type CronJob, type CronJobsDocument } from "./cron.js";
@@ -416,7 +416,7 @@ export async function diagnoseCronOccurrence(
           if (answer.conversationId !== targetId || answer.id <= input.id) {
             return unavailable("provenance-unavailable");
           }
-          const text = extractAssistantText(answer);
+          const text = TaskLifecycle.assistantText(answer);
           const shape = describeAssistantAnswer(answer);
           if (base.outcome === "reported-failure" && text.trimStart().split(/\r?\n/, 1)[0]?.trim() !== "[FAILED]") {
             return unavailable("provenance-unavailable");

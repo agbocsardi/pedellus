@@ -2,7 +2,7 @@
 import { clientsClaim } from "workbox-core";
 import { cleanupOutdatedCaches, precacheAndRoute } from "workbox-precaching";
 import { DB_NAME, DEFAULT_AGENT_NAME, STORES } from "./db-constants";
-import { LIMITS, MAIN_THREAD, validThreadId, type PushPayload } from "./protocol";
+import { LIMITS, MAIN_THREAD, ThreadProtocol, type PushPayload } from "./protocol";
 
 declare const self: ServiceWorkerGlobalScope & {
   __WB_MANIFEST: { url: string; revision: string | null }[];
@@ -57,7 +57,7 @@ function parse(data: PushMessageData | null): PushPayload | null {
     const raw: unknown = data.json();
     if (!raw || typeof raw !== "object") return null;
     const { v, thread, unread } = raw as Record<string, unknown>;
-    if (v !== 2 || !validThreadId(thread)) return null;
+    if (v !== 2 || !ThreadProtocol.validId(thread)) return null;
     const count = Number.isInteger(unread) ? Math.min(Math.max(unread as number, 0), LIMITS.pushUnreadCap) : 0;
     return { v: 2, thread, unread: count };
   } catch {
@@ -99,7 +99,7 @@ self.addEventListener("push", (event) => {
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const data = event.notification.data as { thread?: string; url?: string } | undefined;
-  const thread = validThreadId(data?.thread) ? data.thread : MAIN_THREAD;
+  const thread = ThreadProtocol.validId(data?.thread) ? data.thread : MAIN_THREAD;
   event.waitUntil((async () => {
     const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     const client = windows.find((c) => {

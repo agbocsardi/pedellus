@@ -12,7 +12,7 @@ import { withAbortSignal } from "@earendil-works/chord/context";
 import type { Context, JsonValue } from "@earendil-works/chord";
 import type { ConversationId, NextTaskState, TaskRuntime, Tx } from "@earendil-works/pi-durable";
 import { completePrefix, sanitizeTerminalText } from "../types/text.js";
-import { extractAssistantText } from "../tasks/background.js";
+import { TaskLifecycle } from "../tasks/background.js";
 import { CRON_ONE_OFF_QUEUE_LIMIT } from "./cron-conversations.js";
 import type {
   ClassifyGateOutcome,
@@ -224,7 +224,7 @@ export function describeAssistantAnswer(
       }
     }
   }
-  const trimmed = extractAssistantText(entry).trim();
+  const trimmed = TaskLifecycle.assistantText(entry).trim();
   if (trimmed === "[SILENT]") {
     return {
       kind: "retired-silent",

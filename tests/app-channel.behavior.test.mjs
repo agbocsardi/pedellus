@@ -2998,7 +2998,8 @@ test('the idle archive cancels a quarantined question whose live open card the r
 // The wire validators live once in pwa/protocol/v2.ts; the gateway and the app both apply them.
 test('hello.presets at the gateway bounds survive the app parser; past them they are dropped', async () => {
   const { appPresetInfos } = await import('../dist/channels/app-protocol.js');
-  const { LIMITS, parsePresets } = await import('../dist/channels/generated/protocol-v2.js');
+  const { LIMITS, ContentProtocol } = await import('../dist/channels/generated/protocol-v2.js');
+  const parsePresets = ContentProtocol.parsePresets;
   const name = 'p'.repeat(LIMITS.presetNameChars);
   const longName = 'q'.repeat(65); // the app used to drop 65–80 characters
   const provider = 'fixture';
@@ -3025,29 +3026,31 @@ test('hello.presets at the gateway bounds survive the app parser; past them they
 
 test('shared field validators: titles, labels, agent names, pair codes, thread ids', async () => {
   const v = await import('../dist/channels/generated/protocol-v2.js');
+  const { ThreadProtocol, PairingProtocol } = v;
   const gateway = await import('../dist/channels/app-protocol.js');
-  assert.ok(v.validThreadTitle('Trip ✈ plans'));
-  assert.ok(v.validThreadTitle('x'.repeat(v.LIMITS.threadTitleChars)));
-  assert.ok(!v.validThreadTitle('x'.repeat(v.LIMITS.threadTitleChars + 1)));
-  assert.ok(!v.validThreadTitle('   '));
-  assert.ok(!v.validThreadTitle('line break'));
-  assert.ok(!v.validThreadTitle('tab\there'));
+  assert.ok(ThreadProtocol.validTitle('Trip ✈ plans'));
+  assert.ok(ThreadProtocol.validTitle('x'.repeat(v.LIMITS.threadTitleChars)));
+  assert.ok(!ThreadProtocol.validTitle('x'.repeat(v.LIMITS.threadTitleChars + 1)));
+  assert.ok(!ThreadProtocol.validTitle('   '));
+  assert.ok(!ThreadProtocol.validTitle('line break'));
+  assert.ok(!ThreadProtocol.validTitle('tab\there'));
   assert.equal(gateway.validThreadTitle('ok'), true);
   for (const label of ["Gergo's iPhone", ' padded', 'x'.repeat(41), '', 'bidi‮']) {
-    assert.equal(v.validDeviceLabel(label), gateway.validAppLabel(label), label);
+    assert.equal(PairingProtocol.validDeviceLabel(label), gateway.validAppLabel(label), label);
   }
-  assert.ok(v.validDeviceLabel("Gergo's iPhone") && !v.validDeviceLabel(' padded') && !v.validDeviceLabel('bidi‮'));
-  assert.ok(v.validAgentName('Pedellus') && !v.validAgentName('x'.repeat(41)) && !v.validAgentName('  '));
-  assert.equal(v.normalizePairCode('ab-cd io23 9xyz'), 'ABCD239X');
-  assert.ok(v.validPairCode('ABCD2345') && !v.validPairCode('ABCD234') && !v.validPairCode('ABCDI234'));
-  assert.ok(v.validThreadId('main') && v.validThreadId('t_abc') && !v.validThreadId('t_') && !v.validThreadId('other'));
+  assert.ok(PairingProtocol.validDeviceLabel("Gergo's iPhone") && !PairingProtocol.validDeviceLabel(' padded') && !PairingProtocol.validDeviceLabel('bidi‮'));
+  assert.ok(PairingProtocol.validAgentName('Pedellus') && !PairingProtocol.validAgentName('x'.repeat(41)) && !PairingProtocol.validAgentName('  '));
+  assert.equal(PairingProtocol.normalizePairCode('ab-cd io23 9xyz'), 'ABCD239X');
+  assert.ok(PairingProtocol.validPairCode('ABCD2345') && !PairingProtocol.validPairCode('ABCD234') && !PairingProtocol.validPairCode('ABCDI234'));
+  assert.ok(ThreadProtocol.validId('main') && ThreadProtocol.validId('t_abc') && !ThreadProtocol.validId('t_') && !ThreadProtocol.validId('other'));
   assert.equal(gateway.parseThreadId('t_abc'), 't_abc');
   assert.ok(v.LIMITS.taskIdPattern.test('w:12') && v.LIMITS.taskIdPattern.test('c:job_1') && !v.LIMITS.taskIdPattern.test('x:1'));
   assert.equal(gateway.APP_LIMITS.taskIdPattern, v.LIMITS.taskIdPattern, 'one task id rule for both sides');
 });
 
 test('parseDurableEvent keeps well-formed events and refuses malformed ones before the app stores them', async () => {
-  const { parseDurableEvent, parseThreadInfo } = await import('../dist/channels/generated/protocol-v2.js');
+  const { ThreadProtocol } = await import('../dist/channels/generated/protocol-v2.js');
+  const { parseEvent: parseDurableEvent, parseInfo: parseThreadInfo } = ThreadProtocol;
   const message = {
     type: 'event', event: 'message', cursor: 7, thread: 'main', id: 'm1', role: 'assistant', text: 'hi',
     at: '2026-11-24T10:00:00.000Z', key: 'k1', extra: 'dropped',

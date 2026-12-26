@@ -301,84 +301,6 @@ const BIDI = /[\u202a-\u202e\u2066-\u2069]/u;
  */
 const PRINTABLE = /^[\x20-\x7e\u00a0-\uffff]+$/u;
 
-export function validThreadId(value: unknown): value is ThreadId {
-  return typeof value === "string" && LIMITS.threadIdPattern.test(value);
-}
-
-/**
- * A thread title: 1–80 code points, not blank, and no character of Unicode category C (controls,
- * format characters such as ZWJ, private use, unassigned, lone surrogates) or Zl/Zp. Emoji are
- * allowed unless they need a joiner or variation selector of category Cf.
- */
-export function validThreadTitle(value: unknown): value is string {
-  return typeof value === "string" && Array.from(value).length <= LIMITS.threadTitleChars &&
-    value.trim() !== "" && !/[\p{C}\p{Zl}\p{Zp}]/u.test(value);
-}
-
-/**
- * A device label: 1–40 UTF-16 units of `PRINTABLE` (BMP only, no C0/C1 controls), no bidi
- * override or isolate, and no leading or trailing whitespace.
- */
-export function validDeviceLabel(value: unknown): value is string {
-  if (typeof value !== "string") return false;
-  if (value.length < LIMITS.labelMinChars || value.length > LIMITS.labelMaxChars) return false;
-  // Spaces are fine inside a label ("Gergo's iPhone"), never at either end.
-  if (value.trim() !== value) return false;
-  return PRINTABLE.test(value) && !BIDI.test(value);
-}
-
-/**
- * `hello.agent`, the gateway's display name: 1–40 UTF-16 units of `PRINTABLE` (BMP only, no C0/C1
- * controls), no bidi override or isolate, not blank; inner and outer spaces are allowed.
- */
-export function validAgentName(value: unknown): value is string {
-  if (typeof value !== "string" || value.length === 0) return false;
-  if (value.length > LIMITS.agentNameMaxChars || value.trim() === "") return false;
-  return PRINTABLE.test(value) && !BIDI.test(value);
-}
-
-/** One pairing code as typed: upper-cased, anything outside `PAIR_ALPHABET` dropped, bounded. */
-export function normalizePairCode(input: string): string {
-  return [...input.toUpperCase()].filter((c) => PAIR_ALPHABET.includes(c)).join("").slice(0, LIMITS.pairCodeChars);
-}
-
-export function validPairCode(value: unknown): value is string {
-  return typeof value === "string" && value.length === LIMITS.pairCodeChars &&
-    [...value].every((c) => PAIR_ALPHABET.includes(c));
-}
-
-/**
- * A preset `name` or `model`: 1–`max` UTF-16 units, with no whitespace (`\s`), no C0 or C1
- * control character or DEL (U+0000–U+001F, U+007F–U+009F, e.g. U+0085) and no bidi control.
- */
-export function validPresetToken(value: unknown, max: number): value is string {
-  return typeof value === "string" && value.length > 0 && value.length <= max &&
-    !/[\u0000-\u001f\u007f-\u009f\s]/u.test(value) && !BIDI.test(value);
-}
-
-/**
- * `hello.presets` as a client reads it: well-formed, uniquely named entries within the bounds the
- * gateway projects them with; `undefined` when the field is absent or not a list.
- */
-export function parsePresets(raw: unknown): PresetInfo[] | undefined {
-  if (!Array.isArray(raw)) return undefined;
-  const seen = new Set<string>();
-  const text = (v: unknown): v is string => typeof v === "string" && v.trim() !== "" &&
-    v.length <= LIMITS.presetLabelChars && !/[\p{Cc}]/u.test(v);
-  const out: PresetInfo[] = [];
-  for (const p of raw) {
-    if (out.length >= LIMITS.maxPresets) break;
-    if (!p || typeof p !== "object") continue;
-    const { name, label, model, thinking } = p as Record<string, unknown>;
-    if (!validPresetToken(name, LIMITS.presetNameChars) || seen.has(name) ||
-        !validPresetToken(model, LIMITS.presetModelChars) ||
-        (label !== undefined && !text(label)) || (thinking !== undefined && !text(thinking))) continue;
-    seen.add(name);
-    out.push({ name, model, ...(label ? { label } : {}), ...(thinking ? { thinking } : {}) });
-  }
-  return out;
-}
-
 const isIso = (v: unknown): v is string => typeof v === "string" && !Number.isNaN(Date.parse(v));
 const isCursor = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
 const isText = (v: unknown): v is string => typeof v === "string";
@@ -387,23 +309,6 @@ const oneOf = <T extends string>(v: unknown, values: readonly T[]): v is T =>
   typeof v === "string" && (values as readonly string[]).includes(v);
 const record = (v: unknown): Record<string, unknown> | undefined =>
   v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
-
-/** Well-formed `ActivityStep`s, bounded by `maxActivitySteps`/`activityToolChars`; the rest dropped. */
-export function parseActivitySteps(raw: unknown): ActivityStep[] {
-  if (!Array.isArray(raw)) return [];
-  const out: ActivityStep[] = [];
-  for (const item of raw.slice(0, LIMITS.maxActivitySteps)) {
-    const step = record(item);
-    if (!step) continue;
-    const { id, tool, state, startedAt, endedAt } = step;
-    if (!isId(id) || !isId(tool) || !oneOf(state, ["running", "done", "failed"] as const) || !isIso(startedAt)) continue;
-    out.push({
-      id: id.slice(0, LIMITS.activityStepIdChars), tool: tool.slice(0, LIMITS.activityToolChars), state, startedAt,
-      ...(isIso(endedAt) ? { endedAt } : {}),
-    });
-  }
-  return out;
-}
 
 const ATTACHMENT_KINDS = ["image", "audio", "file", "artifact"] as const;
 
@@ -425,26 +330,6 @@ function parseAttachments(raw: unknown): AttachmentInfo[] | undefined {
   return out.length ? out : undefined;
 }
 
-/** One well-formed `ThreadInfo` (a `thread` event or a `threads` reply entry), or `undefined`. */
-export function parseThreadInfo(raw: unknown): ThreadInfo | undefined {
-  const t = record(raw);
-  if (!t || !validThreadId(t.id) || !isText(t.title) || typeof t.archived !== "boolean" ||
-      !isText(t.createdAt) || !isText(t.lastAt)) return undefined;
-  const origin = record(t.origin);
-  if (t.origin !== undefined && (!origin || !validThreadId(origin.thread) || !isId(origin.messageId))) return undefined;
-  if (t.archivedReason !== undefined && !oneOf(t.archivedReason, ["manual", "idle"] as const)) return undefined;
-  // A badge is display metadata for a side thread only: `main` never carries one, not even from a
-  // gateway or state file that sends one anyway.
-  if (t.badge !== undefined && (t.id === MAIN_THREAD || !validThreadBadge(t.badge))) return undefined;
-  const badge = t.badge as ThreadBadge | undefined;
-  return {
-    id: t.id, title: t.title, archived: t.archived, createdAt: t.createdAt, lastAt: t.lastAt,
-    ...(t.archivedReason === undefined ? {} : { archivedReason: t.archivedReason }),
-    ...(badge === undefined ? {} : { badge: { emoji: badge.emoji, verb: badge.verb } }),
-    ...(origin ? { origin: { thread: origin.thread as ThreadId, messageId: origin.messageId as string } } : {}),
-  };
-}
-
 /** One badge field: 1–`max` code points, printable (no control, line or paragraph separator or
  * other format character) and not blank. */
 function badgeText(value: unknown, max: number): value is string {
@@ -453,79 +338,203 @@ function badgeText(value: unknown, max: number): value is string {
   return length > 0 && length <= max && !/[\p{C}\p{Zl}\p{Zp}]/u.test(value) && !/^\s+$/u.test(value);
 }
 
-/** A `ThreadInfo.badge`: exactly an emoji and a verb within their bounds. */
-export function validThreadBadge(value: unknown): value is ThreadBadge {
-  const badge = record(value);
-  return badge !== undefined && badgeText(badge.emoji, LIMITS.threadBadgeEmojiChars) &&
-    badgeText(badge.verb, LIMITS.threadBadgeVerbChars);
-}
-
 const QUESTION_OPTION_IDS = ["a", "b", "c", "d"] as const;
 
-/**
- * One durable server event (`message`, `settled`, `divider`, `reaction`, `read`, `question`, `thread`), or
- * `undefined` when a required field is missing or malformed. Malformed optional fields are dropped
- * rather than refusing the event. The result holds only known fields, so it is safe to persist.
- */
-export function parseDurableEvent(raw: unknown): DurableEvent | undefined {
-  const f = record(raw);
-  if (!f || f.type !== "event" || !isCursor(f.cursor)) return undefined;
-  const cursor = f.cursor;
-  if (f.event === "thread") {
-    const thread = parseThreadInfo(f.thread);
-    return thread && { type: "event", event: "thread", cursor, thread };
+/** Device and pairing field rules shared by the gateway and the app. */
+export class PairingProtocol {
+  /**
+   * A device label: 1–40 UTF-16 units of `PRINTABLE` (BMP only, no C0/C1 controls), no bidi
+   * override or isolate, and no leading or trailing whitespace.
+   */
+  static validDeviceLabel(value: unknown): value is string {
+    if (typeof value !== "string") return false;
+    if (value.length < LIMITS.labelMinChars || value.length > LIMITS.labelMaxChars) return false;
+    // Spaces are fine inside a label ("Gergo's iPhone"), never at either end.
+    if (value.trim() !== value) return false;
+    return PRINTABLE.test(value) && !BIDI.test(value);
   }
-  if (!validThreadId(f.thread)) return undefined;
-  const thread = f.thread;
-  switch (f.event) {
-    case "message": {
-      if (!isId(f.id) || !oneOf(f.role, ["user", "assistant", "notice"] as const) || !isText(f.text) || !isText(f.at)) return;
-      const part = record(f.part);
-      const validPart = part && Number.isSafeInteger(part.n) && Number.isSafeInteger(part.i) &&
-        (part.i as number) >= 0 && (part.i as number) < (part.n as number) && (part.n as number) <= LIMITS.maxMessageParts;
-      if (f.part !== undefined && !validPart) return undefined;
-      const attachments = parseAttachments(f.attachments);
-      const steps = f.role === "assistant" ? parseActivitySteps(f.steps) : [];
-      const omitted = typeof f.omitted === "number" && Number.isSafeInteger(f.omitted) && f.omitted > 0 ? f.omitted : undefined;
-      return {
-        type: "event", event: "message", cursor, thread, id: f.id, role: f.role, text: f.text, at: f.at,
-        ...(isText(f.key) ? { key: f.key } : {}),
-        ...(attachments ? { attachments } : {}),
-        ...(steps.length ? { steps } : {}),
-        ...(steps.length && omitted !== undefined ? { omitted } : {}),
-        ...(validPart ? { part: { i: part.i as number, n: part.n as number } } : {}),
-      };
+
+  /**
+   * `hello.agent`, the gateway's display name: 1–40 UTF-16 units of `PRINTABLE` (BMP only, no C0/C1
+   * controls), no bidi override or isolate, not blank; inner and outer spaces are allowed.
+   */
+  static validAgentName(value: unknown): value is string {
+    if (typeof value !== "string" || value.length === 0) return false;
+    if (value.length > LIMITS.agentNameMaxChars || value.trim() === "") return false;
+    return PRINTABLE.test(value) && !BIDI.test(value);
+  }
+
+  /** One pairing code as typed: upper-cased, anything outside `PAIR_ALPHABET` dropped, bounded. */
+  static normalizePairCode(input: string): string {
+    return [...input.toUpperCase()].filter((c) => PAIR_ALPHABET.includes(c)).join("").slice(0, LIMITS.pairCodeChars);
+  }
+
+  static validPairCode(value: unknown): value is string {
+    return typeof value === "string" && value.length === LIMITS.pairCodeChars &&
+      [...value].every((c) => PAIR_ALPHABET.includes(c));
+  }
+}
+
+/** Preset and activity content rules shared by the gateway and the app. */
+export class ContentProtocol {
+  /**
+   * A preset `name` or `model`: 1–`max` UTF-16 units, with no whitespace (`\s`), no C0 or C1
+   * control character or DEL (U+0000–U+001F, U+007F–U+009F, e.g. U+0085) and no bidi control.
+   */
+  static validPresetToken(value: unknown, max: number): value is string {
+    return typeof value === "string" && value.length > 0 && value.length <= max &&
+      !/[\u0000-\u001f\u007f-\u009f\s]/u.test(value) && !BIDI.test(value);
+  }
+
+  /**
+   * `hello.presets` as a client reads it: well-formed, uniquely named entries within the bounds the
+   * gateway projects them with; `undefined` when the field is absent or not a list.
+   */
+  static parsePresets(raw: unknown): PresetInfo[] | undefined {
+    if (!Array.isArray(raw)) return undefined;
+    const seen = new Set<string>();
+    const text = (v: unknown): v is string => typeof v === "string" && v.trim() !== "" &&
+      v.length <= LIMITS.presetLabelChars && !/[\p{Cc}]/u.test(v);
+    const out: PresetInfo[] = [];
+    for (const p of raw) {
+      if (out.length >= LIMITS.maxPresets) break;
+      if (!p || typeof p !== "object") continue;
+      const { name, label, model, thinking } = p as Record<string, unknown>;
+      if (!ContentProtocol.validPresetToken(name, LIMITS.presetNameChars) || seen.has(name) ||
+          !ContentProtocol.validPresetToken(model, LIMITS.presetModelChars) ||
+          (label !== undefined && !text(label)) || (thinking !== undefined && !text(thinking))) continue;
+      seen.add(name);
+      out.push({ name, model, ...(label ? { label } : {}), ...(thinking ? { thinking } : {}) });
     }
-    case "settled":
-      if (!isText(f.key) || !oneOf(f.outcome, ["answered", "failed", "aborted"] as const)) return;
-      return {
-        type: "event", event: "settled", cursor, thread, key: f.key, outcome: f.outcome,
-        ...(f.outcome === "failed" && oneOf(f.reason, ["quota", "auth", "rate_limit", "model"] as const) ? { reason: f.reason } : {}),
-      };
-    case "divider":
-      if (!isText(f.at) || !oneOf(f.reason, ["new", "idle"] as const)) return;
-      return { type: "event", event: "divider", cursor, thread, at: f.at, reason: f.reason };
-    case "reaction":
-      if (!isId(f.message) || f.by !== "owner" || (f.emoji !== null && !oneOf(f.emoji, REACTIONS))) return;
-      return { type: "event", event: "reaction", cursor, thread, message: f.message, by: "owner", emoji: f.emoji };
-    case "read":
-      if (!isCursor(f.upTo) || f.upTo >= cursor) return;
-      return { type: "event", event: "read", cursor, thread, upTo: f.upTo };
-    case "question": {
-      if (!isText(f.id) || !LIMITS.questionIdPattern.test(f.id) || !isText(f.prompt) || !isText(f.expiresAt) ||
-          !oneOf(f.state, ["open", "answered", "expired", "cancelled", "unknown"] as const) || !Array.isArray(f.options)) return;
-      const options: QuestionOption[] = [];
-      for (const item of f.options) {
-        const o = record(item);
-        if (!o || !oneOf(o.id, QUESTION_OPTION_IDS) || !isText(o.label)) return undefined;
-        options.push({ id: o.id, label: o.label, ...(isText(o.description) ? { description: o.description } : {}) });
+    return out;
+  }
+
+  /** Well-formed `ActivityStep`s, bounded by `maxActivitySteps`/`activityToolChars`; the rest dropped. */
+  static parseActivitySteps(raw: unknown): ActivityStep[] {
+    if (!Array.isArray(raw)) return [];
+    const out: ActivityStep[] = [];
+    for (const item of raw.slice(0, LIMITS.maxActivitySteps)) {
+      const step = record(item);
+      if (!step) continue;
+      const { id, tool, state, startedAt, endedAt } = step;
+      if (!isId(id) || !isId(tool) || !oneOf(state, ["running", "done", "failed"] as const) || !isIso(startedAt)) continue;
+      out.push({
+        id: id.slice(0, LIMITS.activityStepIdChars), tool: tool.slice(0, LIMITS.activityToolChars), state, startedAt,
+        ...(isIso(endedAt) ? { endedAt } : {}),
+      });
+    }
+    return out;
+  }
+}
+
+/** Thread, badge and durable-event rules shared by the gateway and the app. */
+export class ThreadProtocol {
+  static validId(value: unknown): value is ThreadId {
+    return typeof value === "string" && LIMITS.threadIdPattern.test(value);
+  }
+
+  /**
+   * A thread title: 1–80 code points, not blank, and no character of Unicode category C (controls,
+   * format characters such as ZWJ, private use, unassigned, lone surrogates) or Zl/Zp. Emoji are
+   * allowed unless they need a joiner or variation selector of category Cf.
+   */
+  static validTitle(value: unknown): value is string {
+    return typeof value === "string" && Array.from(value).length <= LIMITS.threadTitleChars &&
+      value.trim() !== "" && !/[\p{C}\p{Zl}\p{Zp}]/u.test(value);
+  }
+
+  /** A `ThreadInfo.badge`: exactly an emoji and a verb within their bounds. */
+  static validBadge(value: unknown): value is ThreadBadge {
+    const badge = record(value);
+    return badge !== undefined && badgeText(badge.emoji, LIMITS.threadBadgeEmojiChars) &&
+      badgeText(badge.verb, LIMITS.threadBadgeVerbChars);
+  }
+
+  /** One well-formed `ThreadInfo` (a `thread` event or a `threads` reply entry), or `undefined`. */
+  static parseInfo(raw: unknown): ThreadInfo | undefined {
+    const t = record(raw);
+    if (!t || !ThreadProtocol.validId(t.id) || !isText(t.title) || typeof t.archived !== "boolean" ||
+        !isText(t.createdAt) || !isText(t.lastAt)) return undefined;
+    const origin = record(t.origin);
+    if (t.origin !== undefined && (!origin || !ThreadProtocol.validId(origin.thread) || !isId(origin.messageId))) return undefined;
+    if (t.archivedReason !== undefined && !oneOf(t.archivedReason, ["manual", "idle"] as const)) return undefined;
+    // A badge is display metadata for a side thread only: `main` never carries one, not even from a
+    // gateway or state file that sends one anyway.
+    if (t.badge !== undefined && (t.id === MAIN_THREAD || !ThreadProtocol.validBadge(t.badge))) return undefined;
+    const badge = t.badge as ThreadBadge | undefined;
+    return {
+      id: t.id, title: t.title, archived: t.archived, createdAt: t.createdAt, lastAt: t.lastAt,
+      ...(t.archivedReason === undefined ? {} : { archivedReason: t.archivedReason }),
+      ...(badge === undefined ? {} : { badge: { emoji: badge.emoji, verb: badge.verb } }),
+      ...(origin ? { origin: { thread: origin.thread as ThreadId, messageId: origin.messageId as string } } : {}),
+    };
+  }
+
+  /**
+   * One durable server event (`message`, `settled`, `divider`, `reaction`, `read`, `question`, `thread`), or
+   * `undefined` when a required field is missing or malformed. Malformed optional fields are dropped
+   * rather than refusing the event. The result holds only known fields, so it is safe to persist.
+   */
+  static parseEvent(raw: unknown): DurableEvent | undefined {
+    const f = record(raw);
+    if (!f || f.type !== "event" || !isCursor(f.cursor)) return undefined;
+    const cursor = f.cursor;
+    if (f.event === "thread") {
+      const thread = ThreadProtocol.parseInfo(f.thread);
+      return thread && { type: "event", event: "thread", cursor, thread };
+    }
+    if (!ThreadProtocol.validId(f.thread)) return undefined;
+    const thread = f.thread;
+    switch (f.event) {
+      case "message": {
+        if (!isId(f.id) || !oneOf(f.role, ["user", "assistant", "notice"] as const) || !isText(f.text) || !isText(f.at)) return;
+        const part = record(f.part);
+        const validPart = part && Number.isSafeInteger(part.n) && Number.isSafeInteger(part.i) &&
+          (part.i as number) >= 0 && (part.i as number) < (part.n as number) && (part.n as number) <= LIMITS.maxMessageParts;
+        if (f.part !== undefined && !validPart) return undefined;
+        const attachments = parseAttachments(f.attachments);
+        const steps = f.role === "assistant" ? ContentProtocol.parseActivitySteps(f.steps) : [];
+        const omitted = typeof f.omitted === "number" && Number.isSafeInteger(f.omitted) && f.omitted > 0 ? f.omitted : undefined;
+        return {
+          type: "event", event: "message", cursor, thread, id: f.id, role: f.role, text: f.text, at: f.at,
+          ...(isText(f.key) ? { key: f.key } : {}),
+          ...(attachments ? { attachments } : {}),
+          ...(steps.length ? { steps } : {}),
+          ...(steps.length && omitted !== undefined ? { omitted } : {}),
+          ...(validPart ? { part: { i: part.i as number, n: part.n as number } } : {}),
+        };
       }
-      if (options.length === 0) return undefined;
-      return {
-        type: "event", event: "question", cursor, thread, id: f.id, prompt: f.prompt, options, expiresAt: f.expiresAt,
-        state: f.state, ...(oneOf(f.answer, QUESTION_OPTION_IDS) ? { answer: f.answer } : {}),
-      };
+      case "settled":
+        if (!isText(f.key) || !oneOf(f.outcome, ["answered", "failed", "aborted"] as const)) return;
+        return {
+          type: "event", event: "settled", cursor, thread, key: f.key, outcome: f.outcome,
+          ...(f.outcome === "failed" && oneOf(f.reason, ["quota", "auth", "rate_limit", "model"] as const) ? { reason: f.reason } : {}),
+        };
+      case "divider":
+        if (!isText(f.at) || !oneOf(f.reason, ["new", "idle"] as const)) return;
+        return { type: "event", event: "divider", cursor, thread, at: f.at, reason: f.reason };
+      case "reaction":
+        if (!isId(f.message) || f.by !== "owner" || (f.emoji !== null && !oneOf(f.emoji, REACTIONS))) return;
+        return { type: "event", event: "reaction", cursor, thread, message: f.message, by: "owner", emoji: f.emoji };
+      case "read":
+        if (!isCursor(f.upTo) || f.upTo >= cursor) return;
+        return { type: "event", event: "read", cursor, thread, upTo: f.upTo };
+      case "question": {
+        if (!isText(f.id) || !LIMITS.questionIdPattern.test(f.id) || !isText(f.prompt) || !isText(f.expiresAt) ||
+            !oneOf(f.state, ["open", "answered", "expired", "cancelled", "unknown"] as const) || !Array.isArray(f.options)) return;
+        const options: QuestionOption[] = [];
+        for (const item of f.options) {
+          const o = record(item);
+          if (!o || !oneOf(o.id, QUESTION_OPTION_IDS) || !isText(o.label)) return undefined;
+          options.push({ id: o.id, label: o.label, ...(isText(o.description) ? { description: o.description } : {}) });
+        }
+        if (options.length === 0) return undefined;
+        return {
+          type: "event", event: "question", cursor, thread, id: f.id, prompt: f.prompt, options, expiresAt: f.expiresAt,
+          state: f.state, ...(oneOf(f.answer, QUESTION_OPTION_IDS) ? { answer: f.answer } : {}),
+        };
+      }
     }
+    return undefined;
   }
-  return undefined;
 }

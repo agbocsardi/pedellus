@@ -41,7 +41,7 @@ import type { Conversation, ConversationId, DocumentReader, EntryId, Harness, Li
 
 import type { CronDeliveryRecord } from "../types/cron-delivery.js";
 import { createAppLoginSurface } from "./app-login.js";
-import { isTurnInterruptionNotice } from "../tasks/interruption.js";
+import { InterruptionNotices } from "../tasks/interruption.js";
 import { CHANNEL_STATE_SESSION_SUFFIX } from "../history/scope.js";
 import { AskQuestionsDoc, cancelPendingQuestions, type AskQuestionsDocument } from "../questions/index.js";
 import {
@@ -635,7 +635,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       // cap nor for the snapshot cap: its result waits in the outbox until room exists, and every
       // other thread (main included) keeps flowing.
       // A host interruption notice waits behind a held control acknowledgement in its thread.
-      if (isTurnInterruptionNotice(record)) return !heldAcknowledgement(state, thread);
+      if (InterruptionNotices.isNotice(record)) return !heldAcknowledgement(state, thread);
       if (threadInfo(state, thread)?.archived !== true) return true;
       if (!canOpenSideThread(state)) return false;
       if (snapshotBlocked === undefined) {
@@ -661,7 +661,7 @@ export async function runApp(gateway: AppGateway, options: AppOptions, context: 
       const doc = await tx.doc(AppState, stateConversation.id);
       const info = threadInfo(doc, thread);
       if (info === undefined) return;
-      const interruption = isTurnInterruptionNotice(entry);
+      const interruption = InterruptionNotices.isNotice(entry);
       // Rechecked in the commit: the notice is left pending for the next scan while a held
       // acknowledgement in this thread is still waiting for its control.
       if (interruption && heldAcknowledgement(doc, thread)) return;

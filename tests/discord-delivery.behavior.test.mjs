@@ -29,7 +29,7 @@ import {
 
 const { superviseChannels } = await import(new URL('../dist/cli.js', import.meta.url).href);
 const { DiscordState } = await import(new URL('../dist/channels/discord-state.js', import.meta.url).href);
-const { turnInterruptionDelivery } = await import(new URL('../dist/tasks/interruption.js', import.meta.url).href);
+const { InterruptionNotices } = await import(new URL('../dist/tasks/interruption.js', import.meta.url).href);
 
 function delivery(id, overrides = {}) {
   return {
@@ -274,7 +274,7 @@ test('a recorded interruption notice is delivered as ordinary host text', { time
     doc.origins[CHANNEL_ID] = { botId: BOT_ID, senderId: USER_ID, kind: 'channel', admittedAtMs: Date.now() };
   });
   // Recorded by the gateway's own startup recovery, in the origin chat's bounded outbox.
-  const notice = turnInterruptionDelivery(sessionKeys.channel, 77, Date.now(), 'pi.generation', 'worker');
+  const notice = InterruptionNotices.delivery(sessionKeys.channel, 77, Date.now(), 'pi.generation', 'worker');
   await admitDelivery(store.gateway, sessionKeys.channel, notice);
   const harness = syntheticTransport();
   const adapter = startDiscord(store, harness, { streaming: false });

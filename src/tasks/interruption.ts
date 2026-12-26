@@ -38,20 +38,6 @@ export type InterruptedPreparedKind = "pi.generation" | "pi.compaction";
 /** The owner-visible class of the surface a cancelled prepared dispatch belonged to. */
 export type InterruptionSurface = "chat" | "worker" | "digest" | "scheduled";
 
-/**
- * Truthful wording for the interrupted class. Compaction is background maintenance wherever it ran;
- * an owner turn keeps its manual continuation suggestion, and background work never claims a turn.
- */
-export function interruptionNoticeText(
-  kind: InterruptedPreparedKind,
-  surface: InterruptionSurface = "chat",
-): string {
-  if (kind === "pi.compaction") return COMPACTION_INTERRUPTION_NOTICE;
-  if (surface === "worker" || surface === "scheduled") return BACKGROUND_INTERRUPTION_NOTICE;
-  if (surface === "digest") return DIGEST_INTERRUPTION_NOTICE;
-  return TURN_INTERRUPTION_NOTICE;
-}
-
 /** Record ids in the shared bounded delivery outbox that are host interruption notices, not cron results. */
 export const TURN_INTERRUPTION_NOTICE_ID_PREFIX = "host:turn-interrupted:";
 
@@ -93,59 +79,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-/** Strict validation: a mark this build does not understand is never overwritten or guessed. */
-export function parseTurnInterruptionMarks(doc: unknown): TurnInterruptionMark[] {
-  if (!isRecord(doc) || !Array.isArray(doc.marks)) {
-    throw new Error("Stored interruption recovery record is malformed");
-  }
-  const seen = new Set<number>();
-  const marks: TurnInterruptionMark[] = [];
-  for (const entry of doc.marks) {
-    if (!isRecord(entry)
-      || !Number.isSafeInteger(entry.taskId) || (entry.taskId as number) < 1
-      || (entry.kind !== "pi.generation" && entry.kind !== "pi.compaction")
-      || !Number.isSafeInteger(entry.originConversationId) || (entry.originConversationId as number) < 1
-      || typeof entry.sessionKey !== "string" || entry.sessionKey.length === 0
-      || !Number.isSafeInteger(entry.createdAtMs) || (entry.createdAtMs as number) < 0) {
-      throw new Error("Stored interruption recovery record is malformed");
-    }
-    if (seen.has(entry.taskId as number)) {
-      throw new Error("Stored interruption recovery record repeats a task");
-    }
-    seen.add(entry.taskId as number);
-    marks.push({
-      taskId: entry.taskId as number,
-      kind: entry.kind,
-      originConversationId: entry.originConversationId as ConversationId,
-      sessionKey: entry.sessionKey,
-      createdAtMs: entry.createdAtMs as number,
-    });
-  }
-  return marks;
-}
-
 export type TurnInterruptionMarkAdmission = "added" | "duplicate" | "full";
-
-/** Add one mark without touching an existing one. The caller supplies the validated persisted list. */
-export function addTurnInterruptionMark(
-  doc: Draft<TurnInterruptionMarks>,
-  mark: TurnInterruptionMark,
-  max: number = TURN_INTERRUPTION_MAX_MARKS,
-): TurnInterruptionMarkAdmission {
-  const marks = parseTurnInterruptionMarks(doc);
-  if (marks.some((entry) => entry.taskId === mark.taskId)) return "duplicate";
-  if (marks.length >= max) return "full";
-  doc.marks = [...marks, mark];
-  return "added";
-}
-
-/** Remove exactly the named task marks; other marks stay untouched. Returns the number removed. */
-export function removeTurnInterruptionMarks(doc: Draft<TurnInterruptionMarks>, taskIds: ReadonlySet<number>): number {
-  const marks = parseTurnInterruptionMarks(doc);
-  const kept = marks.filter((entry) => !taskIds.has(entry.taskId));
-  doc.marks = kept;
-  return marks.length - kept.length;
-}
 
 export type TurnInterruptionOrigin = {
   readonly conversationId: ConversationId;
@@ -166,62 +100,6 @@ export type InterruptionOriginSources = {
 };
 
 /**
- * The legitimate owning surface of a prepared dispatch, in class order: a mapped chat owns itself,
- * a scheduled-run automation conversation is owned by its origin, and a worker/digest target is
- * owned by the run task that created it. A target with no mapped-chat origin yields none rather than
- * routing a user-facing notice to a task-owned conversation.
- */
-export function interruptionOrigin(
-  conversationId: ConversationId,
-  sources: InterruptionOriginSources,
-): TurnInterruptionOrigin | undefined {
-  const direct = sources.chatSessionKey(conversationId);
-  if (direct !== undefined) return { conversationId, sessionKey: direct, surface: "chat" };
-  const automation = sources.automationOrigin(conversationId);
-  if (automation !== undefined) {
-    const sessionKey = sources.chatSessionKey(automation);
-    if (sessionKey !== undefined) return { conversationId: automation, sessionKey, surface: "scheduled" };
-  }
-  const background = sources.backgroundOrigin(conversationId);
-  if (background !== undefined) {
-    const sessionKey = sources.chatSessionKey(background.originConversationId);
-    if (sessionKey !== undefined) {
-      return { conversationId: background.originConversationId, sessionKey, surface: background.surface };
-    }
-  }
-  return undefined;
-}
-
-export function turnInterruptionNoticeId(taskId: number): string {
-  if (!Number.isSafeInteger(taskId) || taskId < 1) {
-    throw new Error("Interruption notice requires a positive integer task id");
-  }
-  return `${TURN_INTERRUPTION_NOTICE_ID_PREFIX}${taskId}`;
-}
-
-/** One pending delivery through the existing bounded channel outbox; keyed by task for idempotent admission. */
-export function turnInterruptionDelivery(
-  sessionKey: string,
-  taskId: number,
-  createdAtMs: number,
-  kind: InterruptedPreparedKind = "pi.generation",
-  surface: InterruptionSurface = "chat",
-): CronDeliveryRecord {
-  if (sessionKey.length === 0) throw new Error("Interruption notice requires an origin session key");
-  if (!Number.isSafeInteger(createdAtMs) || createdAtMs < 0) {
-    throw new Error("Interruption notice requires a valid creation time");
-  }
-  return {
-    id: turnInterruptionNoticeId(taskId),
-    sessionKey,
-    text: interruptionNoticeText(kind, surface),
-    createdAtMs,
-    status: "pending",
-    nextChunkIndex: 0,
-  };
-}
-
-/**
  * Fixed, credential-free fault text for a store whose interruption record could not be read. Retiring
  * it keeps startup available; the notices it held are gone, so this is the only remaining evidence.
  */
@@ -229,9 +107,134 @@ export const INTERRUPTION_RECORD_DAMAGED_FAULT =
   "an unreadable interruption record was retired so startup could continue; a pending interruption " +
   "notice may have been lost";
 
-/** True for a host interruption notice record, including a settled or held one. */
-export function isTurnInterruptionNotice(record: { readonly id?: unknown }): boolean {
-  return typeof record.id === "string" && record.id.startsWith(TURN_INTERRUPTION_NOTICE_ID_PREFIX);
+/** Owner-visible interruption notices: wording, owning surface, id and outbox record. */
+export class InterruptionNotices {
+  /**
+   * Truthful wording for the interrupted class. Compaction is background maintenance wherever it ran;
+   * an owner turn keeps its manual continuation suggestion, and background work never claims a turn.
+   */
+  static text(kind: InterruptedPreparedKind, surface: InterruptionSurface = "chat"): string {
+    if (kind === "pi.compaction") return COMPACTION_INTERRUPTION_NOTICE;
+    if (surface === "worker" || surface === "scheduled") return BACKGROUND_INTERRUPTION_NOTICE;
+    if (surface === "digest") return DIGEST_INTERRUPTION_NOTICE;
+    return TURN_INTERRUPTION_NOTICE;
+  }
+
+  /**
+   * The legitimate owning surface of a prepared dispatch, in class order: a mapped chat owns itself,
+   * a scheduled-run automation conversation is owned by its origin, and a worker/digest target is
+   * owned by the run task that created it. A target with no mapped-chat origin yields none rather than
+   * routing a user-facing notice to a task-owned conversation.
+   */
+  static origin(
+    conversationId: ConversationId,
+    sources: InterruptionOriginSources,
+  ): TurnInterruptionOrigin | undefined {
+    const direct = sources.chatSessionKey(conversationId);
+    if (direct !== undefined) return { conversationId, sessionKey: direct, surface: "chat" };
+    const automation = sources.automationOrigin(conversationId);
+    if (automation !== undefined) {
+      const sessionKey = sources.chatSessionKey(automation);
+      if (sessionKey !== undefined) return { conversationId: automation, sessionKey, surface: "scheduled" };
+    }
+    const background = sources.backgroundOrigin(conversationId);
+    if (background !== undefined) {
+      const sessionKey = sources.chatSessionKey(background.originConversationId);
+      if (sessionKey !== undefined) {
+        return { conversationId: background.originConversationId, sessionKey, surface: background.surface };
+      }
+    }
+    return undefined;
+  }
+
+  static noticeId(taskId: number): string {
+    if (!Number.isSafeInteger(taskId) || taskId < 1) {
+      throw new Error("Interruption notice requires a positive integer task id");
+    }
+    return `${TURN_INTERRUPTION_NOTICE_ID_PREFIX}${taskId}`;
+  }
+
+  /** One pending delivery through the existing bounded channel outbox; keyed by task for idempotent admission. */
+  static delivery(
+    sessionKey: string,
+    taskId: number,
+    createdAtMs: number,
+    kind: InterruptedPreparedKind = "pi.generation",
+    surface: InterruptionSurface = "chat",
+  ): CronDeliveryRecord {
+    if (sessionKey.length === 0) throw new Error("Interruption notice requires an origin session key");
+    if (!Number.isSafeInteger(createdAtMs) || createdAtMs < 0) {
+      throw new Error("Interruption notice requires a valid creation time");
+    }
+    return {
+      id: InterruptionNotices.noticeId(taskId),
+      sessionKey,
+      text: InterruptionNotices.text(kind, surface),
+      createdAtMs,
+      status: "pending",
+      nextChunkIndex: 0,
+    };
+  }
+
+  /** True for a host interruption notice record, including a settled or held one. */
+  static isNotice(record: { readonly id?: unknown }): boolean {
+    return typeof record.id === "string" && record.id.startsWith(TURN_INTERRUPTION_NOTICE_ID_PREFIX);
+  }
+}
+
+/** Pending interruption marks bridging the native abort and notice admission. */
+export class InterruptionMarks {
+  /** Strict validation: a mark this build does not understand is never overwritten or guessed. */
+  static parse(doc: unknown): TurnInterruptionMark[] {
+    if (!isRecord(doc) || !Array.isArray(doc.marks)) {
+      throw new Error("Stored interruption recovery record is malformed");
+    }
+    const seen = new Set<number>();
+    const marks: TurnInterruptionMark[] = [];
+    for (const entry of doc.marks) {
+      if (!isRecord(entry)
+        || !Number.isSafeInteger(entry.taskId) || (entry.taskId as number) < 1
+        || (entry.kind !== "pi.generation" && entry.kind !== "pi.compaction")
+        || !Number.isSafeInteger(entry.originConversationId) || (entry.originConversationId as number) < 1
+        || typeof entry.sessionKey !== "string" || entry.sessionKey.length === 0
+        || !Number.isSafeInteger(entry.createdAtMs) || (entry.createdAtMs as number) < 0) {
+        throw new Error("Stored interruption recovery record is malformed");
+      }
+      if (seen.has(entry.taskId as number)) {
+        throw new Error("Stored interruption recovery record repeats a task");
+      }
+      seen.add(entry.taskId as number);
+      marks.push({
+        taskId: entry.taskId as number,
+        kind: entry.kind,
+        originConversationId: entry.originConversationId as ConversationId,
+        sessionKey: entry.sessionKey,
+        createdAtMs: entry.createdAtMs as number,
+      });
+    }
+    return marks;
+  }
+
+  /** Add one mark without touching an existing one. The caller supplies the validated persisted list. */
+  static add(
+    doc: Draft<TurnInterruptionMarks>,
+    mark: TurnInterruptionMark,
+    max: number = TURN_INTERRUPTION_MAX_MARKS,
+  ): TurnInterruptionMarkAdmission {
+    const marks = InterruptionMarks.parse(doc);
+    if (marks.some((entry) => entry.taskId === mark.taskId)) return "duplicate";
+    if (marks.length >= max) return "full";
+    doc.marks = [...marks, mark];
+    return "added";
+  }
+
+  /** Remove exactly the named task marks; other marks stay untouched. Returns the number removed. */
+  static remove(doc: Draft<TurnInterruptionMarks>, taskIds: ReadonlySet<number>): number {
+    const marks = InterruptionMarks.parse(doc);
+    const kept = marks.filter((entry) => !taskIds.has(entry.taskId));
+    doc.marks = kept;
+    return marks.length - kept.length;
+  }
 }
 
 /**
@@ -265,71 +268,74 @@ export const InterruptedRunReportsDoc = defineDoc<InterruptedRunReports>({
   checkpointWhen: () => true,
 });
 
-/** Strict validation: an entry this build does not understand is never overwritten or guessed. */
-export function parseInterruptedRunReports(doc: unknown): InterruptedRunReport[] {
-  if (!isRecord(doc) || !Array.isArray(doc.runs)) {
-    throw new Error("Stored interrupted-run report record is malformed");
-  }
-  const seen = new Set<number>();
-  const runs: InterruptedRunReport[] = [];
-  for (const entry of doc.runs) {
-    if (!isRecord(entry)
-      || !Number.isSafeInteger(entry.runTaskId) || (entry.runTaskId as number) < 1
-      || !Number.isSafeInteger(entry.targetConversationId) || (entry.targetConversationId as number) < 1
-      || !Number.isSafeInteger(entry.recordedAtMs) || (entry.recordedAtMs as number) < 0) {
-      throw new Error("Stored interrupted-run report record is malformed");
-    }
-    if (seen.has(entry.runTaskId as number)) {
-      throw new Error("Stored interrupted-run report record repeats a run");
-    }
-    seen.add(entry.runTaskId as number);
-    runs.push({
-      runTaskId: entry.runTaskId as number,
-      targetConversationId: entry.targetConversationId as ConversationId,
-      recordedAtMs: entry.recordedAtMs as number,
-    });
-  }
-  return runs;
-}
-
 export type InterruptedRunReportAdmission = "added" | "duplicate" | "full";
 
-export function addInterruptedRunReport(
-  doc: Draft<InterruptedRunReports>,
-  run: InterruptedRunReport,
-  max: number = INTERRUPTED_RUN_REPORT_MAX,
-): InterruptedRunReportAdmission {
-  const runs = parseInterruptedRunReports(doc);
-  if (runs.some((entry) => entry.runTaskId === run.runTaskId)) return "duplicate";
-  if (runs.length >= max) return "full";
-  doc.runs = [...runs, run];
-  return "added";
-}
-
-/** True when exactly this run's report is recorded as suppressed. */
-export function interruptedRunReportPending(
-  doc: InterruptedRunReports | undefined,
-  runTaskId: number,
-  targetConversationId: ConversationId,
-): boolean {
-  if (doc === undefined) return false;
-  try {
-    return parseInterruptedRunReports(doc)
-      .some((entry) => entry.runTaskId === runTaskId && entry.targetConversationId === targetConversationId);
-  } catch {
-    return false;
+/** Suppressed startup-interrupted background run reports. */
+export class InterruptionReports {
+  /** Strict validation: an entry this build does not understand is never overwritten or guessed. */
+  static parse(doc: unknown): InterruptedRunReport[] {
+    if (!isRecord(doc) || !Array.isArray(doc.runs)) {
+      throw new Error("Stored interrupted-run report record is malformed");
+    }
+    const seen = new Set<number>();
+    const runs: InterruptedRunReport[] = [];
+    for (const entry of doc.runs) {
+      if (!isRecord(entry)
+        || !Number.isSafeInteger(entry.runTaskId) || (entry.runTaskId as number) < 1
+        || !Number.isSafeInteger(entry.targetConversationId) || (entry.targetConversationId as number) < 1
+        || !Number.isSafeInteger(entry.recordedAtMs) || (entry.recordedAtMs as number) < 0) {
+        throw new Error("Stored interrupted-run report record is malformed");
+      }
+      if (seen.has(entry.runTaskId as number)) {
+        throw new Error("Stored interrupted-run report record repeats a run");
+      }
+      seen.add(entry.runTaskId as number);
+      runs.push({
+        runTaskId: entry.runTaskId as number,
+        targetConversationId: entry.targetConversationId as ConversationId,
+        recordedAtMs: entry.recordedAtMs as number,
+      });
+    }
+    return runs;
   }
-}
 
-/** Remove exactly this run's entry after its terminal commit suppressed the report. */
-export function consumeInterruptedRunReport(
-  doc: Draft<InterruptedRunReports>,
-  runTaskId: number,
-  targetConversationId: ConversationId,
-): boolean {
-  const runs = parseInterruptedRunReports(doc);
-  const kept = runs.filter((entry) =>
-    entry.runTaskId !== runTaskId || entry.targetConversationId !== targetConversationId);
-  doc.runs = kept;
-  return kept.length !== runs.length;
+  static add(
+    doc: Draft<InterruptedRunReports>,
+    run: InterruptedRunReport,
+    max: number = INTERRUPTED_RUN_REPORT_MAX,
+  ): InterruptedRunReportAdmission {
+    const runs = InterruptionReports.parse(doc);
+    if (runs.some((entry) => entry.runTaskId === run.runTaskId)) return "duplicate";
+    if (runs.length >= max) return "full";
+    doc.runs = [...runs, run];
+    return "added";
+  }
+
+  /** True when exactly this run's report is recorded as suppressed. */
+  static pending(
+    doc: InterruptedRunReports | undefined,
+    runTaskId: number,
+    targetConversationId: ConversationId,
+  ): boolean {
+    if (doc === undefined) return false;
+    try {
+      return InterruptionReports.parse(doc)
+        .some((entry) => entry.runTaskId === runTaskId && entry.targetConversationId === targetConversationId);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Remove exactly this run's entry after its terminal commit suppressed the report. */
+  static consume(
+    doc: Draft<InterruptedRunReports>,
+    runTaskId: number,
+    targetConversationId: ConversationId,
+  ): boolean {
+    const runs = InterruptionReports.parse(doc);
+    const kept = runs.filter((entry) =>
+      entry.runTaskId !== runTaskId || entry.targetConversationId !== targetConversationId);
+    doc.runs = kept;
+    return kept.length !== runs.length;
+  }
 }

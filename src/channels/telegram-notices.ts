@@ -13,7 +13,7 @@ import { defineDoc } from "@earendil-works/pi-durable";
 import type { CronDeliveryOutbox } from "../automation/cron-delivery.js";
 import type { CronDeliveryRecord } from "../types/cron-delivery.js";
 import { boundedLabel } from "../media/outbound.js";
-import { isTurnInterruptionNotice } from "../tasks/interruption.js";
+import { InterruptionNotices } from "../tasks/interruption.js";
 
 export type TelegramNoticeDismissal = {
   id: string;
@@ -141,7 +141,7 @@ async function staleHostNoticesNotice(host: TelegramNoticesHost, sessionKey: str
       "Nothing was changed and nothing was resent.";
   }
   const stale = records
-    .filter((record) => record.status === "unknown" && isTurnInterruptionNotice(record))
+    .filter((record) => record.status === "unknown" && InterruptionNotices.isNotice(record))
     .sort((left, right) => unknownSinceMs(left) - unknownSinceMs(right));
   const pending = host.pending().filter((entry) => entry.sessionKey === sessionKey
     && entry.notice === true && entry.deliveryStatus === "unknown");
@@ -185,7 +185,7 @@ async function dismissStaleHostNotice(
     });
     return undefined;
   }
-  if (!isTurnInterruptionNotice({ id })) return ONLY_HOST_NOTICES;
+  if (!InterruptionNotices.isNotice({ id })) return ONLY_HOST_NOTICES;
   let records: readonly CronDeliveryRecord[];
   try {
     records = await outbox.list(sessionKey, host.context);
@@ -194,7 +194,7 @@ async function dismissStaleHostNotice(
   }
   const current = records.find((record) => record.id === id);
   if (current === undefined) return NO_SUCH_NOTICE;
-  if (!isTurnInterruptionNotice(current)) return ONLY_HOST_NOTICES;
+  if (!InterruptionNotices.isNotice(current)) return ONLY_HOST_NOTICES;
   // The outbox commit is separate from the receipt's, so a re-polled update after a failed receipt
   // finds its own earlier dismissal: report that truthfully instead of claiming nothing changed.
   if (current.status === "failed" && current.error === STALE_HOST_NOTICE_DISMISSED) return ALREADY_DISMISSED;
@@ -203,7 +203,7 @@ async function dismissStaleHostNotice(
   try {
     const updated = await outbox.update(sessionKey, id, (entry) => {
       // Rechecked inside the commit: a concurrent scan or reopen may have settled it already.
-      if (!isTurnInterruptionNotice(entry) || entry.status !== "unknown") return;
+      if (!InterruptionNotices.isNotice(entry) || entry.status !== "unknown") return;
       dismissed = true;
       entry.status = "failed";
       entry.settledAt = Date.now();

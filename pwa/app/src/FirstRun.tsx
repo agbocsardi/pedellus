@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore, type FormEvent } fr
 import type { Connection } from "./conn";
 import type { Store } from "./store";
 import { Woodland } from "./Woodland";
-import { LIMITS, normalizePairCode, validDeviceLabel, validPairCode } from "./protocol";
+import { LIMITS, PairingProtocol } from "./protocol";
 
 interface StandaloneNavigator extends Navigator {
   standalone?: boolean;
@@ -52,11 +52,11 @@ export function FirstRun({ store, conn }: { store: Store; conn: Connection }) {
     setPress((value) => value + 1);
     const c = code.trim();
     const l = label.trim();
-    if (!validPairCode(c)) {
+    if (!PairingProtocol.validPairCode(c)) {
       setError(`Enter the ${LIMITS.pairCodeChars}-character code from your gateway.`);
       return;
     }
-    if (!validDeviceLabel(l)) {
+    if (!PairingProtocol.validDeviceLabel(l)) {
       setError("Enter a short device label.");
       return;
     }
@@ -107,7 +107,7 @@ export function FirstRun({ store, conn }: { store: Store; conn: Connection }) {
           <input
             id="pair-code"
             value={code}
-            onChange={(e) => setCode(normalizePairCode(e.target.value))}
+            onChange={(e) => setCode(PairingProtocol.normalizePairCode(e.target.value))}
             placeholder="XXXXXXXX"
             inputMode="text"
             autoComplete="off"

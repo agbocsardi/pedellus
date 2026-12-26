@@ -44,7 +44,7 @@ import { APP_CHAT_SESSION_KEY } from "../channels/app-state.js";
 import { isAppSideThreadSessionKey } from "../channels/app-runtime.js";
 import { hasMemoryDigestTools, type MemoryDigest } from "../history/memory-digest.js";
 import { isChatSessionKey, type HistoryChatSession } from "../history/scope.js";
-import { extractAssistantText } from "../tasks/background.js";
+import { TaskLifecycle } from "../tasks/background.js";
 import { ConfigToolCaptureDoc } from "../tools/config-authority.js";
 import type { AuthorityPolicy, CommitEffects } from "./authority.js";
 import type { ContextHost } from "./context-host.js";
@@ -691,7 +691,7 @@ export function createCronHost(options: CronHostOptions) {
         // (failures are always reported). If the entry somehow has no usable text, fall back to
         // the sanitized failure notice.
         const answer = delivery.answerEntryId === null ? undefined : await tx.entry(AssistantEntry, delivery.answerEntryId);
-        const body = extractAssistantText(answer).trim();
+        const body = TaskLifecycle.assistantText(answer).trim();
         if (job.owner.sessionKey.startsWith("app:") && answer?.conversationId === originConversationId &&
             body !== "" && body !== "[SILENT]") appAnswerEntry = answer.id;
         if (body === "" || body === "[SILENT]") {
@@ -710,7 +710,7 @@ export function createCronHost(options: CronHostOptions) {
           : body;
       } else {
         const answer = delivery.answerEntryId === null ? undefined : await tx.entry(AssistantEntry, delivery.answerEntryId);
-        const body = extractAssistantText(answer).trim();
+        const body = TaskLifecycle.assistantText(answer).trim();
         if (job.silent === true) return;
         if (job.owner.sessionKey.startsWith("app:") && answer?.conversationId === originConversationId &&
             body !== "" && body !== "[SILENT]") appAnswerEntry = answer.id;

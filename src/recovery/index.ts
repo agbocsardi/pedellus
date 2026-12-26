@@ -20,13 +20,7 @@ import {
 
 import { assertExistingDatabaseFileForRecovery, prepareDataDirectory } from "../store.js";
 import { openFullSyncNodeSqliteStorage } from "../storage/sqlite.js";
-import {
-  hasPersistedNanobotContext,
-  preparedContextReplay,
-  preparedResponseEvidence,
-  type PreparedContextReplay,
-  type PreparedResponseEvidence,
-} from "../tasks/prepared.js";
+import { PreparedDispatch, type PreparedContextReplay, type PreparedResponseEvidence } from "../tasks/prepared.js";
 
 /**
  * Stopped-store inspection and explicit cancellation of prepared dispatches.
@@ -177,7 +171,7 @@ async function collectPreparedContextBlocks(
     do {
       const page = await tx.scanTasks({}, 1000, cursor);
       for (const task of page.items) {
-        const replay = preparedContextReplay(task);
+        const replay = PreparedDispatch.contextReplay(task);
         if (replay !== undefined) prepared.push(replay);
       }
       cursor = page.next;
@@ -193,8 +187,8 @@ async function collectPreparedContextBlocks(
       );
     }
     const view = await conversation.context(context, { at: replay.at as EntryId });
-    if (!hasPersistedNanobotContext(view.messages)) continue;
-    const response = preparedResponseEvidence(
+    if (!PreparedDispatch.hasNanobotContext(view.messages)) continue;
+    const response = PreparedDispatch.responseEvidence(
       replay,
       await harness.snapshot(LiveDoc, replay.conversationId, context),
     );
