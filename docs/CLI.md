@@ -8,7 +8,7 @@ After installing pinned dependencies, optionally run `npm link --offline` from
 the checkout to expose the command. Without linking, `node bin/pedellus.mjs`
 or `npm start --` uses the same source entry point. Restart after TypeScript edits;
 no build is required, while `npm run typecheck` remains a useful separate check.
-The optional compiled `node dist/cli.js` alternative still needs a build;
+The optional compiled `node dist/interfaces/cli.js` alternative still needs a build;
 [service/update details](./SERVICE.md#checkout-command-and-build-workflow).
 
 The gateway is the single agent/Durable owner. A CLI is one conversation

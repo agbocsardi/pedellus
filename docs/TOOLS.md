@@ -266,7 +266,7 @@ exactly-once external effects for replay-safe tools.
 
 With `toolSandbox: "bwrap"`, only the shell is wrapped; `read`, `write` and `edit`
 continue to use the guarded host filesystem. The shell uses the same
-`src/execution/policy.ts` deny patterns, environment allowlist, path guard and
+`src/shared/execution/policy.ts` deny patterns, environment allowlist, path guard and
 timeout, then launches the existing
 [`buildDirectBwrapArgs`](./DIRECT_BWRAP.md) argv directly, with no outer shell and
 no managed copy or publish-back.
@@ -454,7 +454,7 @@ npm run test:behavior
 npm run test:execution
 ```
 
-`tests/config-tool-authorization.behavior.test.mjs` covers configured authority
+`tests/gateway/config-tool-authorization.behavior.test.mjs` covers configured authority
 for a mapped chat, refusal of a call outside the configured set, no coding
 authority for forks, raw, state-only and root conversations, a reopen under a
 narrowed `toolAllowlist`, and the call-time capture hook.

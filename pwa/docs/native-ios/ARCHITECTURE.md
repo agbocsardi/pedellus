@@ -11,7 +11,7 @@ next to Telegram and Discord. One owner, one or two devices, no public service.
  iPhone                                   Host
 ┌──────────────────────────┐            ┌─────────────────────────────────┐
 │ App (SwiftUI)            │  WebSocket │ durable-nanobot gateway         │
-│  Chat / Tasks / Settings │◄──────────►│  src/channels/app.ts  (adapter) │
+│  Chat / Tasks / Settings │◄──────────►│  src/channels/app/runtime/app.ts  (adapter) │
 │ Share extension          │   HTTPS    │  app listener (tailnet only)    │
 │ App Intents              │◄──────────►│  durable outbox, sessions,      │
 │ Live Activity / widget   │  uploads   │  workers, cron, media           │
@@ -64,7 +64,7 @@ decide during phase 1.
 - A paired device maps to one host-derived session key, validated as an
   ordinary mapped chat like any other channel.
 
-### Adapter (`src/channels/app.ts`)
+### Adapter (`src/channels/app/runtime/app.ts`)
 
 - Ingress: admit owner messages with `followUpMode`, attachments by reference
   to a finished upload.

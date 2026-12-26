@@ -118,7 +118,7 @@ stored in the question document.
 ## Shared in-flight owner approvals
 
 The same `AskQuestionsDoc` + `AskSurfaceRegistry` cards are reused by the
-shared in-flight owner-approval broker (`src/questions/approval.ts`) for MCP
+shared in-flight owner-approval broker (`src/shared/questions/approval.ts`) for MCP
 stateless form elicitation and the opt-in tool-call safety classifier's `ask`
 verdict ([`TOOLS.md`](./TOOLS.md#classifier-tool-call-safety-gate)). Unlike
 model-called `ask_user` (which ends the turn), an in-flight approval pauses the

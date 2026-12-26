@@ -84,7 +84,7 @@ public enum MediaName {
     }
 
     /// `Voice note 14:32.m4a`, ASCII wall-clock, bounded like any upload name. The PWA's
-    /// label recognition relies on this exact shape (`pwa/app/src/recorder.ts`).
+    /// label recognition relies on this exact shape (`pwa/app/src/voice/recorder.ts`).
     public static func voiceNote(at date: Date, mimeType: String = "audio/mp4", calendar: Calendar = .current) -> String {
         let parts = calendar.dateComponents([.hour, .minute], from: date)
         let hour = String(format: "%02d", parts.hour ?? 0)

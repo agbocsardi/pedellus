@@ -1,4 +1,4 @@
-export { loadConfig, parseConfig } from "./config.js";
+export { loadConfig, parseConfig } from "./config/index.js";
 export {
   CUSTOM_PROVIDER_APIS,
   FOLLOW_UP_MODES,
@@ -18,7 +18,7 @@ export {
   StartupDiagnosticError,
   type StartupDiagnosticCode,
   type StartupDiagnosticOptions,
-} from "./startup-diagnostics.js";
+} from "./shared/diagnostics/startup-diagnostics.js";
 export {
   CONTEXT_LIMITS,
   createContextExtension,
@@ -38,7 +38,7 @@ export {
   TOOL_SEARCH_TOOL_NAME,
   type CodeModeIntegration,
   type CodeModeIntegrationOptions,
-} from "./extensions/codemode.js";
+} from "./shared/codemode.js";
 export {
   MCP_LIMITS,
   mcpHasEnabledServers,
@@ -49,7 +49,7 @@ export {
   type McpServerConfig,
   type McpServerStatus,
   type McpStdioServerConfig,
-} from "./mcp/index.js";
+} from "./integrations/mcp/index.js";
 export {
   cancelPreparedContextBlock,
   listPreparedContextBlocks,
@@ -59,7 +59,7 @@ export {
   type PreparedContextCancelResult,
   type PreparedContextBlockTarget,
   type PreparedResponseEvidence,
-} from "./recovery/index.js";
+} from "./shared/recovery/index.js";
 export {
   ASK_USER_LIMITS,
   ASK_USER_TOOL_NAME,
@@ -80,14 +80,14 @@ export {
   type OwnerApprovalBroker,
   type OwnerApprovalOutcome,
   type OwnerApprovalRequest,
-} from "./questions/index.js";
+} from "./shared/questions/index.js";
 export {
   openGateway,
   type Gateway,
   type GatewayContextRefresh,
   type GatewayMcpStatus,
   type OpenGatewayOptions,
-} from "./runtime.js";
+} from "./gateway/index.js";
 export type { GatewayContextSnapshotProvider } from "./context/workspace.js";
-export type { ModelReloadResult } from "./model-reload.js";
-export { main } from "./cli.js";
+export type { ModelReloadResult } from "./models/model-reload.js";
+export { main } from "./interfaces/cli.js";

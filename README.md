@@ -53,14 +53,14 @@ pedellus agent       # attach an interactive terminal chat
 | Path | Responsibility |
 | --- | --- |
 | `bin/pedellus.mjs` | CLI launcher (loads TypeScript via pinned `tsx`; read-only commands disable disk cache) |
-| `src/runtime.ts`, `src/runtime/` | Gateway composition root, unified `ConversationRegistry` & authority policy, model catalog/reload, context snapshots, restore |
+| `src/gateway/index.ts`, `src/gateway/hosts/` | Gateway composition root, unified `ConversationRegistry` & authority policy, model catalog/reload, context snapshots, restore |
 | `src/channels/` | Shared channel core (`contracts`, `controls`, `turn-runtime`, `outbox-drainer`, `markdown`) + Telegram, Discord, and App adapters |
-| `src/terminal/`, `src/local/` | Interactive terminal client, history commands, stream renderer, and private Unix-socket RPC |
+| `src/interfaces/terminal/`, `src/interfaces/local/` | Interactive terminal client, history commands, stream renderer, and private Unix-socket RPC |
 | `src/history/`, `src/memory/`, `src/context/` | Episode catalog, FTS5 search index, summaries, memory digestion, approved recall tools, pinned safe workspace/skills/memory loaders |
-| `src/automation/`, `src/workers/`, `src/tasks/` | Durable cron scheduler & operator, background workers, shared turn-wait/recovery primitives |
-| `src/execution/`, `src/tools/` | Lexical/path/command policy, `/proc/self/fd`-verified `HostExecutionEnv`, optional Bubblewrap wrapper, coding tool hooks |
-| `src/mcp/`, `src/extensions/`, `src/web/`, `src/media/` | MCP client/OAuth/admin, QuickJS Code Mode, Brave search & public fetch, attachments/vision/transcription |
-| `src/init/`, `src/doctor/`, `src/auth/` | Guided `pedellus init` onboarding, read-only `pedellus doctor`, native provider OAuth/API-key store |
+| `src/automation/`, `src/automation/workers/`, `src/tasks/` | Durable cron scheduler & operator, background workers, shared turn-wait/recovery primitives |
+| `src/shared/execution/`, `src/tools/` | Lexical/path/command policy, `/proc/self/fd`-verified `HostExecutionEnv`, optional Bubblewrap wrapper, coding tool hooks |
+| `src/integrations/mcp/`, `src/shared/`, `src/tools/web/`, `src/media/` | MCP client/OAuth/admin, QuickJS Code Mode, Brave search & public fetch, attachments/vision/transcription |
+| `src/config/init/`, `src/interfaces/doctor/`, `src/models/auth/` | Guided `pedellus init` onboarding, read-only `pedellus doctor`, native provider OAuth/API-key store |
 | `pwa/` | Installable web app (`pwa/app/`) and shared wire protocol (`pwa/protocol/v2.ts`) |
 | `systemd/` | Reference `pedellus.service` and `pedellus@.service` user-service units |
 

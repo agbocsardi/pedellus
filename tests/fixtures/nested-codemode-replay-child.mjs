@@ -20,7 +20,7 @@ const [chord, ai, durable, sqlite, nativeCodeMode, nativeSearch, integrationModu
   import(pathToFileURL(join(modules, 'pi-durable/dist/storage/sqlite/node.js')).href),
   import(pathToFileURL(join(modules, 'pi-durable/dist/codemode/index.js')).href),
   import(pathToFileURL(join(modules, 'pi-durable/dist/tool-search/index.js')).href),
-  import(pathToFileURL(join(packageRoot, 'dist/extensions/codemode.js')).href),
+  import(pathToFileURL(join(packageRoot, 'dist/shared/codemode.js')).href),
 ]);
 
 const { BACKGROUND_CONTEXT: context } = chord;

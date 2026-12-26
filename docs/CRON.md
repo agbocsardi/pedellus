@@ -27,22 +27,22 @@ tool. Nothing in a chat schedules anything; the owner's own terminal inspects an
 
 Files:
 
-- `src/automation/cron.ts` — job document, timer task, run task, controller API.
-- `src/automation/cron-conversations.ts` — persistent automation conversations: the per-conversation
+- `src/automation/cron/cron.ts` — job document, timer task, run task, controller API.
+- `src/automation/cron/cron-conversations.ts` — persistent automation conversations: the per-conversation
   class marker, lazy creation/reuse, and the durable catch-all one-off queue.
-- `src/automation/cron-schedule.ts` — one-shot, interval, calendar and event schedule math, plus
+- `src/automation/cron/cron-schedule.ts` — one-shot, interval, calendar and event schedule math, plus
   the watch lifetime fields.
-- `src/automation/pipeline.ts` — the shared gate pipeline: the guarded shell gate, the classifier
+- `src/automation/cron/pipeline.ts` — the shared gate pipeline: the guarded shell gate, the classifier
   decision tree, and the replay fences that keep a restart from replaying either.
-- `src/automation/cron-tool.ts` — the model-facing `cron` tool.
-- `src/automation/cron-inspect.ts` — shared read-only, bounded, paginated full job-definition
+- `src/automation/cron/cron-tool.ts` — the model-facing `cron` tool.
+- `src/automation/cron/cron-inspect.ts` — shared read-only, bounded, paginated full job-definition
   inspection (`pedellus cron inspect` and `cron` tool `action: "inspect"`).
-- `src/automation/operator.ts`, `src/automation/operator-cli.ts` — the owner's `pedellus cron`
+- `src/automation/cron/operator.ts`, `src/automation/cron/operator-cli.ts` — the owner's `pedellus cron`
   console and its request vocabulary.
-- `src/automation/events.ts` — bounded local push events: validation, untrusted framing, and the
+- `src/automation/events/events.ts` — bounded local push events: validation, untrusted framing, and the
   per-chat dedupe document.
-- `src/automation/event-cli.ts` — `pedellus event emit` flag parsing and its receipt.
-- `src/automation/cron-delivery.ts` — channel-neutral durable outbox for settled run results and
+- `src/automation/events/event-cli.ts` — `pedellus event emit` flag parsing and its receipt.
+- `src/automation/cron/cron-delivery.ts` — channel-neutral durable outbox for settled run results and
   fixed sanitized failure/empty-result notices.
 - This document.
 
@@ -1622,7 +1622,7 @@ document; and a reopened gateway repeated none of them as a faulting loop. A ful
 returned `full`, retained every pending record and recorded a deduped overflow fault. Those probes
 were temporary and uncommitted, and used no live bot, credential or network request.
 
-Relative-reminder regression coverage is permanent in `tests/cron-relative.behavior.test.mjs`.
+Relative-reminder regression coverage is permanent in `tests/cron/cron-relative.behavior.test.mjs`.
 With an injected foundation clock it checks that `after` resolves once to admission plus the delay
 and that a replay after a clock advance and reopen dedupes that stored deadline and timer; that a
 fired short one-shot retry still dedupes its original instant with no new job or timer; and that a
@@ -1631,7 +1631,7 @@ once-at deadline. Invalid and same-key changed requests are asserted to leave th
 The same suite asserts that `silent` is stored, part of dedupe identity, validated as a boolean, and
 that a stored record whose field was removed still dedupes as `false` without being rewritten.
 
-Permanent conversation-model coverage is in `tests/cron-conversations.behavior.test.mjs`. It drives
+Permanent conversation-model coverage is in `tests/cron/cron-conversations.behavior.test.mjs`. It drives
 the foundation with a faux provider on fresh `mkdtemp` stores and a host that applies the real
 prepare/retire seams: a recurring job records its conversation lazily on its first run, keeps the
 same conversation across two runs, places one native reset before each run's input, and its episode
@@ -1693,7 +1693,7 @@ per-occurrence model (no `conversationId`, no `oneOffConversationId`, no `oneOff
 by every case above, because `schedule()` writes none of those fields and the first run records them
 lazily. There is no document version bump, so no stored job is rewritten or dropped.
 
-Permanent channel-outcome coverage is in `tests/cron-origin-delivery.behavior.test.mjs`. It drives
+Permanent channel-outcome coverage is in `tests/cron/cron-origin-delivery.behavior.test.mjs`. It drives
 the real `openGateway` (and `runTelegram` with a mocked transport) on a faux provider in fresh
 `mkdtemp` stores: an origin-mode scheduled answer is delivered once through the outbox while the
 origin keeps its configured tools and cron ownership; a non-Telegram origin creates no outbox
@@ -1712,7 +1712,7 @@ non-silent origin job queues the fixed empty-result notice, an ordinary chat ans
 literal text, and a recurring background job queues that notice for its first `[SILENT]` occurrence
 and delivers the next ordinary answer.
 
-Permanent operator-control coverage is in `tests/cron-operator.behavior.test.mjs`. It drives the real
+Permanent operator-control coverage is in `tests/cron/cron-operator.behavior.test.mjs`. It drives the real
 `openGateway`, the real private local server/client and a faux provider on a fresh `mkdtemp` store:
 create, list, show and cancel across a CLI chat and an explicitly selected Telegram chat; a
 conversation ID or an unmapped key on the wire refused while the host derives the owner itself; an

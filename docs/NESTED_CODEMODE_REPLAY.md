@@ -2,7 +2,7 @@
 
 Permanent, synthetic actual-Harness coverage for the durable **nested** Code
 Mode restart boundary:
-`tests/nested-codemode-replay-revocation.behavior.test.mjs` with the bounded
+`tests/tools/nested-codemode-replay-revocation.behavior.test.mjs` with the bounded
 child fixture `tests/fixtures/nested-codemode-replay-child.mjs`.
 
 ## What the test proves
@@ -87,7 +87,7 @@ harmless append-only log, not an external service.
 ```bash
 cd "$(git rev-parse --show-toplevel)"
 npm run build
-node --test tests/nested-codemode-replay-revocation.behavior.test.mjs
+node --test tests/tools/nested-codemode-replay-revocation.behavior.test.mjs
 ```
 
 The run is synthetic and offline: faux model, fake tool bodies, temporary

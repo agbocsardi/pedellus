@@ -11,7 +11,7 @@ location, opens no tools, and calls no model provider.
 ## Local CLI/gateway host
 
 The local CLI/gateway host exposes the loader through one explicit config
-section. It remains absent by default; when absent, `src/cli.ts` passes no
+section. It remains absent by default; when absent, `src/interfaces/cli.ts` passes no
 snapshot provider and `openGateway` installs no context extension.
 
 ```json

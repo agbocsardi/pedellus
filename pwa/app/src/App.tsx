@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { useSyncExternalStore } from "react";
-import { Connection } from "./conn";
-import type { Store } from "./store";
-import { FirstRun } from "./FirstRun";
-import { Chat } from "./Chat";
-import { Avatar } from "./Avatar";
+import { Connection } from "./store/conn";
+import type { Store } from "./store/store";
+import { FirstRun } from "./ui/FirstRun";
+import { Chat } from "./chat/Chat";
+import { Avatar } from "./ui/Avatar";
 
 export function App({ store }: { store: Store }) {
   // Only what picks the screen; each screen subscribes to what it shows.

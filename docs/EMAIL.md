@@ -80,7 +80,7 @@ Credentials are referenced by environment variable name only (`passwordEnv`), ne
 - On first run or `UIDVALIDITY` change, `lastUid` is seeded to `highestUid` so historical inbox messages are never flooded into the App.
 - Preflight checks envelope/headers/size before downloading message bodies; non-`allowFrom` senders are skipped without fetching bodies.
 - Raw RFC 822 source is fetched via `BODY.PEEK[]` (never sets `\Seen` before durable admission).
-- Direct RFC 6376 DKIM verification (`src/channels/email-dkim.ts`) using `node:crypto` + bounded-timeout DNS TXT lookup:
+- Direct RFC 6376 DKIM verification (`src/channels/email/email-dkim.ts`) using `node:crypto` + bounded-timeout DNS TXT lookup:
   - Supports `rsa-sha256` (minimum 1024-bit RSA per RFC 8301) and `ed25519-sha256`, `simple` and `relaxed` canonicalization.
   - Enforces single `From` header/address, rejects duplicate `Subject` headers, enforces aligned `d=` (exact or dot-suffix match, plus exact match when DNS TXT carries `t=s`), `h=` covering `from` and `subject`, rejects `l=` (body-length smuggling), rejects expired `x=`, and bounds signature/DNS lookup counts.
   - Transient DNS errors/timeouts defer cleanly without advancing the IMAP watermark, so owner mail is retried on the next poll instead of dropped.
@@ -95,4 +95,4 @@ Credentials are referenced by environment variable name only (`passwordEnv`), ne
 
 - RFC 6376 verification checks DKIM directly and does not perform SPF or full DMARC PSL lookup beyond exact/dot-suffix alignment with `d=`.
 - If a message has no recognized forward separator, `ownerNote` is omitted so untrusted email text never reaches `toolClassifier`'s `recentConversation`.
-- Diagnostics (`src/failure-diagnostics.ts`, `src/startup-diagnostics.ts`) emit fixed sanitized codes only — never passwords, headers, or mail bodies.
+- Diagnostics (`src/shared/diagnostics/failure-diagnostics.ts`, `src/shared/diagnostics/startup-diagnostics.ts`) emit fixed sanitized codes only — never passwords, headers, or mail bodies.

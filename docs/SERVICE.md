@@ -89,7 +89,7 @@ pedellus agent
 ```
 
 The linked command, `npm start -- ...` and the service all use the same small
-JavaScript source launcher. It loads `src/cli.ts` in-process with pinned `tsx`,
+JavaScript source launcher. It loads `src/interfaces/cli.ts` in-process with pinned `tsx`,
 including TypeScript parameter properties and the source tree's `.js` import
 specifiers. Its compiler setting avoids a persistent helper child across native
 execve restart. Loading it is independent of the process working directory.
@@ -112,7 +112,7 @@ keeps the current process environment. This is restart-to-reload, not hot reload
 there is no filesystem watcher or build-on-start step. Code-only edits need no
 `daemon-reload`, `npm link` or `tsc` output. Dependency changes require updating
 the pinned installation before restarting. `npm run build` still creates the
-optional compiled `dist/cli.js` entry point for distribution and existing tests;
+optional compiled `dist/interfaces/cli.js` entry point for distribution and existing tests;
 that alternative does require rebuilding before a code change can take effect.
 
 Editing a unit or drop-in requires `systemctl --user daemon-reload` before

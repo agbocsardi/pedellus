@@ -1,6 +1,6 @@
 import Foundation
 
-/// The six avatar states the PWA supports (`pwa/app/src/Avatar.tsx`).
+/// The six avatar states the PWA supports (`pwa/app/src/ui/Avatar.tsx`).
 public enum AvatarState: String, CaseIterable, Hashable, Sendable {
     case idle, queued, thinking, tool, error, offline
 }
@@ -82,7 +82,7 @@ public struct AvatarManifestDecodeResult: Equatable, Sendable {
 
 /// Parses `/avatar/manifest.json`.
 ///
-/// Contract (from `src/channels/app-listener.ts`): `{ "custom": true, "states": {
+/// Contract (from `src/channels/app/app-listener.ts`): `{ "custom": true, "states": {
 /// "<state>": { "hold": "/avatar/<name>", "accent": "/avatar/<name>" } } }` or
 /// `{ "custom": false }`. Entries are accepted or skipped one by one like the PWA;
 /// a payload that is not a manifest object at all throws so the caller keeps the

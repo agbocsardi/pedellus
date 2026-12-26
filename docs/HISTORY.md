@@ -756,10 +756,10 @@ session key, and the summary text is model output over untrusted source.
 
 ## Digestion input and cursor
 
-`src/history/digestion.ts` is the one bounded, source-labeled evidence reader for conversation
+`src/history/digest/digestion.ts` is the one bounded, source-labeled evidence reader for conversation
 digestion (memory curation) and its one durable cursor (including mapping legacy closed-episode
 cursor documents on read). `openGateway` injects it into
-`src/history/memory-digest.ts` below; a run still starts only on an explicit manual command or cron
+`src/history/digest/memory-digest.ts` below; a run still starts only on an explicit manual command or cron
 intent. The module calls no model, writes no memory, creates no task, schedules nothing and adds no
 tool surface. There is no second reader or second cursor.
 
@@ -837,7 +837,7 @@ re-derived as different evidence.
 advancing anything, which makes a resumable consumer independent of cross-conversation ordering;
 `readClosed()` chooses the oldest pending reset-closed batch and reports `status: "idle"` with
 `caughtUp`, `examinedChats`, `postponedChats`, `unfinishedChats` and `missingChats` when no closed
-episode is ready. See `tests/history-digestion.behavior.test.mjs` for the checked-in evidence over a
+episode is ready. See `tests/history/history-digestion.behavior.test.mjs` for the checked-in evidence over a
 real Durable Harness: reset-closed episode eligibility, open tool rounds, untrusted tool labels and
 previews, reset/system/compaction/thinking exclusion, lossless Unicode fragmentation, durable pairing
 across chunks and reopens, forged/stale/tail-less batch rejection, two-chat interleaved IDs and
@@ -846,7 +846,7 @@ minimum, the verification bound, and the no-evidence batch.
 
 ## Memory digestion execution
 
-`src/history/memory-digest.ts` is the reusable, bounded conversation-to-memory run over the input and
+`src/history/digest/memory-digest.ts` is the reusable, bounded conversation-to-memory run over the input and
 cursor above (its curation scope, run verifier and prompt are `digest-scope.ts`, `digest-verifier.ts`
 and `digest-prompt.ts`). It adds no second agent loop, history archive, retry framework or service: one native
 Durable task (`nanobot.memory-digest`) consumes exactly one bounded O1 batch, in its own task-owned
@@ -1006,13 +1006,13 @@ submits its turn, so an owner edit applies to the next accepted batch rather tha
 flight (a resumed attempt re-submits its request ID, and text already admitted stays authoritative for
 that attempt).
 Nothing here was exercised with a real provider, a live channel, credentials or a personal workspace.
-`tests/memory-digest.behavior.test.mjs` covers the offline evidence over the real Gateway and a faux
+`tests/history/memory-digest.behavior.test.mjs` covers the offline evidence over the real Gateway and a faux
 provider: fact/no-op/cursor, idle and refusal, provider failure and a replay that reads the retained
 fact instead of duplicating it, refused/create-only/stale calls failing the batch, an empty final
 report failing the batch, a concurrent create that is never overwritten, cancellation, the turn
 deadline, an existing prompt not being clobbered, and a reopen that keeps the pinned model and
 curation tools (including a failed call before the reopen that still fails the resumed attempt).
-`tests/memory-digest-bounds.behavior.test.mjs` covers the configured bounds and their capture in the
+`tests/history/memory-digest-bounds.behavior.test.mjs` covers the configured bounds and their capture in the
 task input, the call-time tool budget (a refused call included), changed-file and changed-text
 refusals before mutation, a repeated same-file edit, parallel calls, budget persistence across a
 reopen, the config-over-seam deadline precedence, and the single native parked-task retry.
@@ -1105,7 +1105,7 @@ its turn, so an owner edit applies to the next accepted batch. An attempt alread
 the text it admitted (a resumed attempt re-submits the same request ID, so its placed input stays
 authoritative). Editing `DIGEST.md` or any memory file never rewrites an assembled workspace prompt
 mid-turn; the existing refresh/`/new` path is still what updates an ordinary conversation's
-snapshot on its next request. `tests/memory-digest-controls.behavior.test.mjs` covers the manual CLI
+snapshot on its next request. `tests/history/memory-digest-controls.behavior.test.mjs` covers the manual CLI
 path, Telegram command exposure, no activation on open, issues-only reporting where a success or
 no-op stays silent (no event, no origin turn) while failure and cancellation report once with reopen
 dedupe, a legacy pending success that is suppressed and whose slot is reclaimed, idle-pending
@@ -1116,7 +1116,7 @@ synthetic workspace; no live provider, channel, credential or personal workspace
 
 ## Offline lifecycle evidence
 
-`tests/history-lifecycle.behavior.test.mjs` is one bounded, checked-in regression over the actual
+`tests/history/history-lifecycle.behavior.test.mjs` is one bounded, checked-in regression over the actual
 `openGateway` and Durable Harness, a faux provider, and a disposable synthetic workspace. It covers a
 single continuous story rather than a new harness:
 
@@ -1135,7 +1135,7 @@ transcript (including the pre-compaction early turn) and storing a ready summary
 This is evidence that the lifecycle is wired through the real Gateway and that a failed derived summary
 does not block raw transcript recall. It is not evidence of useful recall with a real model, and it
 uses no live provider, channel, credential or personal workspace. It is a bounded behavior test; after
-`npm run build`, run it directly with `node --test tests/history-lifecycle.behavior.test.mjs` under
+`npm run build`, run it directly with `node --test tests/history/history-lifecycle.behavior.test.mjs` under
 an outer timeout (or through the behavior suite once it is registered there).
 
 ## Not implemented

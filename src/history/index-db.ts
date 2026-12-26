@@ -10,7 +10,7 @@ import { dirname } from "node:path";
 import type { Context } from "@earendil-works/chord";
 import type { ConversationId, EntryId, Tx } from "@earendil-works/pi-durable";
 import type { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { canonicalFuturePath } from "../store.js";
+import { canonicalFuturePath } from "../shared/storage/store.js";
 import { CHANNEL_STATE_SESSION_SUFFIX, EMAIL_STATE_SESSION_KEY } from "./scope.js";
 import { HISTORY_INDEX_LIMITS } from "../types/history.js";
 import type { HistorySummaryView } from "../types/history.js";

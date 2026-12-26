@@ -1,6 +1,6 @@
 # Direct Bubblewrap shell backend — optional, off by default
 
-`src/execution/direct-bwrap.ts` is the argv builder for the optional Python-like
+`src/shared/execution/direct-bwrap.ts` is the argv builder for the optional Python-like
 Bubblewrap shell mode. `HostExecutionEnv` uses it only when a Gateway instance
 configures `toolSandbox: "bwrap"`; absent or `"host"` keeps the guarded native
 shell. It is the only Bubblewrap path: there is no managed copy, import, stage

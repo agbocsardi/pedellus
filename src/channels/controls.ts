@@ -14,10 +14,10 @@
 
 import type { Context } from "@earendil-works/chord";
 import { ConversationBusy } from "@earendil-works/pi-durable";
-import { renderBackgroundStatus } from "../background-status.js";
-import { renderMemoryDigestStart, renderMemoryDigestStatus } from "../history/memory-digest.js";
+import { renderBackgroundStatus } from "../automation/background-status.js";
+import { renderMemoryDigestStart, renderMemoryDigestStatus } from "../history/digest/memory-digest.js";
 import type { OwnerInputContent } from "../history/idle-rollover.js";
-import type { McpCallbackResult } from "../mcp/admin.js";
+import type { McpCallbackResult } from "../integrations/mcp/admin.js";
 import { boundedLabel } from "../media/outbound.js";
 import {
   renderRestartDeferredMessage,
@@ -29,7 +29,7 @@ import {
   RestartBusyError,
   RestartInProgressError,
   type RestartRequestOutcome,
-} from "../restart.js";
+} from "../automation/restart.js";
 import type { GatewayModelList } from "./contracts.js";
 import {
   projectConversationStatus,

@@ -3,14 +3,14 @@
 Two backends exist, both over the actual workspace. There is no managed copy,
 workspace import/admission, daemon, launch-intent or workspace lifecycle.
 
-- `src/execution/host.ts` — `HostExecutionEnv`, the guarded host environment used
+- `src/shared/execution/host.ts` — `HostExecutionEnv`, the guarded host environment used
   by the opt-in coding tools ([`TOOLS.md`](./TOOLS.md)). Native filesystem
   methods are path-guarded; the shell is the native `NodeExecutionEnv` shell.
-- `src/execution/direct-bwrap.ts` — argv builder for the optional direct-workspace
+- `src/shared/execution/direct-bwrap.ts` — argv builder for the optional direct-workspace
   Bubblewrap shell (`toolSandbox: "bwrap"`, off by default), documented in
   [`DIRECT_BWRAP.md`](./DIRECT_BWRAP.md).
 
-`src/execution/policy.ts` is the shared execution policy for both: the ported
+`src/shared/execution/policy.ts` is the shared execution policy for both: the ported
 shell deny patterns (`DEFAULT_SHELL_DENY_PATTERNS`, omitted on interactive
 foreground chats and owner-spawned workers unless `toolClassifier` is enabled
 with `bash` excluded, retained on unattended `scheduledRun` model turns when
@@ -21,7 +21,7 @@ and the filesystem containment check. `protectedRoots` (`dataDir`),
 timeout caps remain strictly enforced whether `DEFAULT_SHELL_DENY_PATTERNS` is
 active or replaced by the tool-call safety classifier
 ([`TOOLS.md`](./TOOLS.md#classifier-tool-call-safety-gate)).
-`src/execution/host.ts` imports it, and the optional Bubblewrap shell reuses that
+`src/shared/execution/host.ts` imports it, and the optional Bubblewrap shell reuses that
 same policy and the direct-workspace argv builder rather than a second policy.
 
 `createHostExecutionEnv({ workspaceRoot, allowedRoots?, protectedRoots?, shell?, cwd?,

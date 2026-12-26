@@ -1,7 +1,7 @@
 # Native voice calls (`ios/Features/Voice`)
 
-A native Swift 6 port of the PWA's realtime voice call (`pwa/app/src/voice.ts`,
-`pwa/app/src/CallScreen.tsx`) onto `GET /v1/voice`, protocol v2. The normative
+A native Swift 6 port of the PWA's realtime voice call (`pwa/app/src/voice/voice.ts`,
+`pwa/app/src/voice/CallScreen.tsx`) onto `GET /v1/voice`, protocol v2. The normative
 contract stays `pwa/protocol/v2.md` / `v2.ts` and `docs/VOICE.md`; this folder is
 only the iOS client side.
 

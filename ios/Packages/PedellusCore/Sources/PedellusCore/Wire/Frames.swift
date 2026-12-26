@@ -1,6 +1,6 @@
 import Foundation
 
-/// One gateway→client frame, classified the way `pwa/app/src/conn.ts` classifies it.
+/// One gateway→client frame, classified the way `pwa/app/src/store/conn.ts` classifies it.
 public enum ServerFrame: Sendable, Equatable {
     case response(ServerResponse)
     case durable(DurableEvent)

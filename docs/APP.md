@@ -5,24 +5,24 @@ the CLI, Telegram and Discord. It serves the built PWA from `pwa/app/dist`
 over one loopback HTTP+WebSocket listener; `tailscale serve` publishes it on the tailnet with the
 node's `*.ts.net` certificate. The wire contract is protocol v2, normative in
 `pwa/protocol/v2.md` and `pwa/protocol/v2.ts`. Ship the v2 app and gateway together: the
-unchanged `/v1/*` URLs accept wire version 2 only. `src/channels/app-protocol.ts` takes the
+unchanged `/v1/*` URLs accept wire version 2 only. `src/channels/app/app-protocol.ts` takes the
 shared limits, close codes and hello/thread shapes from `src/channels/generated/protocol-v2.ts`
 (a generated mirror of `pwa/protocol/v2.ts`, refreshed by `npm run build` and checked by
 `npm run typecheck`) and adds the gateway-only bounds and pure validation;
-`src/channels/app-listener.ts` owns transport mechanics (sockets, bodies, cookies, MIME types,
-path safety); `src/channels/app.ts` owns the durable event log and its framing, the control
+`src/channels/app/app-listener.ts` owns transport mechanics (sockets, bodies, cookies, MIME types,
+path safety); `src/channels/app/runtime/app.ts` owns the durable event log and its framing, the control
 ledger, the adapter's lifetime and the wiring of every module here;
-`src/channels/app-commands.ts` is the authenticated client protocol — the device streams and
+`src/channels/app/runtime/app-commands.ts` is the authenticated client protocol — the device streams and
 every request frame, which admits work and never runs a turn;
-`src/channels/app-delivery.ts` is the delivery loop from admitted pending work to durable output;
-`src/channels/app-session.ts` is the typed context the request path and delivery share with the
+`src/channels/app/runtime/app-delivery.ts` is the delivery loop from admitted pending work to durable output;
+`src/channels/app/runtime/app-session.ts` is the typed context the request path and delivery share with the
 running adapter;
-`src/channels/app-devices.ts` owns pairing, device and shortcut authentication, revocation, the
-rate windows, the operator console and `POST /v1/ask`; `src/channels/app-threads.ts` owns thread
-create, fork, rename, archive/restore and the idle auto-archive; `src/channels/app-files.ts` owns
+`src/channels/app/runtime/app-devices.ts` owns pairing, device and shortcut authentication, revocation, the
+rate windows, the operator console and `POST /v1/ask`; `src/channels/app/runtime/app-threads.ts` owns thread
+create, fork, rename, archive/restore and the idle auto-archive; `src/channels/app/runtime/app-files.ts` owns
 uploads, their durable records, attachment context and the download lookup;
-`src/channels/app-tool.ts` is the model-facing `app` file tool, whose live host
-(`src/channels/app-actions.ts`) the adapter attaches. Control ordering, the read-only command
+`src/channels/app/app-tool.ts` is the model-facing `app` file tool, whose live host
+(`src/channels/app/runtime/app-actions.ts`) the adapter attaches. Control ordering, the read-only command
 renderers, startup control recovery, the restart request and OAuth callback interception are the
 shared channel engine (`src/channels/controls.ts`); submission order, owner busy-mode, shared
 answers and previews come from `src/channels/turn-runtime.ts`; the in-flight and held-delivery
@@ -305,37 +305,37 @@ owner-run check as Telegram.
 
 ### Interrupted send acknowledgements
 
-A local fixture (`tests/app-channel.behavior.test.mjs`, the `interrupted-ack` test) drops the client
+A local fixture (`tests/app/app-channel.behavior.test.mjs`, the `interrupted-ack` test) drops the client
 socket after server acceptance and before the client reads the `send` reply, then reconnects and
 resends the same key.
 
 - **Durable acceptance** is one app-state commit inside `admitSend`
-  (`src/channels/app-commands.ts:748-820`, persisted by `mutateState` in `src/channels/app.ts:793-803`):
+  (`src/channels/app/runtime/app-commands.ts:748-820`, persisted by `mutateState` in `src/channels/app/runtime/app.ts:793-803`):
   the bounded `sendKeys` entry (`:780`), the durable user echo `message{id:"send:<key>",key}`
-  (`:781-784`, appended by `appendEvent`/`appendMessage` at `src/channels/app.ts:456-466,526-531`)
+  (`:781-784`, appended by `appendEvent`/`appendMessage` at `src/channels/app/runtime/app.ts:456-466,526-531`)
   and the pending input (`:801-806`). Only after that commit does the adapter publish events
-  (`src/channels/app-commands.ts:831`) and write `res{ok:true,duplicate:false}` (`:867`); the
+  (`src/channels/app/runtime/app-commands.ts:831`) and write `res{ok:true,duplicate:false}` (`:867`); the
   protocol defines `ok` as durably admitted (`pwa/protocol/v2.md:128`).
-- **Idempotency** checks the key before reservation (`src/channels/app-commands.ts:716-718`) and
+- **Idempotency** checks the key before reservation (`src/channels/app/runtime/app-commands.ts:716-718`) and
   again inside the admission commit against `sendKeys`, pending inputs and the durable echo id
   `send:<key>` (`:757-761`). A resend under the same key is answered `duplicate:true` and admits
-  nothing, even after the key window is pruned (`src/channels/app.ts:434-436`;
+  nothing, even after the key window is pruned (`src/channels/app/runtime/app.ts:434-436`;
   `pwa/protocol/v2.md:128`).
 - **Receipt boundaries** are separate: the `send` reply can be lost while the durable echo remains,
   and the gateway attempts the echo push before the reply on the same socket
-  (`src/channels/app-commands.ts:831,867`). A reconnect `hello` replays durable events after the
-  client cursor (`src/channels/app-commands.ts:416-427`), so the echo is the durable admission
+  (`src/channels/app/runtime/app-commands.ts:831,867`). A reconnect `hello` replays durable events after the
+  client cursor (`src/channels/app/runtime/app-commands.ts:416-427`), so the echo is the durable admission
   receipt and `settled` is the terminal receipt (`pwa/protocol/v2.md:163-166`), deduplicated by
   cursor (`pwa/protocol/v2.md:158-160`). Terminal settlement is appended as `settled{key,outcome}`:
-  `answered` in the shared-answer commit (`src/channels/app-delivery.ts:417-458`), or `failed` /
+  `answered` in the shared-answer commit (`src/channels/app/runtime/app-delivery.ts:417-458`), or `failed` /
   `aborted` per key (`:396-408`).
 - **Client states** are queued, sent, admitted, then answered/failed/aborted: PWA
-  (`pwa/app/src/db.ts:6`, `pwa/app/src/conn.ts:363-397`, `pwa/app/src/store.ts:586-612`) and iOS
+  (`pwa/app/src/store/db.ts:6`, `pwa/app/src/store/conn.ts:363-397`, `pwa/app/src/store/store.ts:586-612`) and iOS
   (`ios/Packages/PedellusCore/Sources/PedellusCore/Storage/StoreModels.swift:73-89`,
   `Transport/GatewaySession.swift:273-281,696-720`,
   `Storage/DurableStore.swift:976-1000`). On reconnect both resend queued/sent rows under their
   original key (`pwa/protocol/v2.md:466`; iOS `drainOutbox` above). Visible labels: PWA
-  `pwa/app/src/MessageList.tsx:295-302`; iOS `ios/App/Model/Transcript.swift:187-212`,
+  `pwa/app/src/chat/MessageList.tsx:295-302`; iOS `ios/App/Model/Transcript.swift:187-212`,
   `ios/App/Model/Presentation.swift:146-156`.
 - **Guaranteed / not guaranteed.** The server admits a key once and the durable cursor log replays
   at least once; the `send` reply itself has no delivery guarantee, and there is no app-channel
@@ -864,13 +864,13 @@ from the listener; a gateway without `app.push` never loads it. It ships no type
 
 ## Checks
 
-`tests/app-shortcuts.behavior.test.mjs` covers the shortcut endpoint offline: token creation,
+`tests/app/app-shortcuts.behavior.test.mjs` covers the shortcut endpoint offline: token creation,
 listing and revocation through the console host, the token's inability to authenticate the stream,
 uploads or files, an ask that answers and appears on a connected device, duplicate keys, a slow
 turn's `pending` and its later streamed answer, `failed`/`aborted` outcomes, the per-token rate
 window, bounded bodies, and archived-thread refusal.
 
-`tests/app-channel.behavior.test.mjs` runs offline in `npm run test:behavior`: a real gateway over
+`tests/app/app-channel.behavior.test.mjs` runs offline in `npm run test:behavior`: a real gateway over
 a temporary store with a faux provider, the real listener on an ephemeral loopback port, a
 synthetic WebSocket client and a controllable clock. It covers config strictness, static paths and
 types, pairing (good/bad/expired/reused codes, the rate limit and its rolling window, label
@@ -890,7 +890,7 @@ an unplaceable earlier input, a replayed recovered `/restart` id answered withou
 already-placed input neither prepared nor resubmitted, callback and interruption notices behind a
 held acknowledgement, `/status` on a host without a snapshot reader, a failed run
 (`settled{failed}` with the error presence state), revocation, oversize frames and callback
-interception. `tests/app-mcp-login.behavior.test.mjs` covers the login surface with the loopback
+interception. `tests/app/app-mcp-login.behavior.test.mjs` covers the login surface with the loopback
 OAuth fixture: the URL reaching every hello'd device as a `login` frame and no durable event,
 channel state, push payload or transcript, the no-device cancellation, a pasted callback's fixed
 notice and completion, and stale, foreign, replayed and cross-thread callbacks refused with fixed
@@ -908,7 +908,7 @@ used. The `app pair`/`devices`/`revoke` and `app shortcut add`/`list`/`revoke` l
 is exercised through the same console host the running adapter exports; the thin socket layer
 itself follows the `cron` console's existing tests.
 
-`tests/app-agent-files.behavior.test.mjs` covers agent file delivery offline: `send` appends one
+`tests/app/app-agent-files.behavior.test.mjs` covers agent file delivery offline: `send` appends one
 durable assistant message with an attachment record in one commit and the file downloads unchanged
 with the fixed headers; `artifact` stores `kind: "artifact"` with `text/html`/`image/svg+xml`, and
 `?view=artifact` serves exactly the preview CSP and `nosniff` inline while the plain download stays
@@ -917,14 +917,14 @@ with no message and no record, and the receipt carries no host path or file cont
 absent from the channel state conversation, the terminal chat, the root, an ownerless raw
 conversation, a worker child and a scheduled run's automation conversation.
 
-`tests/app-tasks.behavior.test.mjs` covers the Tasks view offline: the list is scoped to one
+`tests/app/app-tasks.behavior.test.mjs` covers the Tasks view offline: the list is scoped to one
 thread's own worker and scheduled job (another thread and the unmapped `main` thread list nothing),
 newest first and bounded with no host path in any field; cancelling a worker aborts it and leaves one
 honest durable notice; removing a scheduled job cancels it and a second attempt reports `finished`; a
 task id from another thread reports `unknown` and leaves that thread untouched; and a worker that
 already completed reports `finished`.
 
-`tests/app-push.behavior.test.mjs` covers Web Push offline: config strictness, local key generation,
+`tests/app/app-push.behavior.test.mjs` covers Web Push offline: config strictness, local key generation,
 the unconfigured `unsupported` replies, subscription validation/replacement/unsubscription, a
 content-free push only to a disconnected device, 410 removal without later sends, and coalescing
 with a synthetic push endpoint on an ephemeral loopback port.

@@ -1,7 +1,7 @@
 import AVKit
 import SwiftUI
 
-/// The native call screen, ported from `pwa/app/src/CallScreen.tsx`: who you are
+/// The native call screen, ported from `pwa/app/src/voice/CallScreen.tsx`: who you are
 /// talking to, what it is doing, what it just heard, and the owner's controls.
 ///
 /// The avatar is supplied by the host (the app owns the custom-avatar pipeline),

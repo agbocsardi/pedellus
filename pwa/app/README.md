@@ -142,16 +142,16 @@ serves this directory statically on the same origin as `/v1` (behind
   "Notifications" row in the thread menu; it hides itself when the gateway has
   no push configured. Enabling needs the built app (`npm run preview`), because
   the dev server serves no service worker.
-- The store (`src/store.ts`) is a cache: IndexedDB loss means a full replay
+- The store (`src/store/store.ts`) is a cache: IndexedDB loss means a full replay
   on the next `hello`, nothing more. Login URLs and tool activity are never
   persisted.
-- **Tasks** (`src/TasksSheet.tsx`) lists this thread's own workers and
+- **Tasks** (`src/ui/TasksSheet.tsx`) lists this thread's own workers and
   scheduled jobs and can cancel them. There is no task event stream: the sheet
   fetches when it opens and again after any durable event in the thread while
   it stays open. Cancelling asks in place first and reports the outcome the
   gateway returns, so an already-finished or foreign task never reads as a
   cancellation.
-- **Artifacts** (`ArtifactCard`/`ArtifactViewer` in `src/Attachments.tsx`): a card with a
+- **Artifacts** (`ArtifactCard`/`ArtifactViewer` in `src/chat/Attachments.tsx`): a card with a
   lazily mounted, pointer-inert preview and a full-screen viewer, both an
   iframe with `sandbox="allow-scripts"` only, loaded from `?view=artifact`.
 - The gateway's Shortcuts `POST /v1/ask` endpoint has no app UI; see APP.md, *Shortcuts*.

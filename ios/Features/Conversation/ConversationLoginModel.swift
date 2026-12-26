@@ -36,7 +36,7 @@ extension ConversationLoginOffer: CustomStringConvertible, CustomDebugStringConv
 /// Whether a login URL may be handed to the system browser.
 ///
 /// These are the PWA's rules exactly (`openableLoginUrl` in
-/// `pwa/app/src/store.ts`): any `https:` URL, or a plain `http:` URL whose host is
+/// `pwa/app/src/store/store.ts`): any `https:` URL, or a plain `http:` URL whose host is
 /// exactly `localhost` or `127.0.0.1` for local testing. Everything else — file,
 /// data, custom schemes, other plain-HTTP hosts, lookalike hosts — is refused, so
 /// a gateway cannot turn the card into an arbitrary-scheme opener.

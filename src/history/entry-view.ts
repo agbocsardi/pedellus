@@ -23,7 +23,7 @@ import {
   modelMessages,
   taskInputLabel,
   toolCallBlocks,
-} from "../transcript.js";
+} from "../shared/transcript.js";
 
 export type EntryScope = "messages" | "tools" | "all";
 

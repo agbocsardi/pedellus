@@ -35,8 +35,8 @@ import {
   isRecord,
   isUserInputKind,
   messageText,
-} from "../transcript.js";
-import { compileFtsQuery } from "../fts-query.js";
+} from "../shared/transcript.js";
+import { compileFtsQuery } from "../shared/fts-query.js";
 import {
   HISTORY_INDEX_SCHEMA_VERSION,
   SHA256_HEX,

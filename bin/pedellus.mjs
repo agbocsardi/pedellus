@@ -18,7 +18,7 @@ if (
 
 try {
   const { tsImport } = await import("tsx/esm/api");
-  const { runCli } = await tsImport("../src/cli.ts", {
+  const { runCli } = await tsImport("../src/interfaces/cli.ts", {
     parentURL: import.meta.url,
     tsconfig: fileURLToPath(new URL("../tsconfig.json", import.meta.url)),
   });

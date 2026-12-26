@@ -24,9 +24,9 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 
-import { clearCodeModeStore } from "../extensions/codemode.js";
-import { journalEvent } from "../observability.js";
-import { AskQuestionsDoc, pendingQuestionViews } from "../questions/index.js";
+import { clearCodeModeStore } from "../shared/codemode.js";
+import { journalEvent } from "../shared/diagnostics/observability.js";
+import { AskQuestionsDoc, pendingQuestionViews } from "../shared/questions/index.js";
 
 export const IDLE_ROLLOVER_LIMITS = Object.freeze({
   /** How often mapped chats are checked. */

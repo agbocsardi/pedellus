@@ -14,7 +14,7 @@ const modules = join(packageRoot, 'node_modules/@earendil-works');
 export const context = (await import(`${modules}/chord/dist/context/index.js`)).BACKGROUND_CONTEXT;
 export const { withCancel } = await import(`${modules}/chord/dist/context/index.js`);
 export const { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } = await import(`${modules}/pi-ai/dist/index.js`);
-export const { superviseChannels } = await import(new URL('../../dist/cli.js', import.meta.url).href);
+export const { superviseChannels } = await import(new URL('../../dist/interfaces/cli.js', import.meta.url).href);
 export const {
   DISCORD_HISTORY_LIMITS,
   DISCORD_HISTORY_PROVENANCE,
@@ -23,15 +23,15 @@ export const {
   parseDiscordHistoryArguments,
   parseDiscordHistoryBound,
   renderDiscordHistory,
-} = await import(new URL('../../dist/channels/discord-history.js', import.meta.url).href);
-export const { inProcessTerminalConversation } = await import(new URL('../../dist/terminal/conversation.js', import.meta.url).href);
+} = await import(new URL('../../dist/channels/discord/discord-history.js', import.meta.url).href);
+export const { inProcessTerminalConversation } = await import(new URL('../../dist/interfaces/terminal/conversation.js', import.meta.url).href);
 export const { getCurrentSystemPrompt } = await import(`${modules}/pi-ai/dist/utils/transcript.js`);
-export const { parseConfig, loadConfig } = await import(new URL('../../dist/config.js', import.meta.url).href);
-export const { openGateway } = await import(new URL('../../dist/runtime.js', import.meta.url).href);
+export const { parseConfig, loadConfig } = await import(new URL('../../dist/config/index.js', import.meta.url).href);
+export const { openGateway } = await import(new URL('../../dist/gateway/index.js', import.meta.url).href);
 export const { runDiscord, validateOptions, decodeDiscordSessionKey } = await import(
-  new URL('../../dist/channels/discord.js', import.meta.url).href
+  new URL('../../dist/channels/discord/discord.js', import.meta.url).href
 );
-export const { DiscordState } = await import(new URL('../../dist/channels/discord-state.js', import.meta.url).href);
+export const { DiscordState } = await import(new URL('../../dist/channels/discord/discord-state.js', import.meta.url).href);
 export const { DISCORD_HISTORY_TOOL_NAME } = await import(new URL('../../dist/types/tool-names.js', import.meta.url).href);
 export const {
   DISCORD_TEXT_LIMIT,
@@ -42,9 +42,9 @@ export const {
   resolveDiscordMentions,
   discordSpeakerLabel,
   isGoneError,
-} = await import(new URL('../../dist/channels/discord-transport.js', import.meta.url).href);
+} = await import(new URL('../../dist/channels/discord/discord-transport.js', import.meta.url).href);
 export const { CronDeliveriesDoc } = await import(
-  new URL('../../dist/automation/cron-delivery.js', import.meta.url).href
+  new URL('../../dist/automation/cron/cron-delivery.js', import.meta.url).href
 );
 
 export const WAIT_MS = 15_000;

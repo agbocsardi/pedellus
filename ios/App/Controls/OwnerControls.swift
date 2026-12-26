@@ -53,7 +53,7 @@ import PedellusCore
 /// // `controls.confirmation` and call `confirm()` / `cancelConfirmation()`.
 /// ```
 ///
-/// Rules this model keeps, matching `pwa/app/src/chat-shared.ts` and `Sheets.tsx`:
+/// Rules this model keeps, matching `pwa/app/src/ui/chat-shared.ts` and `Sheets.tsx`:
 ///
 /// - Only `hello.commands` are offered. Hiding or adding authority is never local.
 /// - A command sends only online, in a writable thread, with arguments within the wire's
@@ -619,7 +619,7 @@ final class OwnerControls {
         return .text(trimmed)
     }
 
-    /// `SLASH` in `pwa/app/src/chat-shared.ts`: `/name` or `/name args`. Anything else is
+    /// `SLASH` in `pwa/app/src/ui/chat-shared.ts`: `/name` or `/name args`. Anything else is
     /// an ordinary message.
     private static func slash(in text: String) -> (name: String, args: String?)? {
         guard text.hasPrefix("/") else { return nil }

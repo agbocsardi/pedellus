@@ -5,7 +5,7 @@ gateway, reached over the tailnet with `tailscale serve`. Personal use only,
 one owner.
 
 Status: the app (`app/`) and the gateway's `app` channel
-(`../src/channels/app*.ts`, [../APP.md](../docs/APP.md)) both speak protocol v2, and
+(`../src/channels/app/`, [../APP.md](../docs/APP.md)) both speak protocol v2, and
 the features below are on `main`. Offline-verified only: no check has run
 against a real device or a live `tailscale serve`, and the supervised deployment
 is still pending.

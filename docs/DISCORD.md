@@ -3,16 +3,16 @@
 The Discord adapter is opt-in, adds no tool authority and runs inside the same
 gateway process as the CLI and Telegram. It is a conversation surface: the
 Durable agent loop, storage, tool policy, cron, workers, memory and MCP authority
-are unchanged. `src/channels/discord.ts` owns the adapter's lifetime, its durable
+are unchanged. `src/channels/discord/discord.ts` owns the adapter's lifetime, its durable
 state document, the scheduled outbox, the MCP/question/history surfaces,
-recovery and shutdown. Around it: `src/channels/discord-session.ts` is the typed
+recovery and shutdown. Around it: `src/channels/discord/discord-session.ts` is the typed
 session context every helper receives (lifecycle and rate-limit flags, feedback,
-submission order); `src/channels/discord-ingress.ts` owns admission and the
-serial order events reach it in; `src/channels/discord-delivery.ts` owns the
+submission order); `src/channels/discord/discord-ingress.ts` owns admission and the
+serial order events reach it in; `src/channels/discord/discord-delivery.ts` owns the
 dispatch loop, answers, host notices and previews behind the write-ahead intents;
-`src/channels/discord-controls.ts` owns the owner controls, their notice queue
-and the gating ledger. `src/channels/discord-js.ts` is the real discord.js
-transport; `src/channels/discord-transport.ts` is the narrow contract plus the
+`src/channels/discord/discord-controls.ts` owns the owner controls, their notice queue
+and the gating ledger. `src/channels/discord/discord-js.ts` is the real discord.js
+transport; `src/channels/discord/discord-transport.ts` is the narrow contract plus the
 pure text and failure rules both sides share. Host capabilities, the
 mutating-control engine, submission ordering, shared-answer grouping,
 typing/preview watching, the delivery bookkeeping and control commit shapes
@@ -327,10 +327,10 @@ mapping without a token or a live Gateway.
 
 ## Checks
 
-`tests/discord-channel.behavior.test.mjs`, `tests/discord-commands.behavior.test.mjs`,
-`tests/discord-delivery.behavior.test.mjs`, `tests/discord-transport.behavior.test.mjs`
-`tests/discord-js-transport.behavior.test.mjs`, `tests/discord-history.behavior.test.mjs`
-and `tests/discord-lifecycle.behavior.test.mjs` run offline in
+`tests/discord/discord-channel.behavior.test.mjs`, `tests/discord/discord-commands.behavior.test.mjs`,
+`tests/discord/discord-delivery.behavior.test.mjs`, `tests/discord/discord-transport.behavior.test.mjs`
+`tests/discord/discord-js-transport.behavior.test.mjs`, `tests/discord/discord-history.behavior.test.mjs`
+and `tests/discord/discord-lifecycle.behavior.test.mjs` run offline in
 `npm run test:behavior`: a synthetic adapter transport plus an injected
 discord.js client, a faux provider and a temporary store. They assert admission,
 session isolation, attribution, chunking, mentions, receipts, referenced

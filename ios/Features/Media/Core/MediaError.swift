@@ -111,7 +111,7 @@ public extension MediaError {
     func uploadNote(name: String) -> String { ownerMessage(name: name) }
 }
 
-/// Display formatting shared by the rows and the uploader, mirroring `pwa/app/src/uploads.ts`.
+/// Display formatting shared by the rows and the uploader, mirroring `pwa/app/src/store/uploads.ts`.
 public enum MediaFormat {
     /// `1.5 KB`, `12 MB` — decimal points only where the PWA shows them.
     public static func bytes(_ size: Int) -> String {

@@ -1,7 +1,7 @@
 # Interrupted tool replay, host tool removal, and unsafe downgrade
 
 Permanent, synthetic actual-Harness coverage for the durable tool restart
-boundary: `tests/tool-replay-revocation.behavior.test.mjs` with the bounded
+boundary: `tests/tools/tool-replay-revocation.behavior.test.mjs` with the bounded
 child fixture `tests/fixtures/tool-replay-child.mjs`.
 
 ## What the test proves
@@ -49,7 +49,7 @@ promise exactly-once external effects for safe tools.
 ```bash
 cd "$(git rev-parse --show-toplevel)"
 npm run build
-node --test tests/tool-replay-revocation.behavior.test.mjs
+node --test tests/tools/tool-replay-revocation.behavior.test.mjs
 ```
 
 The run is synthetic and offline: faux model, fake tool bodies, temporary

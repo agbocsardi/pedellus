@@ -45,20 +45,20 @@ import { EMAIL_TOOL_NAME } from "../types/tool-names.js";
 import { TELEGRAM_TOOL_NAME } from "../types/tool-names.js";
 
 import { SKILL_TOOL_NAME } from "../types/tool-names.js";
-import { CLASSIFIER_MODEL_TOOL_NAME, CODEMODE_BUDGETS, CODEMODE_TOOL_NAME } from "../extensions/codemode.js";
-import { reportFailure } from "../failure-diagnostics.js";
+import { CLASSIFIER_MODEL_TOOL_NAME, CODEMODE_BUDGETS, CODEMODE_TOOL_NAME } from "../shared/codemode.js";
+import { reportFailure } from "../shared/diagnostics/failure-diagnostics.js";
 import { MCP_ADMIN_TOOL_NAME } from "../types/tool-names.js";
 import { MEMORY_TOOL_NAMES } from "../types/tool-names.js";
-import { journalEvent } from "../observability.js";
+import { journalEvent } from "../shared/diagnostics/observability.js";
 import {
   ASK_ANSWER_ENTRY_KIND,
   ASK_USER_LIMITS,
   ASK_USER_TOOL_NAME,
   sanitizeAskText,
   type OwnerApprovalBroker,
-} from "../questions/index.js";
-import { WEB_TOOL_NAMES } from "../web/index.js";
-import { WORKER_TOOL_NAME } from "../workers/tool.js";
+} from "../shared/questions/index.js";
+import { WEB_TOOL_NAMES } from "./web/index.js";
+import { WORKER_TOOL_NAME } from "../automation/workers/tool.js";
 import { WORKER_INPUT_ENTRY_KIND, WORKER_STEER_ENTRY_KIND } from "../types/entry-kinds.js";
 
 export type ToolSafetyVerdict = "allow" | "ask" | "reject";

@@ -16,17 +16,17 @@ export { context, fauxAssistantMessage, fauxToolCall } from './discord-harness.m
 
 const modules = join(new URL('../../', import.meta.url).pathname, 'node_modules/@earendil-works');
 export const { withCancel } = await import(`${modules}/chord/dist/context/index.js`);
-export const { parseConfig, loadConfig } = await import(new URL('../../dist/config.js', import.meta.url).href);
-export const { openGateway } = await import(new URL('../../dist/runtime.js', import.meta.url).href);
+export const { parseConfig, loadConfig } = await import(new URL('../../dist/config/index.js', import.meta.url).href);
+export const { openGateway } = await import(new URL('../../dist/gateway/index.js', import.meta.url).href);
 export const { runApp, validateOptions } = await import(
-  new URL('../../dist/channels/app.js', import.meta.url).href
+  new URL('../../dist/channels/app/runtime/app.js', import.meta.url).href
 );
 export const { AppState, APP_CHAT_SESSION_KEY } = await import(
-  new URL('../../dist/channels/app-state.js', import.meta.url).href
+  new URL('../../dist/channels/app/runtime/app-state.js', import.meta.url).href
 );
-export const { AppFilesState } = await import(new URL('../../dist/channels/app-files.js', import.meta.url).href);
+export const { AppFilesState } = await import(new URL('../../dist/channels/app/runtime/app-files.js', import.meta.url).href);
 export const { APP_LIMITS, APP_CLOSE, resolveStaticPath, staticMimeType } = await import(
-  new URL('../../dist/channels/app-protocol.js', import.meta.url).href
+  new URL('../../dist/channels/app/app-protocol.js', import.meta.url).href
 );
 export const WebSocket = (await import('ws')).default;
 

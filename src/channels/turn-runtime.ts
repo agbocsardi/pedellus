@@ -14,7 +14,7 @@ import {
   type SubmissionRecord,
   type Tx,
 } from "@earendil-works/pi-durable";
-import { originOccurrencePending } from "../automation/cron.js";
+import { originOccurrencePending } from "../automation/cron/cron.js";
 
 /** One reserved place in a scope's submission order. */
 export interface SubmissionSlot {

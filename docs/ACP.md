@@ -90,7 +90,7 @@ Advertised during `initialize` (`protocolVersion: 1`):
 
 ## Verification Status & Known Limitations
 
-- **Verified by automated tests** (`tests/acp.behavior.test.mjs`):
+- **Verified by automated tests** (`tests/gateway/acp.behavior.test.mjs`):
   - ACP v1 `initialize`, capability negotiation, and refusal before initialization.
   - `session/new`, `session/load`, session isolation, rejection of unknown/non-ACP keys, and bounded history replay without re-submitting prompts.
   - Incremental streaming with zero duplicated text, live `tool_call` / `tool_call_update` events, and `session/set_config_option` model switching.

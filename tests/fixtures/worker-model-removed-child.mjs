@@ -16,9 +16,9 @@ const modules = join(packageRoot, 'node_modules/@earendil-works');
 const [{ BACKGROUND_CONTEXT: context }, ai, runtime, configModule, workers] = await Promise.all([
   import(pathToFileURL(join(modules, 'chord/dist/context/index.js')).href),
   import(pathToFileURL(join(modules, 'pi-ai/dist/index.js')).href),
-  import(pathToFileURL(join(packageRoot, 'dist/runtime.js')).href),
-  import(pathToFileURL(join(packageRoot, 'dist/config.js')).href),
-  import(pathToFileURL(join(packageRoot, 'dist/workers/worker-task.js')).href),
+  import(pathToFileURL(join(packageRoot, 'dist/gateway/index.js')).href),
+  import(pathToFileURL(join(packageRoot, 'dist/config/index.js')).href),
+  import(pathToFileURL(join(packageRoot, 'dist/automation/workers/worker-task.js')).href),
 ]);
 
 const { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } = ai;

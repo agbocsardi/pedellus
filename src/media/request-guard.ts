@@ -6,7 +6,7 @@ import {
   type Extension,
 } from "@earendil-works/pi-durable";
 import type { ImageContent, Message, TextContent } from "@earendil-works/pi-ai";
-import { journalEvent } from "../observability.js";
+import { journalEvent } from "../shared/diagnostics/observability.js";
 import {
   MAX_MODEL_IMAGE_BASE64_CHARS,
   MODEL_IMAGE_TYPES,

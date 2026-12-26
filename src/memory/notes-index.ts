@@ -10,7 +10,7 @@
 import { chmodSync, mkdirSync, openSync, closeSync, constants as FS } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { compileFtsQuery } from "../fts-query.js";
+import { compileFtsQuery } from "../shared/fts-query.js";
 import { frontmatterField, unquoteFrontmatter } from "../context/fs-safe.js";
 
 const MAX_SECTION_CHARS = 8_000;

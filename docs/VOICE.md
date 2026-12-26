@@ -15,7 +15,7 @@ been verified yet.
 PWA (mic 16 kHz PCM, speaker)
   │  GET /v1/voice — WebSocket, same device cookie as /v1/stream; binary audio frames, nothing durable
   ▼
-gateway voice session (src/channels/app-voice.ts)
+gateway voice session (src/channels/app/runtime/app-voice.ts)
   ├─ Mistral realtime STT socket ── turn.end ──▶ admitSend(device, thread, text, voice) — the normal path
   │                                                         │
   │                                          Durable run, unchanged (whenBusy: steer)
@@ -106,7 +106,7 @@ gateway voice session (src/channels/app-voice.ts)
   `{"type":"interrupt"}` and stops local playback at once: the same barge-in, and a no-op when
   nothing is playing.
 - **Fillers.** The gateway speaks fixed short lines, chosen from `ACK_FILLERS` and
-  `PROGRESS_FILLERS` in `src/channels/app-voice.ts`, so a slow answer does not sound like a dropped line. No model
+  `PROGRESS_FILLERS` in `src/channels/app/runtime/app-voice.ts`, so a slow answer does not sound like a dropped line. No model
   call is made for them and they exist only as speech: never in the transcript, the channel state,
   the chat or a call frame. *Silence* means no agent audio is playing (the app has not reported
   `idle` for every frame) and no sentence is queued or still being synthesized.
@@ -124,12 +124,12 @@ gateway voice session (src/channels/app-voice.ts)
     counts as echo, so it neither cancels a pending filler nor holds one back. Fillers never move
     the watermark or finish a generation. The app plays no tone of its own.
 
-Code: `src/channels/app-voice.ts` (the call), `src/channels/voice-mistral.ts` (provider sockets
+Code: `src/channels/app/runtime/app-voice.ts` (the call), `src/channels/voice-mistral.ts` (provider sockets
 and WAV reading), `src/channels/voice-speech.ts` (sentences and markdown removal), the `/v1/voice`
-upgrade in `src/channels/app-listener.ts`, `admitSend` in `src/channels/app.ts`, and the
-provenance feed in `src/channels/app-call-feed.ts`. App side: `pwa/app/src/voice.ts`
-(the call) and `startCall` in `pwa/app/src/Chat.tsx` (the call thread). Offline check:
-`tests/app-voice.behavior.test.mjs`.
+upgrade in `src/channels/app/app-listener.ts`, `admitSend` in `src/channels/app/runtime/app.ts`, and the
+provenance feed in `src/channels/app/runtime/app-call-feed.ts`. App side: `pwa/app/src/voice/voice.ts`
+(the call) and `startCall` in `pwa/app/src/chat/Chat.tsx` (the call thread). Offline check:
+`tests/app/app-voice.behavior.test.mjs`.
 
 ## Handback
 
@@ -277,7 +277,7 @@ Gateway → app:
 
 ## Diagnostics
 
-Every call event goes through `journalEvent` (`src/observability.ts`) as a content-free line: a
+Every call event goes through `journalEvent` (`src/shared/diagnostics/observability.ts`) as a content-free line: a
 fixed event name, allowlisted numbers and fixed reasons. No transcript text, sentence text, audio,
 session id or provider payload is ever journalled, and the volume is a few lines per reply.
 

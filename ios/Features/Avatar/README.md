@@ -7,9 +7,9 @@ PWA's two-frame cadence. The built-in robot is **not** in this folder; the calle
 supplies it as the fallback, so this module stays free of app chrome and of
 `PedellusCore`.
 
-Reference behaviour: `pwa/app/src/Avatar.tsx`, the `.avatar` block in
+Reference behaviour: `pwa/app/src/ui/Avatar.tsx`, the `.avatar` block in
 `pwa/app/src/styles.css`, and the `/avatar/*` endpoints in
-`src/channels/app-listener.ts` (unauthenticated, `no-store` manifest, immutable
+`src/channels/app/app-listener.ts` (unauthenticated, `no-store` manifest, immutable
 `?v=`-versioned sprites, allowlisted filenames, ≤2 MiB per file).
 
 ## Files

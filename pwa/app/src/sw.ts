@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 import { clientsClaim } from "workbox-core";
 import { cleanupOutdatedCaches, precacheAndRoute } from "workbox-precaching";
-import { DB_NAME, DEFAULT_AGENT_NAME, STORES } from "./db-constants";
+import { DB_NAME, DEFAULT_AGENT_NAME, STORES } from "./store/db-constants";
 import { LIMITS, MAIN_THREAD, validWireField, type PushPayload } from "./protocol";
 
 declare const self: ServiceWorkerGlobalScope & {

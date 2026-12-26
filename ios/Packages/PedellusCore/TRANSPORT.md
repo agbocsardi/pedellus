@@ -2,7 +2,7 @@
 
 The foreground WebSocket for the merged core. Slice 2 of `../../../docs/NATIVE_IOS.md`;
 the normative contract is `../../../pwa/protocol/v2.md`, and the transport mirrors
-`pwa/app/src/conn.ts`. This file is the exact API an app model wires, not a
+`pwa/app/src/store/conn.ts`. This file is the exact API an app model wires, not a
 description of a future design.
 
 ```

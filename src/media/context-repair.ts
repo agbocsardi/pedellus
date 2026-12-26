@@ -8,7 +8,7 @@ import {
   type SettledSubmissionRecord,
   type SubmissionId,
 } from "@earendil-works/pi-durable";
-import { journalEvent } from "../observability.js";
+import { journalEvent } from "../shared/diagnostics/observability.js";
 
 export const CONTEXT_REPAIR_ENTRY_KIND = "nanobot.context-repair";
 

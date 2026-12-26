@@ -15,7 +15,7 @@ canonical database path. Only then does the storage adapter open SQLite.
 
 The pinned Pi 1.5.0 `openNodeSqliteDatabase()` creates the single Node SQLite
 connection, configures WAL, and initially sets `synchronous=NORMAL`. Before
-constructing Durable storage, `src/storage/sqlite.ts` changes `synchronous` to
+constructing Durable storage, `src/shared/storage/sqlite.ts` changes `synchronous` to
 `FULL` on that same connection and reads back both `PRAGMA journal_mode` and
 `PRAGMA synchronous`. It fails closed unless the effective values are `wal` and
 `2` (`FULL`). It checks them again after Durable's native schema initialization,
@@ -64,7 +64,7 @@ memory and bootstrap files. The copy step does not repair, rewrite or migrate
 the database; normal startup still runs Durable's schema initialization. A
 corrupt or incomplete copy is not made usable by this procedure.
 
-`tests/context-recovery.behavior.test.mjs` proves the bounded synthetic case:
+`tests/context/context-recovery.behavior.test.mjs` proves the bounded synthetic case:
 a gateway serves one turn, closes, its database and workspace are copied, the
 original source workspace changes afterwards, and the restored gateway reopens
 the same conversation with the same entry IDs and text, reads the restored topic

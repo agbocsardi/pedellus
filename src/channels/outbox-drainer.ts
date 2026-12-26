@@ -15,7 +15,7 @@ import {
   CRON_DELIVERY_STATUSES,
   CronDeliveryOutboxError,
   type CronDeliveryOutbox,
-} from "../automation/cron-delivery.js";
+} from "../automation/cron/cron-delivery.js";
 import type { CronDeliveryRecord } from "../types/cron-delivery.js";
 
 // `routing` and `rerouted` belong to the host router: a channel only ever dispatches `pending`.

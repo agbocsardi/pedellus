@@ -20,16 +20,16 @@ import {
   type UsageState,
 } from "@earendil-works/pi-durable";
 import { copyJson } from "@earendil-works/chord";
-import type { CronDeliveryOutbox } from "../automation/cron-delivery.js";
-import type { BackgroundStatus } from "../background-status.js";
-import { conversationCommandNames, type ConversationSurface } from "../help/commands.js";
+import type { CronDeliveryOutbox } from "../automation/cron/cron-delivery.js";
+import type { BackgroundStatus } from "../automation/background-status.js";
+import { conversationCommandNames, type ConversationSurface } from "../shared/help/commands.js";
 import type { OwnerInputContent } from "../history/idle-rollover.js";
-import type { MemoryDigestStartResult, MemoryDigestStatus, MemoryDigestWriter } from "../history/memory-digest.js";
-import type { McpAdminListing, McpCallbackResult } from "../mcp/admin.js";
+import type { MemoryDigestStartResult, MemoryDigestStatus, MemoryDigestWriter } from "../history/digest/memory-digest.js";
+import type { McpAdminListing, McpCallbackResult } from "../integrations/mcp/admin.js";
 import type { ModelReference } from "../types/config.js";
-import type { McpSurfaceRegistry } from "../mcp/surface.js";
-import type { AskSurfaceRegistry } from "../questions/surface.js";
-import type { RestartDeferredEnd, RestartRequestOutcome } from "../restart.js";
+import type { McpSurfaceRegistry } from "../integrations/mcp/surface.js";
+import type { AskSurfaceRegistry } from "../shared/questions/surface.js";
+import type { RestartDeferredEnd, RestartRequestOutcome } from "../automation/restart.js";
 
 /** One allowed model choice as the host catalog reports it. */
 export interface GatewayModelChoice {

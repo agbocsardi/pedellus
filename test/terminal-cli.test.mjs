@@ -8,12 +8,12 @@ import { createInterface } from "node:readline";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { runTerminalConversation } from "../dist/terminal/index.js";
-import { ownerDisplay } from "../dist/terminal/display.js";
-import { inProcessTerminalConversation } from "../dist/terminal/conversation.js";
-import { openGateway } from "../dist/runtime.js";
-import { parseConfig } from "../dist/config.js";
-import { openFullSyncNodeSqliteStorage } from "../dist/storage/sqlite.js";
+import { runTerminalConversation } from "../dist/interfaces/terminal/index.js";
+import { ownerDisplay } from "../dist/interfaces/terminal/display.js";
+import { inProcessTerminalConversation } from "../dist/interfaces/terminal/conversation.js";
+import { openGateway } from "../dist/gateway/index.js";
+import { parseConfig } from "../dist/config/index.js";
+import { openFullSyncNodeSqliteStorage } from "../dist/shared/storage/sqlite.js";
 import { AssistantEntry, createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { createModels, fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
@@ -553,7 +553,7 @@ test("rejected lines stop ingress while output is backpressured", { timeout: tim
 
 test("startup errors do not disclose sensitive paths", { timeout: timeoutMs + 2_000 }, () => {
   const secret = "SYNTHETIC-SECRET-CONFIG-PATH";
-  const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+  const cli = fileURLToPath(new URL("../dist/interfaces/cli.js", import.meta.url));
   const result = spawnSync(process.execPath, [cli, "--config", `/nonexistent/${secret}`], {
     encoding: "utf8", timeout: timeoutMs,
   });
@@ -571,7 +571,7 @@ test("client commands never create the data directory when no gateway is running
     await mkdir(workspace);
     const configPath = join(root, "config.json");
     await writeFile(configPath, JSON.stringify({ workspace, dataDir, model: { provider: "faux", modelId: "faux-1" } }));
-    const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+    const cli = fileURLToPath(new URL("../dist/interfaces/cli.js", import.meta.url));
     for (const args of [["agent"], ["cron", "list"], ["app", "devices"]]) {
       // Three cold CLI starts; the bound only has to survive a loaded parallel test run.
       const result = spawnSync(process.execPath, [cli, ...args, "--config", configPath], {

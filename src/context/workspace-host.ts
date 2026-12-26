@@ -1,7 +1,7 @@
 import type { PortConfig } from "../types/config.js";
 import { tmpdir } from "node:os";
 
-import { defaultShellEnvironment } from "../execution/policy.js";
+import { defaultShellEnvironment } from "../shared/execution/policy.js";
 import { loadSkillsContext, type SkillsContextRequest } from "./skills.js";
 import { loadMemoryContext } from "./memory.js";
 import {

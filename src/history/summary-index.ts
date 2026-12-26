@@ -20,10 +20,10 @@ import type {
   HistorySummaryQuery,
   HistorySummarySyncReport,
 } from "../types/history.js";
-import { isRecord } from "../transcript.js";
+import { isRecord } from "../shared/transcript.js";
 import { HISTORY_SUMMARY_READ_LIMITS } from "./summary-view.js";
 import type { HistorySummaryView } from "../types/history.js";
-import { compileFtsQuery } from "../fts-query.js";
+import { compileFtsQuery } from "../shared/fts-query.js";
 import {
   SHA256_HEX,
   loadSessions,

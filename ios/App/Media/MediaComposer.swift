@@ -42,7 +42,7 @@ struct MediaPick: Identifiable, Equatable, Sendable {
 
     var id: String { localID }
     var kind: MediaKind { MediaKind.forUpload(mimeType: mimeType) }
-    /// A recorded note names itself by kind, not by its timestamp (`pwa/app/src/Attachments.tsx`).
+    /// A recorded note names itself by kind, not by its timestamp (`pwa/app/src/chat/Attachments.tsx`).
     var isVoiceNote: Bool { duration != nil }
     var displayName: String { isVoiceNote ? "Voice note" : MediaName.displayName(name) }
     var sizeText: String { MediaFormat.bytes(byteCount) }

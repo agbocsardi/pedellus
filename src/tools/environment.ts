@@ -2,8 +2,8 @@ import { homedir } from "node:os";
 import { sep } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { resolveDirectBwrapPath } from "../execution/direct-bwrap.js";
-import { createHostExecutionEnv, type HostExecutionEnv } from "../execution/host.js";
+import { resolveDirectBwrapPath } from "../shared/execution/direct-bwrap.js";
+import { createHostExecutionEnv, type HostExecutionEnv } from "../shared/execution/host.js";
 
 export interface ToolEnvironmentOptions {
   /** Canonical actual workspace root. File tools operate here, not on a managed copy. */

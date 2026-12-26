@@ -99,7 +99,7 @@ gateway.
   titles in code points, and the BMP/bidi/control rules are the same.
 - `SpeechTags.strip(from:)` hides `[emotion=…]`, `[pace=…]` and sound tags
   outside code spans and fenced code blocks, mirroring
-  `pwa/app/src/speech-tags.ts`. Rendering is the caller's job; durable text keeps
+  `pwa/app/src/store/speech-tags.ts`. Rendering is the caller's job; durable text keeps
   the tags.
 
 ## Storage (`Storage/*`)

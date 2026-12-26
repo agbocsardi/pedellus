@@ -287,7 +287,7 @@ retried.
 
 ## CLI
 
-`node dist/cli.js recovery` does not open the gateway, require provider
+`node dist/interfaces/cli.js recovery` does not open the gateway, require provider
 credentials, or install a context snapshot provider. It does require an existing
 database and the gateway process to be stopped. Inspection may perform Durable's
 native `Harness.open()` crash reconciliation (for example `running` to `pending`
@@ -295,10 +295,10 @@ and restart counters); it never resumes task execution.
 
 ```sh
 # Inspect blocked prepared dispatches (JSON, no task payloads or secrets)
-node dist/cli.js recovery --config /path/to/config.json
+node dist/interfaces/cli.js recovery --config /path/to/config.json
 
 # Cancel exactly the inspected task
-node dist/cli.js recovery --config /path/to/config.json \
+node dist/interfaces/cli.js recovery --config /path/to/config.json \
   --cancel 42 --fingerprint 8b42b0c2b065d87442bdcd67238c3197bf6163a9ef6e53bb18373c70f382a189
 ```
 
@@ -328,7 +328,7 @@ gateway open uses its own authoritative `allowedModels` and catalog.
 
 ## Verified offline boundaries
 
-`tests/context-recovery.behavior.test.mjs` uses temporary SQLite stores and faux
+`tests/context/context-recovery.behavior.test.mjs` uses temporary SQLite stores and faux
 providers only:
 
 - a real child process SIGKILL during a prepared generation `request`; CLI

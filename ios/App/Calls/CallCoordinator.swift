@@ -7,7 +7,7 @@ import UIKit
 /// rules and `VoiceCallEngine`.
 ///
 /// A native call is prepared exactly as the PWA prepares one (`startCall` in
-/// `pwa/app/src/Chat.tsx`, `openCallThread` in `pwa/app/src/conn.ts`, normative
+/// `pwa/app/src/chat/Chat.tsx`, `openCallThread` in `pwa/app/src/store/conn.ts`, normative
 /// text in `docs/VOICE.md`):
 ///
 /// 1. the microphone is requested first, inside the owner's action, so a refused

@@ -15,7 +15,7 @@ come for free.
 │  IndexedDB store           │            ┌──────────▼───────────┐
 └────────────▲───────────────┘            │ pedellus             │
              │ Web Push (encrypted,       │  app listener        │
-             │ content-free)              │  src/channels/app*.ts│
+             │ content-free)              │  src/channels/app/     │
       Apple / browser push service ◄──────┤  durable outbox      │
                                           └──────────────────────┘
 ```
@@ -51,7 +51,7 @@ app, and some scrolling/haptic polish.
 - **No public listener.** Loopback bind, published only with `tailscale serve`.
   Never Funnel, port forwarding or a wildcard bind.
 
-## Gateway side (`src/channels/app*.ts` in this repository)
+## Gateway side (`src/channels/app/     ` in this repository)
 
 | Module | Purpose |
 |---|---|
@@ -202,20 +202,20 @@ this one (stay quiet while hidden), anything else is a network-class reconnect.
 | File | Role |
 |---|---|
 | `src/App.tsx` | Loads the store, then starts the connection; first-run vs chat; iOS keyboard handling via `visualViewport` |
-| `src/conn.ts` | The one WebSocket: `hello` + replay, ack, pings, backoff, close-code reactions, the outbox and upload queue; validates every durable frame before the store sees it |
-| `src/store.ts` | All state; renders through `useSyncExternalStore`, with a per-thread snapshot so a view re-renders only for its own thread |
-| `src/db.ts`, `src/db-constants.ts` | IndexedDB schema, migrations, snapshot load and retention; the names the service worker shares |
-| `src/Chat.tsx` | Thread header, model chip, sidebar, sheet and artifact-viewer state |
-| `src/MessageList.tsx`, `src/useAnchoredScroll.ts` | The conversation (memoized; Markdown re-renders only when its text changes) and its scroll pinning/anchoring |
-| `src/Composer.tsx`, `src/useVoiceRecorder.ts` | Drafts, picked files, the `/` menu, eager uploads and the voice-note recorder |
-| `src/Sheets.tsx`, `src/ThreadList.tsx`, `src/Attachments.tsx` | The sheets (menu, commands, model, tasks, titles, notifications), the thread list, files and artifacts |
-| `src/ThreadBubbles.tsx` | The phone-only quick-switch row above the composer |
+| `src/store/conn.ts` | The one WebSocket: `hello` + replay, ack, pings, backoff, close-code reactions, the outbox and upload queue; validates every durable frame before the store sees it |
+| `src/store/store.ts` | All state; renders through `useSyncExternalStore`, with a per-thread snapshot so a view re-renders only for its own thread |
+| `src/store/db.ts`, `src/store/db-constants.ts` | IndexedDB schema, migrations, snapshot load and retention; the names the service worker shares |
+| `src/chat/Chat.tsx` | Thread header, model chip, sidebar, sheet and artifact-viewer state |
+| `src/chat/MessageList.tsx`, `src/chat/useAnchoredScroll.ts` | The conversation (memoized; Markdown re-renders only when its text changes) and its scroll pinning/anchoring |
+| `src/chat/Composer.tsx`, `src/voice/useVoiceRecorder.ts` | Drafts, picked files, the `/` menu, eager uploads and the voice-note recorder |
+| `src/ui/Sheets.tsx`, `src/ui/ThreadList.tsx`, `src/chat/Attachments.tsx` | The sheets (menu, commands, model, tasks, titles, notifications), the thread list, files and artifacts |
+| `src/chat/ThreadBubbles.tsx` | The phone-only quick-switch row above the composer |
 | `src/sw.ts` | App-shell precache and the Web Push handler |
-| `src/push.ts` | Permission, subscribe/unsubscribe, VAPID key rotation, badge |
-| `src/uploads.ts` | `POST /v1/upload` with the protocol's bounds and owner-facing errors; the one upload path for picks and the outbox |
-| `src/recorder.ts` | Voice-note capture (`audio/mp4` on iOS, Opus/WebM elsewhere) |
-| `src/voice.ts`, `src/CallScreen.tsx` | Voice calls: the `/v1/voice` engine (mic worklet at 16 kHz, playback queue, barge-in `stop`, `idle`, wake lock, the interrupt button's `interrupt` frame) and the call overlay; fillers come from the gateway |
-| `src/Question.tsx`, `LoginCard.tsx`, `Reactions.tsx`, `ActivitySteps.tsx`, `TasksSheet.tsx` | The cards and sheets for questions, MCP logins, reactions, tool steps and tasks |
+| `src/store/push.ts` | Permission, subscribe/unsubscribe, VAPID key rotation, badge |
+| `src/store/uploads.ts` | `POST /v1/upload` with the protocol's bounds and owner-facing errors; the one upload path for picks and the outbox |
+| `src/voice/recorder.ts` | Voice-note capture (`audio/mp4` on iOS, Opus/WebM elsewhere) |
+| `src/voice/voice.ts`, `src/voice/CallScreen.tsx` | Voice calls: the `/v1/voice` engine (mic worklet at 16 kHz, playback queue, barge-in `stop`, `idle`, wake lock, the interrupt button's `interrupt` frame) and the call overlay; fillers come from the gateway |
+| `src/chat/Question.tsx`, `LoginCard.tsx`, `Reactions.tsx`, `ActivitySteps.tsx`, `TasksSheet.tsx` | The cards and sheets for questions, MCP logins, reactions, tool steps and tasks |
 
 Data flow is one direction: the socket writes durable events into the store
 and only then acks them; the store persists them and notifies React; a queued
@@ -322,7 +322,7 @@ IndexedDB database `durable-app` (version 3):
 | `view` | Per thread: this device's view mark and the gateway's shared read cursor (`read` events, which never enter `events`) |
 | `settings` | `openThread`, `resumeCursor`, `identity` (device, agent, commands, presets, uploads), `push` |
 
-Retention (`RETENTION` in `src/db.ts`): only events at or below the replay
+Retention (`RETENTION` in `src/store/db.ts`): only events at or below the replay
 checkpoint are ever dropped, oldest first, so each thread keeps its newest
 2 000 and the whole cache its newest 10 000; a long message goes as a whole,
 and superseded `thread` snapshots go too. Records that fail validation on load

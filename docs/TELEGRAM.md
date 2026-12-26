@@ -1,6 +1,6 @@
 # Telegram adapter
 
-`src/channels/telegram.ts` exports `runTelegram(gateway, options, context)` and
+`src/channels/telegram/telegram.ts` exports `runTelegram(gateway, options, context)` and
 `TelegramOptions`. It uses grammY 1.46.0's typed `Api` client, Telegram updates,
 and structured `GrammyError`/`HttpError` types. An explicit native-fetch bridge
 keeps offline probes mockable. The API root is fixed to

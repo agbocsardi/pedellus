@@ -37,7 +37,7 @@ for fail-closed/reopen evidence and the still-open host-loss/storage-fault gates
 
 ### Gateway and host surface
 
-`src/runtime.ts` exports `openGateway(config, context, options)` and the
+`src/gateway/index.ts` exports `openGateway(config, context, options)` and the
 `Gateway` handle. The gateway exposes conversation access, model listing and
 selection, history reads, context refresh and the durable cron delivery outbox.
 Host options may supply an explicit pi-ai `Models` instance, an opt-in context
@@ -50,7 +50,7 @@ and types, `openGateway` and its host option types,
 prepared-context recovery operations, and the CLI `main`. Other subsystems are
 imported directly from their modules.
 
-`PortConfig` is owned by `src/config.ts`; its normalized fields include workspace,
+`PortConfig` is owned by `src/config/index.ts`; its normalized fields include workspace,
 dataDir, model with optional allowed models/presets and thinking level, the
 config-owned `toolAllowlist`, tool timeout and sandbox selection, optional
 workspace context, cron and episode-summary settings, `extraAllowedDirs`,
@@ -83,7 +83,7 @@ the shell, keeps the native guarded filesystem on the same workspace and stays
 off by default. See [`TOOLS.md`](./TOOLS.md) and
 [`DIRECT_BWRAP.md`](./DIRECT_BWRAP.md).
 
-Code Mode is opt-in and uninstalled. `src/extensions/codemode.ts` provides the
+Code Mode is opt-in and uninstalled. `src/shared/codemode.ts` provides the
 `createCodeModeIntegration` factory, fixed budgets and lifecycle/types, also
 exported by the package root. Native Code Mode/tool-search stays uninstalled in
 the gateway. SDK hosts must establish native default-deny extension/tool state
@@ -98,7 +98,7 @@ nothing.
 
 ### Telegram
 
-`src/channels/telegram.ts` exports `runTelegram(gateway, options, context)` with
+`src/channels/telegram/telegram.ts` exports `runTelegram(gateway, options, context)` with
 `options: { token, allowFrom, pollTimeoutSeconds? }`. `allowFrom` is an explicit
 list of decimal Telegram user IDs, no wildcard; private messages only. It runs
 until cancellation. The CLI arranges SIGINT/SIGTERM cancellation and cleanup.

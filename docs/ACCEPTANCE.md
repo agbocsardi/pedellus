@@ -199,7 +199,7 @@ than being replayed as the original turn.
 
 This is evidence for one skill/memory/compaction/reopen story, not broad recall
 quality. Reset-delimited episode summaries and model-facing raw-history search
-remain offline-only evidence from `tests/history-lifecycle.behavior.test.mjs`.
+remain offline-only evidence from `tests/history/history-lifecycle.behavior.test.mjs`.
 No live channel, scheduled send, personal workspace, Bubblewrap or deployment
 was exercised. Budget accounting retains the assumptions below, not a billing
 or physical-durability guarantee.

@@ -5,7 +5,7 @@ import UIKit
 /// One native voice call on `GET /v1/voice`.
 ///
 /// The caller owns everything durable, exactly as in the PWA (`startCall` in
-/// `pwa/app/src/Chat.tsx`): create the call's own side thread with
+/// `pwa/app/src/chat/Chat.tsx`): create the call's own side thread with
 /// `thread.create` (forked at the newest answer, `requireActiveContext`), send
 /// and confirm the `model <voicePreset>` control when `hello.voicePreset` is
 /// present, and only then hand the engine
