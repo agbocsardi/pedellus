@@ -686,16 +686,25 @@ export function createCronHost(options: CronHostOptions) {
       if (!options.deliveryPrefixes.some((prefix) => job.owner.sessionKey.startsWith(prefix))) return;
       let text: string;
       let appAnswerEntry: EntryId | undefined;
-      if (delivery.status === "error") {
-        text = cronOutcomeNotice("failed", job.id, occurrence.scheduledAtMs, { diagnosable: true });
-        // An `allowQuiet` run that failed after its check carries that check's output as evidence.
-        if (delivery.text !== undefined && delivery.text.trim() !== "") {
-          const room = CRON_DELIVERY_MAX_TEXT_CHARS - text.length - 64;
-          const evidence = delivery.text.trim();
-          text += `\n\nThe check that started it reported:\n${evidence.length > room
-            ? `${evidence.slice(0, room)}\n\n[truncated]`
-            : evidence}`;
+      const appendEvidence = (current: string, evidenceText: string): string => {
+        const room = CRON_DELIVERY_MAX_TEXT_CHARS - current.length - 64;
+        const evidence = evidenceText.trim();
+        return current + `\n\nThe check that started it reported:\n${evidence.length > room
+          ? `${evidence.slice(0, room)}\n\n[truncated]`
+          : evidence}`;
+      };
+      if (delivery.notice === "empty") {
+        text = cronOutcomeNotice("empty", job.id, occurrence.scheduledAtMs, { diagnosable: true });
+        if (delivery.evidence !== undefined && delivery.evidence.trim() !== "") {
+          text = appendEvidence(text, delivery.evidence);
         }
+      } else if (delivery.status === "error") {
+        text = cronOutcomeNotice("failed", job.id, occurrence.scheduledAtMs, { diagnosable: true });
+        // An `allowQuiet` run that failed or produced no usable answer after its check carries that
+        // check's output as evidence.
+        const evidence = delivery.evidence ?? (delivery.text !== undefined && delivery.text.trim() !== ""
+          ? delivery.text : undefined);
+        if (evidence !== undefined) text = appendEvidence(text, evidence);
       } else if (delivery.triage === true) {
         // Failure triage replaces the generic failure notice, so `job.silent` never suppresses it
         // (failures are always reported). If the entry somehow has no usable text, fall back to
@@ -711,11 +720,7 @@ export function createCronHost(options: CronHostOptions) {
             ? `${body.slice(0, CRON_DELIVERY_MAX_TEXT_CHARS - 16)}\n\n[truncated]`
             : body;
           if (delivery.evidence !== undefined && delivery.evidence.trim() !== "") {
-            const room = CRON_DELIVERY_MAX_TEXT_CHARS - text.length - 64;
-            const evidence = delivery.evidence.trim();
-            text += `\n\nThe check that started it reported:\n${evidence.length > room
-              ? `${evidence.slice(0, room)}\n\n[truncated]`
-              : evidence}`;
+            text = appendEvidence(text, delivery.evidence);
           }
         }
       } else if (delivery.text !== undefined) {
@@ -737,7 +742,8 @@ export function createCronHost(options: CronHostOptions) {
             ? `${body.slice(0, CRON_DELIVERY_MAX_TEXT_CHARS - 16)}\n\n[truncated]`
             : body;
       }
-      const rawOutput = delivery.answerEntryId === null && delivery.text !== undefined;
+      const rawOutput = delivery.answerEntryId === null
+        && (delivery.text !== undefined || delivery.evidence !== undefined);
       const expiryNotice = rawOutput && job.disarmedReason === "expired"
         && delivery.text === cronWatchExpiryText(job);
       const eventOutput = rawOutput && !expiryNotice

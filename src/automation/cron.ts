@@ -468,8 +468,10 @@ export interface CronRunDelivery {
    * notice. Never suppressed by `job.silent` (failures always notify).
    */
   readonly triage?: boolean;
-  /** Bounded check/event evidence to append to a triage answer when one was already committed. */
+  /** Bounded check/event evidence to append to a triage answer or fallback notice. */
   readonly evidence?: string;
+  /** Explicit fallback notice kind when the occurrence failed without an assistant answer. */
+  readonly notice?: "failed" | "empty";
 }
 /**
  * Optional finalization of one run's target in the same commit that records its terminal result or
@@ -2831,10 +2833,13 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
         }
       }
       // An `allowQuiet` run investigates an event its check already detected. When that run fails
-      // (a busy chat, a refused preset, a provider error, `[FAILED]`), the committed check output is
-      // delivered with the failure notice, so the detection is never reduced to a contentless notice.
+      // (a busy chat, a refused preset, a provider error, `[FAILED]`) or produces no usable answer
+      // (including retired `[SILENT]`), the committed check output is carried into triage and its
+      // single notice/fallback, so the detection is never reduced to a contentless notice.
       // An event-triggered run has no check output: the pushed payload that admitted it is its evidence.
-      if (job.allowQuiet === true && settlement.status === "error"
+      const unusableQuietAnswer = settlement.status === "ok" && settlement.error !== null
+        && settlement.error.startsWith("empty answer (");
+      if (job.allowQuiet === true && (settlement.status === "error" || unusableQuietAnswer)
         && settlement.deliveryText === undefined && settlement.suppressEvidence !== true) {
         const record = await tx.task(taskId);
         const checkpoint = record === undefined || record.state.status === "terminal"
@@ -2866,10 +2871,14 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
           };
         } else if (settlement.status === "ok" && settlement.error !== null
           && settlement.error.startsWith("empty answer (")) {
+          const evidence = settlement.deliveryText !== undefined && settlement.deliveryText.trim() !== ""
+            ? settlement.deliveryText
+            : undefined;
           runTriage = {
             gate: "run",
             failureClass: "empty_answer",
             error: sanitizedCronFaultError(settlement.error, "run failed"),
+            ...(evidence === undefined ? {} : { evidence }),
           };
         }
       }
@@ -2877,6 +2886,11 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
         await armFailureTriage(
           tx, doc, job, conversationId, input, taskId, now, runTriage, context,
         );
+      } else if (settlement.status === "error" && job.schedule.kind !== "at") {
+        // Authority/revocation/configuration refusals do not wake a model triage turn, but a
+        // failed repeating or event job must still stop its successor and not loop notices.
+        job.timerTaskId = null;
+        job.disarmedReason = "failure";
       }
       // A real fire is an occurrence that actually told the owner something: a skipped, quiet or empty
       // gate, a classifier `skip`, an unresolved wait and a digest never count against `maxFires`.
@@ -3139,7 +3153,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
                 for (const item of fallbackItems) {
                   const targetJob = syntheticJobForDelivery(doc, item);
                   const empty = item.failureClass === "empty_answer";
-                  const evidence = !empty && item.evidence !== undefined && item.evidence.trim() !== ""
+                  const evidence = item.evidence !== undefined && item.evidence.trim() !== ""
                     ? item.evidence
                     : undefined;
                   await retireTarget(
@@ -3152,7 +3166,8 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
                       status: empty ? "ok" : "error",
                       error: item.error,
                       answerEntryId: null,
-                      ...(evidence === undefined ? {} : { text: evidence }),
+                      ...(empty ? { notice: "empty" as const } : {}),
+                      ...(evidence === undefined ? {} : { evidence }),
                     },
                     context,
                     origin,

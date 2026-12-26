@@ -620,6 +620,8 @@ test("allowQuiet suppresses unambiguous same-line/multiline [QUIET] answers whil
   assert.equal((await gateway.cronOperator.show(emptyAnswer.id, context))[0]?.failureTriage?.status, "failed");
   assert.match(outbox[6].text, /without an answer/);
   assert.match(outbox[6].text, /Automatic diagnosis did not produce a report/);
+  assert.match(outbox[6].text, /The check that started it reported:\ndisk-check-evidence/,
+    "an unusable allowQuiet answer still carries the committed check evidence in its fallback");
 
   // 6. Non-zero check failure wakes one-shot triage and delivers its answer even with allowQuiet: true.
   answers.push("Check failed (exit 2); I inspected it and left this job stopped.");

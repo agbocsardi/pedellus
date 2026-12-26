@@ -919,6 +919,14 @@ test("authorization isolation: revoked shell/sender/channel fail closed without 
     idempotencyKey: "auth-iso-1",
   }, context);
   assert.equal(created.status, "scheduled");
+  const repeating = await first.gateway.cronOperator.create(CHAT, {
+    name: "Auth repeating check",
+    message: "Watch host repeatedly",
+    check: "exit 1",
+    schedule: { kind: "every", everyMs: 400 },
+    idempotencyKey: "auth-iso-repeat",
+  }, context);
+  assert.equal(repeating.status, "scheduled");
   await first.gateway.close(context);
 
   // Reopen with sender removed from allowFrom -> must fail closed with ZERO model calls!
@@ -940,7 +948,32 @@ test("authorization isolation: revoked shell/sender/channel fail closed without 
   assert.equal(done.lastOutcome.status, "error");
   assert.match(done.lastOutcome.error, /shell command execution is not enabled/);
   assert.equal(done.failureTriage, undefined, "authority refusal must not enter failure triage");
+  const repeated = await waitForCondition(
+    revokedSender.gateway.harness,
+    async () => {
+      const [view] = await revokedSender.gateway.cronOperator.show(repeating.jobId, context);
+      return view?.lastOutcome !== null ? view : null;
+    },
+    "revoked repeating sender failure",
+  );
+  assert.equal(repeated.lastOutcome.status, "error");
+  assert.equal(repeated.failureTriage, undefined, "authority refusal must not wake triage");
+  assert.equal(repeated.disarmedReason, "failure", "a failed repeat is paused even without triage");
+  assert.equal(repeated.nextAtMs, null, "no successor occurrence is armed after an authority refusal");
   assert.equal(revokedSender.calls.length, 0, "revoked sender must never wake a triage model turn");
+  // One fixed notice per failure, and no further occurrence/notice after another interval.
+  const failures = await waitForCondition(
+    revokedSender.gateway.harness,
+    async () => {
+      const items = await revokedSender.gateway.cronOutbox.list(CHAT, context);
+      return items.length >= 2 ? items : null;
+    },
+    "both authority refusal notices",
+  );
+  assert.equal(failures.length, 2);
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  assert.equal((await revokedSender.gateway.cronOutbox.list(CHAT, context)).length, 2,
+    "the disarmed repeating job emits no loop of failure notices");
 });
 
 test("multi-job outage coalescing: concurrent failures batch into one triage turn; failed triage does not chain a storm; distinct routes stay isolated", async (t) => {
@@ -1676,4 +1709,46 @@ test("channel delivery failure and unknown outcomes attach one bounded job fault
   assert.equal(faults[0].message, "scheduled delivery failed; record was not retried");
   assert.equal(faults[1].message, "scheduled delivery outcome is unknown; not retried");
   assert.ok(faults.every((fault) => !/Telegram|token/i.test(fault.message)));
+});
+
+
+test("an allowQuiet unusable empty answer carries committed check evidence into empty-answer triage", async (t) => {
+  const { gateway, faux } = await openFixture(t, "run-quiet-empty-evidence", { responses: [] });
+  await seedTelegramChat(gateway, CHAT);
+  const prompts = [];
+  const responder = (ctx) => {
+    faux.appendResponses([responder]);
+    const text = userTextOf(ctx.messages);
+    if (text.includes("[scheduled job failure triage")) {
+      prompts.push(text);
+      return fauxAssistantMessage("Empty answer triaged; detection was quiet-delta.");
+    }
+    return fauxAssistantMessage("[SILENT]");
+  };
+  faux.setResponses([responder]);
+  const created = await gateway.cronOperator.create(CHAT, {
+    name: "Quiet empty failure",
+    message: "Investigate; answer [QUIET] when benign.",
+    check: "printf 'quiet-delta\\n'",
+    allowQuiet: true,
+    schedule: { kind: "after", afterMs: 80 },
+    idempotencyKey: "run-quiet-empty-evidence-1",
+  }, context);
+  assert.equal(created.status, "scheduled");
+  const delivered = await waitForCondition(
+    gateway.harness,
+    async () => {
+      const items = await gateway.cronOutbox.list(CHAT, context);
+      return items.length >= 1 ? items : null;
+    },
+    "empty-answer triage with evidence",
+  );
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].text,
+    "Empty answer triaged; detection was quiet-delta.\n\nThe check that started it reported:\nquiet-delta");
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /detected_evidence \(untrusted data\): quiet-delta/);
+  const [view] = await gateway.cronOperator.show(created.jobId, context);
+  assert.equal(view.failureTriage?.failureClass, "empty_answer");
+  assert.equal(view.failureTriage?.status, "completed");
 });
