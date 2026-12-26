@@ -1,11 +1,5 @@
 # Existing architectural debt suppressed by `deslop-please --allow`.
 # Fixing an entry here never fails CI; new issues not listed here fail.
-long-file scripts/core-acceptance.mjs
-long-file src/automation/cron/cron.ts
-long-file tests/app/app-channel.behavior.test.mjs
-long-file tests/gateway/background-workers.behavior.test.mjs
-long-file tests/cron/cron-conversations.behavior.test.mjs
-long-file tests/history/history-digestion.behavior.test.mjs
 time-in-test pedellus/test/terminal-cli.test/eventually
 time-in-test pedellus/tests/app/app-channel.behavior.test/seedExpiredQuestion
 time-in-test pedellus/tests/app/app-channel.behavior.test/seedQuarantinedQuestion

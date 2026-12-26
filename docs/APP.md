@@ -305,7 +305,7 @@ owner-run check as Telegram.
 
 ### Interrupted send acknowledgements
 
-A local fixture (`tests/app/app-channel.behavior.test.mjs`, the `interrupted-ack` test) drops the client
+A local fixture (`tests/app/app-channel-protocol.behavior.test.mjs`, the `interrupted-ack` test) drops the client
 socket after server acceptance and before the client reads the `send` reply, then reconnects and
 resends the same key.
 
@@ -870,7 +870,8 @@ uploads or files, an ask that answers and appears on a connected device, duplica
 turn's `pending` and its later streamed answer, `failed`/`aborted` outcomes, the per-token rate
 window, bounded bodies, and archived-thread refusal.
 
-`tests/app/app-channel.behavior.test.mjs` runs offline in `npm run test:behavior`: a real gateway over
+`tests/app/app-channel.behavior.test.mjs` (with the split protocol, threads and files suites in
+`tests/app/app-channel-*.behavior.test.mjs`) runs offline in `npm run test:behavior`: a real gateway over
 a temporary store with a faux provider, the real listener on an ephemeral loopback port, a
 synthetic WebSocket client and a controllable clock. It covers config strictness, static paths and
 types, pairing (good/bad/expired/reused codes, the rate limit and its rolling window, label

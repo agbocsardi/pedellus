@@ -837,7 +837,8 @@ re-derived as different evidence.
 advancing anything, which makes a resumable consumer independent of cross-conversation ordering;
 `readClosed()` chooses the oldest pending reset-closed batch and reports `status: "idle"` with
 `caughtUp`, `examinedChats`, `postponedChats`, `unfinishedChats` and `missingChats` when no closed
-episode is ready. See `tests/history/history-digestion.behavior.test.mjs` for the checked-in evidence over a
+episode is ready. See `tests/history/history-digestion.behavior.test.mjs` and
+`tests/history/history-digestion-adoption.behavior.test.mjs` for the checked-in evidence over a
 real Durable Harness: reset-closed episode eligibility, open tool rounds, untrusted tool labels and
 previews, reset/system/compaction/thinking exclusion, lossless Unicode fragmentation, durable pairing
 across chunks and reopens, forged/stale/tail-less batch rejection, two-chat interleaved IDs and

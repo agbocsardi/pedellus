@@ -27,7 +27,14 @@ tool. Nothing in a chat schedules anything; the owner's own terminal inspects an
 
 Files:
 
-- `src/automation/cron/cron.ts` — job document, timer task, run task, controller API.
+- `src/automation/cron/cron.ts` — foundation entry point: timer, run and triage task registration,
+  controller API, gates and run/timer settlement.
+- `src/automation/cron/cron-model.ts` — durable job document, public lifecycle contracts,
+  request admission validation/dedupe and validated occurrence inputs.
+- `src/automation/cron/cron-state.ts` — job/task views and statuses, run fences, automation
+  conversation pointers, wait settlement, quiet/failure markers and legacy timer disarm sweep.
+- `src/automation/cron/cron-triage.ts` — failure-triage prompt, triage task, atomic disarm/arm and
+  shell-gate failure settlement.
 - `src/automation/cron/cron-conversations.ts` — persistent automation conversations: the per-conversation
   class marker, lazy creation/reuse, and the durable catch-all one-off queue.
 - `src/automation/cron/cron-schedule.ts` — one-shot, interval, calendar and event schedule math, plus

@@ -163,8 +163,9 @@ Review points before the single live call:
 - `scripts/core-acceptance-budget.mjs`: reserve-before-dispatch, persisted ledger,
   exclusive lock, serialized mutations, output clamp, unsupported-payload/API
   refusal, and actual-usage overrun checks. The self-probe covers them.
-- `scripts/core-acceptance.mjs`: `runReal`, `runRealFirstPhase`,
-  `runRealSecondPhase`, and `realGatewayConfig`. Confirm the preflight gate, the
+- `scripts/core-acceptance-real.mjs`: `runReal`, `runRealFirstPhase`,
+  `runRealSecondPhase`, and `realGatewayConfig` (shared helpers live in
+  `scripts/core-acceptance-shared.mjs`). Confirm the preflight gate, the
   isolated one-variable provider environment, the phase-2 skip after a failed
   phase 1, that the live child reads the credential only after the budget
   lock is held, and that observations are recorded before the checks and in
