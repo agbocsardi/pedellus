@@ -683,7 +683,7 @@ test("real agent piped input is not lost while the watch attaches", { timeout: 3
 /** Run the real built agent against the already-listening test gateway. */
 function runAgentCli(configFile, stdinText) {
   return new Promise((resolveRun) => {
-    const child = spawn(process.execPath, [join(pkg, "dist", "cli.js"), "agent", "--config", configFile], {
+    const child = spawn(process.execPath, [join(pkg, "dist", "interfaces", "cli.js"), "agent", "--config", configFile], {
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";
@@ -708,7 +708,7 @@ function runAgentCli(configFile, stdinText) {
 
 function runCli(args) {
   return new Promise((resolveRun) => {
-    const child = spawn(process.execPath, [join(pkg, "dist", "cli.js"), ...args], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [join(pkg, "dist", "interfaces", "cli.js"), ...args], { stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8");

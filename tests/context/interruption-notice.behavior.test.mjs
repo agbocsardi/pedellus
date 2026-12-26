@@ -1,7 +1,7 @@
 // Automatic startup recovery records one interruption notice through the existing durable channel
 // outbox. These cases use a synthetic prepared dispatch (no crash fixture) so the notice-admission,
 // mapping and external-send semantics stay fast and deterministic. The crash/reopen path itself is
-// covered by tests/context-recovery.behavior.test.mjs.
+// covered by tests/context/context-recovery.behavior.test.mjs.
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,7 +12,7 @@ import { pathToFileURL } from "node:url";
 const pkg = process.env.PI_NANOBOT_CANDIDATE ?? new URL("../../", import.meta.url).pathname;
 const modules = join(pkg, "node_modules/@earendil-works");
 const load = (relative) => import(pathToFileURL(resolve(pkg, "dist", relative)).href);
-const { memoryDigestNoticeState } = await load("history/memory-digest.js");
+const { memoryDigestNoticeState } = await load("history/digest/memory-digest.js");
 const [
   { parseConfig },
   { openGateway },
@@ -34,15 +34,15 @@ const [
   { createRegistry, defineTask, Harness },
   { openFullSyncNodeSqliteStorage, },
 ] = await Promise.all([
-  load("config.js"),
-  load("runtime.js"),
-  load("automation/cron-delivery.js"),
-  load("recovery/index.js"),
-  load("channels/telegram.js"),
+  load("config/index.js"),
+  load("gateway/index.js"),
+  load("automation/cron/cron-delivery.js"),
+  load("shared/recovery/index.js"),
+  load("channels/telegram/telegram.js"),
   import(`${modules}/chord/dist/context/index.js`),
   import(`${modules}/pi-ai/dist/index.js`),
   import(`${modules}/pi-durable/dist/index.js`),
-  load("storage/sqlite.js"),
+  load("shared/storage/sqlite.js"),
 ]);
 
 const context = BACKGROUND_CONTEXT;

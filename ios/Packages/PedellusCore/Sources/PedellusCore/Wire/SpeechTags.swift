@@ -2,7 +2,7 @@ import Foundation
 
 /// Hides the inline speech tags the gateway's TTS speaks (`[emotion=calm]`,
 /// `[pace=slow]`, `[laugh]`) outside code spans and fenced code blocks. Durable text
-/// keeps the tags; only rendering strips them. Ported from pwa/app/src/speech-tags.ts.
+/// keeps the tags; only rendering strips them. Ported from pwa/app/src/store/speech-tags.ts.
 public enum SpeechTags {
     public static let emotions: [String] = [
         "amused", "angry", "anxious", "apologetic", "appreciative", "assertive", "bored", "calm", "confident",

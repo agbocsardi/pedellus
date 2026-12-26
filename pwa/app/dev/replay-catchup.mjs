@@ -11,7 +11,7 @@
 import { chromium, pair, startStack } from "./browser-harness.mjs";
 
 const PAIR_CODE = "BCDEFGHJ";
-/** `DB_NAME` in src/db-constants.ts. */
+/** `DB_NAME` in src/store/db-constants.ts. */
 const DB_NAME = "durable-app";
 const BACKLOG = Number(process.argv[2] ?? 600);
 const failures = [];

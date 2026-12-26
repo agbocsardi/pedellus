@@ -20,7 +20,7 @@ const { prepareDataDirectory } = await load(`${pkg}/dist/shared/storage/store.js
 const { BACKGROUND_CONTEXT } = await load(`${pkg}/node_modules/@earendil-works/chord/dist/context/index.js`);
 
 const context = BACKGROUND_CONTEXT;
-const CLI = join(pkg, "dist", "cli.js");
+const CLI = join(pkg, "dist", "interfaces", "cli.js");
 const ACCEPTED = { matched: 1, admitted: 1, skipped: 0, deduplicated: 0 };
 
 /**

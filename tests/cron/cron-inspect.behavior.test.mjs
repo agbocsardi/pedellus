@@ -125,7 +125,7 @@ async function openFixture(t, label, opts = {}) {
 
 function runCronCli(configFile, args) {
   return new Promise((resolveRun) => {
-    const child = spawn(process.execPath, [join(packageRoot, "dist", "cli.js"), "cron", ...args, "--config", configFile], {
+    const child = spawn(process.execPath, [join(packageRoot, "dist", "interfaces", "cli.js"), "cron", ...args, "--config", configFile], {
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";

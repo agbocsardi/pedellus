@@ -3,7 +3,7 @@
 //
 // No bot, credential, network, provider, live process or package install: the Telegram Bot API is a
 // mocked fetch, the model is a faux provider over a temporary store, and the only process
-// replacement exercised is a controlled child that re-execs itself through dist/restart.js.
+// replacement exercised is a controlled child that re-execs itself through dist/automation/restart.js.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';

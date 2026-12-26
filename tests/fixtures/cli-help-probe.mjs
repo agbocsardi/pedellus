@@ -16,7 +16,7 @@ process.env.ESBUILD_WORKER_THREADS = "0";
 const { tsImport } = await import("tsx/esm/api");
 
 const [root, cases] = process.argv.slice(2);
-const { runCli } = await tsImport(pathToFileURL(join(root, "src", "cli.ts")).href, {
+const { runCli } = await tsImport(pathToFileURL(join(root, "src", "interfaces", "cli.ts")).href, {
   parentURL: import.meta.url,
   tsconfig: join(root, "tsconfig.json"),
 });

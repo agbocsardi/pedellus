@@ -262,16 +262,16 @@ function occurrenceIsolation(requestText) {
 // ---------------------------------------------------------------------------
 
 async function loadCore() {
-  await access(join(ROOT, "dist", "runtime.js")).catch(() => {
+  await access(join(ROOT, "dist", "gateway", "index.js")).catch(() => {
     throw new Error("dist/ is missing: run `npm run build` before the acceptance runner");
   });
   const aiDist = join(ROOT, "node_modules", "@earendil-works", "pi-ai", "dist");
   const chordDist = join(ROOT, "node_modules", "@earendil-works", "chord", "dist");
   const [{ openGateway }, { parseConfig }, { workspaceContextGatewayOptions }, providers, ai, transcript, chord] = await Promise.all([
-    import(pathToFileURL(join(ROOT, "dist", "runtime.js")).href),
-    import(pathToFileURL(join(ROOT, "dist", "config.js")).href),
+    import(pathToFileURL(join(ROOT, "dist", "gateway", "index.js")).href),
+    import(pathToFileURL(join(ROOT, "dist", "config", "index.js")).href),
     import(pathToFileURL(join(ROOT, "dist", "context", "workspace-host.js")).href),
-    import(pathToFileURL(join(ROOT, "dist", "providers.js")).href),
+    import(pathToFileURL(join(ROOT, "dist", "models", "providers.js")).href),
     import(pathToFileURL(join(aiDist, "index.js")).href),
     import(pathToFileURL(join(aiDist, "utils", "transcript.js")).href),
     import(pathToFileURL(join(chordDist, "context", "index.js")).href),

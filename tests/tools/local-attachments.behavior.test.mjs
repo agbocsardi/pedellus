@@ -375,7 +375,7 @@ test("the shipped agent CLI wires /attach through the gateway", { timeout: 30_00
 /** Run the real built agent against the already-listening test gateway. */
 function runAgentCli(configFile, stdinText) {
   return new Promise((resolveRun) => {
-    const child = spawn(process.execPath, [join(pkg, "dist", "cli.js"), "agent", "--config", configFile], {
+    const child = spawn(process.execPath, [join(pkg, "dist", "interfaces", "cli.js"), "agent", "--config", configFile], {
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";
@@ -465,7 +465,7 @@ test("the shipped gateway starts with a 128-character media directory", { timeou
   const configFile = join(directory, "config.json");
   await writeFile(configFile, JSON.stringify(configValues));
 
-  const child = spawn(process.execPath, [join(pkg, "dist", "cli.js"), "gateway", "--config", configFile], {
+  const child = spawn(process.execPath, [join(pkg, "dist", "interfaces", "cli.js"), "gateway", "--config", configFile], {
     stdio: ["ignore", "pipe", "pipe"],
     // A synthetic placeholder only satisfies startup configuration resolution; no
     // provider request is made by this test.

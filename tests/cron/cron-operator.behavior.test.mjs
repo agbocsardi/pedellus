@@ -104,7 +104,7 @@ async function syntheticGateway(t, label, overrides = {}) {
 /** Run the built process entry point against the already-listening synthetic gateway. */
 function runCronCli(configFile, args) {
   return new Promise((resolveRun) => {
-    const child = spawn(process.execPath, [join(packageRoot, "dist", "cli.js"), "cron", ...args, "--config", configFile], {
+    const child = spawn(process.execPath, [join(packageRoot, "dist", "interfaces", "cli.js"), "cron", ...args, "--config", configFile], {
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";

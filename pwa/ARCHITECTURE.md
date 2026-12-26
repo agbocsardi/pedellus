@@ -215,7 +215,7 @@ this one (stay quiet while hidden), anything else is a network-class reconnect.
 | `src/store/uploads.ts` | `POST /v1/upload` with the protocol's bounds and owner-facing errors; the one upload path for picks and the outbox |
 | `src/voice/recorder.ts` | Voice-note capture (`audio/mp4` on iOS, Opus/WebM elsewhere) |
 | `src/voice/voice.ts`, `src/voice/CallScreen.tsx` | Voice calls: the `/v1/voice` engine (mic worklet at 16 kHz, playback queue, barge-in `stop`, `idle`, wake lock, the interrupt button's `interrupt` frame) and the call overlay; fillers come from the gateway |
-| `src/chat/Question.tsx`, `LoginCard.tsx`, `Reactions.tsx`, `ActivitySteps.tsx`, `TasksSheet.tsx` | The cards and sheets for questions, MCP logins, reactions, tool steps and tasks |
+| `src/chat/Question.tsx`, `src/ui/LoginCard.tsx`, `src/chat/Reactions.tsx`, `src/chat/ActivitySteps.tsx`, `src/ui/TasksSheet.tsx` | The cards and sheets for questions, MCP logins, reactions, tool steps and tasks |
 
 Data flow is one direction: the socket writes durable events into the store
 and only then acks them; the store persists them and notifies React; a queued
