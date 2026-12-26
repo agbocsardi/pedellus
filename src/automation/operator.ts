@@ -23,7 +23,8 @@ import type {
   CronActor,
   CronDisarmedReason,
   CronFailureTriageStatus,
-  CronGateFailureClass,
+  CronTriageFailureClass,
+  CronTriageGate,
   CronIntent,
   CronJobStatus,
   CronJobView,
@@ -32,7 +33,6 @@ import type {
   CronTargetSummary,
   CronTaskSummary,
   CronWithdrawal,
-  ShellGatePurpose,
 } from "./cron.js";
 
 /** A request this surface refuses before it reaches the foundation. */
@@ -68,8 +68,8 @@ export interface CronOperatorJob {
   readonly disarmedReason?: CronDisarmedReason;
   readonly failureTriage?: {
     readonly status: CronFailureTriageStatus;
-    readonly gate: ShellGatePurpose;
-    readonly failureClass: CronGateFailureClass;
+    readonly gate: CronTriageGate;
+    readonly failureClass: CronTriageFailureClass;
     readonly exitCode?: number;
     readonly error: string;
     readonly scheduledAtMs: number | null;
@@ -137,7 +137,8 @@ export type CronOperatorResumeOutcome =
       readonly status: "resumed";
       /** The re-read view after resuming, when it could be read back. */
       readonly job: CronOperatorJob | null;
-      readonly nextAtMs: number;
+      /** Null for an event watch with no timer/deadline. */
+      readonly nextAtMs: number | null;
     }
   | { readonly status: "not_found" }
   | { readonly status: "ambiguous" }

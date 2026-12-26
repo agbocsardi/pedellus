@@ -714,7 +714,9 @@ export async function runCronCommand(options: CronCommandOptions): Promise<void>
     if (result.status === "refused") {
       throw refused(`could not resume job ${command.jobId}: ${result.reason}.`);
     }
-    output.write(`Resumed ${command.jobId}; next run ${iso(result.nextAtMs)}.\n`);
+    output.write(`Resumed ${command.jobId}; ${
+      result.nextAtMs === null ? "event watch listening again" : `next run ${iso(result.nextAtMs)}`
+    }.\n`);
     if (result.job !== null) output.write(`\n${renderCronJob(result.job)}\n`);
     return;
   }

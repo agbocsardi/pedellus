@@ -186,14 +186,14 @@ export const COMMANDS: readonly CommandHelp[] = [
       { flags: "--at <iso>|--after <s>|--every <s>|--cron <expr> [--tz <zone>]|--event-source <name>", text: "create: exactly one schedule; --event-source watches pushed local events instead of a clock." },
       { flags: "--event-kind <name>", text: "create: with --event-source, accept only this event kind." },
       { flags: "--notify", text: "create: an event watch delivers the pushed payload itself with no model turn (exclusive with --message, --command, --check)." },
-      { flags: "--max-fires <n>", text: "create: auto-disarm a repeating or event watch after 1-10000 real fires (empty checks, skips and [QUIET] do not count)." },
+      { flags: "--max-fires <n>", text: "create: auto-disarm a repeating or event watch after 1-10000 real fires (empty checks, skips, [QUIET] and triaged failures do not count)." },
       { flags: "--expires-at <iso>", text: "create: ISO 8601 deadline with an explicit UTC offset or Z; a repeating or event watch retires there." },
       { flags: "--on-expire silent|notify", text: "create: with --expires-at, retire quietly (default) or send one final expiry notice." },
       { flags: "--mode background|origin", text: "create: background (default) or in the origin chat." },
     ],
     details: [
       "list, show, inspect and diagnose are read-only owner controls; inspect prints the full literal prompt, shell gates and classifier tree as inert data without exposing internal IDs, credentials or transcripts.",
-      "resume re-arms one repeating job paused after a shell-gate failure once its authority still holds (cancelled or revoked jobs are never re-armed). Nothing is scheduled if the origin is not a mapped chat, and schedules are never edited in place.",
+      "resume re-arms one repeating or event job paused after a failure once its authority still holds (an event watch with no deadline resumes listening with no timer; cancelled or revoked jobs are never re-armed). Nothing is scheduled if the origin is not a mapped chat, and schedules are never edited in place.",
     ],
     examples: [
       "pedellus cron list",

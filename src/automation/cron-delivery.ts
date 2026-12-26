@@ -114,9 +114,10 @@ function deliveriesOf(doc: unknown): DeliveryDrafts | undefined {
 /**
  * Fixed text for an occurrence that produced no usable answer. It names only the machine-generated
  * job id and the occurrence instant, so a failed or empty scheduled result is visible externally
- * without copying a provider error, the job's own message, model text or a secret. For failures it
- * points to status listing and, when the job mode supports `pedellus cron diagnose`, to the exact
- * occurrence diagnostic command; no automatic retry is performed.
+ * without copying a provider error, the job's own message, model text or a secret. An unresolved
+ * failure or empty result states that automatic diagnosis did not produce a report and the job
+ * needs attention; it never asks the owner to relay a machine diagnostic or run a CLI command.
+ * No automatic retry is performed.
  */
 export function cronOutcomeNotice(
   kind: "failed" | "empty",
@@ -127,14 +128,13 @@ export function cronOutcomeNotice(
   const at = Number.isSafeInteger(scheduledAtMs) && Math.abs(scheduledAtMs) <= 8.64e15
     ? new Date(scheduledAtMs).toISOString()
     : String(scheduledAtMs);
+  const attention = options?.diagnosable === false
+    ? "The job needs attention."
+    : "Automatic diagnosis did not produce a report; the job needs attention.";
   if (kind === "empty") {
-    return options?.diagnosable === false
-      ? `Scheduled job ${jobId} finished its occurrence at ${at} without an answer. Ask me to list scheduled jobs to inspect it.`
-      : `Scheduled job ${jobId} finished its occurrence at ${at} without an answer. Ask me to list scheduled jobs to inspect it, or run \`pedellus cron diagnose ${jobId} --at ${at}\` to inspect this occurrence.`;
+    return `Scheduled job ${jobId} finished its occurrence at ${at} without an answer. ${attention}`;
   }
-  return options?.diagnosable === false
-    ? `Scheduled job ${jobId} did not complete its occurrence at ${at}. Ask me to list scheduled jobs for its status.`
-    : `Scheduled job ${jobId} did not complete its occurrence at ${at}. Ask me to list scheduled jobs for its status, or run \`pedellus cron diagnose ${jobId} --at ${at}\` to inspect this occurrence.`;
+  return `Scheduled job ${jobId} did not complete its occurrence at ${at}. ${attention}`;
 }
 
 export type CronDeliveryAdmission = "admitted" | "duplicate" | "full" | "invalid";
@@ -262,6 +262,11 @@ export interface CronDeliveryOutbox {
   ): Promise<CronDeliveryRecord | undefined>;
   /** Best-effort durable diagnostic for an unreadable/malformed outbox or record. */
   recordFault(sessionKey: string, message: string, context: Context): Promise<void>;
+  /**
+   * Best-effort durable job-attached fault for one occurrence's delivery failure. Optional so
+   * channel-only test doubles keep working; the host resolves the record id to its job/occurrence.
+   */
+  recordDeliveryFault?(sessionKey: string, id: string, message: string, context: Context): Promise<void>;
 }
 
 /** Copy a committed delivery record so no transaction draft escapes. */

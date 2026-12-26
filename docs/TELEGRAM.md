@@ -1124,8 +1124,8 @@ suppressed: a successful answer's committed text, or fixed notice text for a run
 answer. A `silent` job suppresses every successful result, including the empty-answer notice, while
 a failed run still queues its notice; nothing else suppresses a successful delivery, so a scheduled
 run cannot withhold its own message. An answer that is only the retired `[SILENT]` marker counts as
-unusable and is replaced by the empty-result notice; the answer stays in the run's conversation. A notice names only the job id
-and occurrence instant and asks the owner to list scheduled jobs; no
+unusable and is replaced by one-shot failure triage (or its empty-result fallback notice); the answer stays in the run's conversation. A notice names only the job id
+and occurrence instant and says automatic diagnosis did not produce a report and the job needs attention; no
 provider error, job message or model text is copied. Cancellations, superseded, fenced and
 missing-job runs remain silent externally and are visible through cron `lastOutcome`/`list`. If the channel is
 absent from the configuration, no record is created; an existing record is never redirected to

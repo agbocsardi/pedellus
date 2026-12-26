@@ -25,7 +25,7 @@ const [
   { loadConfig },
   { openGateway },
   { CRON_JOBS_KIND, CronJobsDoc, createCronFoundation },
-  { CronDeliveriesDoc },
+  { CronDeliveriesDoc, cronOutcomeNotice },
   { CRON_TOOL_NAME },
   { TelegramState },
   { startGatewayIdleRollover, appendIdleRolloverReset },
@@ -1195,4 +1195,485 @@ test("failure triage in origin chat never triggers Jev idle rollover or resets a
   const activeContext = JSON.stringify((await origin.context(context)).messages);
   assert.match(activeContext, /OMEGA-42/, "prior user episode context was not rolled over");
   assert.match(activeContext, /\[scheduled job failure triage/);
+});
+
+
+test("a repeating message watcher whose model answers retired [SILENT] is triaged once, paused, and never loops", async (t) => {
+  const { gateway, faux } = await openFixture(t, "run-empty-marker", { responses: [] });
+  await seedTelegramChat(gateway, CHAT);
+  const calls = [];
+  const responder = (ctx, _opts, _state, model) => {
+    faux.appendResponses([responder]);
+    const text = userTextOf(ctx.messages);
+    calls.push({ model: model.id, text });
+    if (text.includes("[scheduled job failure triage")) {
+      return fauxAssistantMessage("The watcher returned the retired [SILENT] marker; I paused it for inspection.");
+    }
+    return fauxAssistantMessage("  [SILENT]  ");
+  };
+  faux.setResponses([responder]);
+
+  const created = await gateway.cronOperator.create(CHAT, {
+    name: "Neon watcher",
+    message: "Check Neon; stay silent while it is still active.",
+    schedule: { kind: "every", everyMs: 1_000 },
+    idempotencyKey: "run-empty-marker-1",
+  }, context);
+  assert.equal(created.status, "scheduled");
+
+  const delivered = await waitForCondition(
+    gateway.harness,
+    async () => {
+      const items = await gateway.cronOutbox.list(CHAT, context);
+      return items.length >= 1 ? items : null;
+    },
+    "run failure triage delivery",
+  );
+  assert.equal(delivered.length, 1, "one triage answer replaces any generic empty-result notice");
+  assert.equal(delivered[0].id, `cron:${created.jobId}:${delivered[0].id.split(":")[2]}`);
+  assert.match(delivered[0].text, /retired \[SILENT\] marker/);
+  assert.doesNotMatch(delivered[0].text, /Ask me|list scheduled jobs|cron diagnose/i);
+
+  const view = await waitForCondition(
+    gateway.harness,
+    async () => {
+      const [candidate] = await gateway.cronOperator.show(created.jobId, context);
+      return candidate?.failureTriage?.status === "completed" ? candidate : null;
+    },
+    "triage completion",
+  );
+  assert.equal(view.status, "paused");
+  assert.equal(view.disarmedReason, "failure");
+  assert.equal(view.nextAtMs, null);
+  assert.equal(view.failureTriage?.gate, "run");
+  assert.equal(view.failureTriage?.failureClass, "empty_answer");
+  assert.equal(view.lastOutcome?.status, "ok");
+  assert.match(view.lastOutcome?.error ?? "", /^empty answer \(retired \[SILENT\] marker\)$/);
+
+  const triagePrompts = calls.filter((call) => call.text.includes("[scheduled job failure triage"));
+  const runPrompts = calls.filter((call) => !call.text.includes("[scheduled job failure triage"));
+  assert.equal(triagePrompts.length, 1, "one internal triage turn");
+  assert.equal(runPrompts.length, 1, "no further occurrence runs while paused");
+  assert.match(triagePrompts[0].text, new RegExp(created.jobId));
+  assert.match(triagePrompts[0].text, /empty_answer/);
+  assert.match(triagePrompts[0].text, /retired \[SILENT\] marker/);
+  assert.equal(triagePrompts[0].model, MODEL.modelId, "triage uses the origin chat model");
+  assert.match(triagePrompts[0].text, /cron` tool to `diagnose`/);
+  assert.match(triagePrompts[0].text, /ask once/);
+  assert.match(triagePrompts[0].text, /fallback notice/);
+
+  // No loop after another interval: the armed successor timer was fenced by the same commit.
+  await new Promise((resolve) => setTimeout(resolve, 1_150));
+  assert.equal(calls.length, 2, "no second occurrence or second triage call");
+  assert.equal((await gateway.cronOutbox.list(CHAT, context)).length, 1);
+
+  const rawDoc = await gateway.harness.snapshot(CronJobsDoc, (await gateway.conversationFor(CHAT, context)).id, context);
+  const scheduledAtMs = rawDoc.jobs.find((job) => job.id === created.jobId).lastOutcome.scheduledAtMs;
+  const diagnosis = await gateway.cronOperator.diagnose(
+    created.jobId, { scheduledAtMs }, context,
+  );
+  assert.equal(diagnosis.status, "ready");
+  assert.equal(diagnosis.outcome, "empty-answer");
+  assert.match(diagnosis.reason ?? "", /retired \[SILENT\] marker/);
+  assert.match(diagnosis.receipt?.text ?? "", /^\s*\[SILENT\]\s*$/);
+  assert.equal(diagnosis.receipt?.truncated, false);
+});
+
+test("an origin-mode model error triages in the origin chat and delivers only its answer", async (t) => {
+  const { gateway, faux } = await openFixture(t, "run-origin-error", { responses: [] });
+  await seedTelegramChat(gateway, CHAT);
+  const calls = [];
+  const responder = (ctx, _opts, _state, model) => {
+    faux.appendResponses([responder]);
+    const text = userTextOf(ctx.messages);
+    calls.push({ model: model.id, text });
+    if (text.includes("[scheduled job failure triage")) {
+      return fauxAssistantMessage("Provider failure on the one-shot reminder; it stays stopped and needs rescheduling.");
+    }
+    return fauxAssistantMessage("", { stopReason: "error", errorMessage: "PROVIDER_SECRET_DETAIL" });
+  };
+  faux.setResponses([responder]);
+
+  const created = await gateway.cronOperator.create(CHAT, {
+    name: "Origin failing reminder",
+    message: "origin failing reminder",
+    mode: "origin",
+    schedule: { kind: "after", afterMs: 80 },
+    idempotencyKey: "run-origin-error-1",
+  }, context);
+  assert.equal(created.status, "scheduled");
+
+  const delivered = await waitForCondition(
+    gateway.harness,
+    async () => {
+      const items = await gateway.cronOutbox.list(CHAT, context);
+      return items.length >= 1 ? items : null;
+    },
+    "origin model error triage delivery",
+  );
+  assert.equal(delivered.length, 1);
+  assert.match(delivered[0].text, /Provider failure on the one-shot reminder/);
+  assert.doesNotMatch(delivered[0].text, /PROVIDER_SECRET_DETAIL|did not complete/);
+
+  const [view] = await gateway.cronOperator.show(created.jobId, context);
+  assert.equal(view.lastOutcome?.status, "error");
+  assert.equal(view.failureTriage?.gate, "run");
+  assert.equal(view.failureTriage?.failureClass, "run_error");
+  assert.equal(view.failureTriage?.status, "completed");
+  assert.equal(view.nextAtMs, null, "one-shot failure arms no later occurrence");
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls.map((call) => call.model), [MODEL.modelId, MODEL.modelId]);
+  assert.ok(!JSON.stringify(view).includes("PROVIDER_SECRET_DETAIL"));
+});
+
+test("run-outcome triage failure falls back once to the matching notice without recursion or raw evidence loss", async (t) => {
+  const { gateway, faux } = await openFixture(t, "run-empty-fallback", { responses: [] });
+  await seedTelegramChat(gateway, CHAT);
+  let triageCalls = 0;
+  const responder = (ctx) => {
+    faux.appendResponses([responder]);
+    const text = userTextOf(ctx.messages);
+    if (text.includes("[scheduled job failure triage")) {
+      triageCalls += 1;
+      return fauxAssistantMessage("[QUIET]"); // cannot suppress a failure triage notification
+    }
+    return fauxAssistantMessage("   ");
+  };
+  faux.setResponses([responder]);
+
+  const created = await gateway.cronOperator.create(CHAT, {
+    name: "Empty answer reminder",
+    message: "remind me with a real answer",
+    schedule: { kind: "after", afterMs: 80 },
+    idempotencyKey: "run-empty-fallback-1",
+  }, context);
+  assert.equal(created.status, "scheduled");
+  const delivered = await waitForCondition(
+    gateway.harness,
+    async () => {
+      const items = await gateway.cronOutbox.list(CHAT, context);
+      return items.length >= 1 ? items : null;
+    },
+    "empty-answer triage fallback",
+  );
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].text, cronOutcomeNotice("empty", created.jobId, Number(delivered[0].id.split(":")[2])));
+  assert.equal(triageCalls, 1, "triage failure never chains a second wake");
+  const view = await waitForCondition(
+    gateway.harness,
+    async () => {
+      const [candidate] = await gateway.cronOperator.show(created.jobId, context);
+      return candidate?.failureTriage?.status === "failed" ? candidate : null;
+    },
+    "triage failed state",
+  );
+  assert.equal(view.failureTriage?.gate, "run");
+  assert.equal(view.failureTriage?.failureClass, "empty_answer");
+  assert.equal(view.lastOutcome?.status, "ok");
+  assert.match(view.lastOutcome?.error ?? "", /empty answer \(no visible text\)/);
+});
+
+test("allowQuiet failure evidence survives triage fallback, while silent empty answers stay silent and silent failures notify", async (t) => {
+  const { gateway, faux } = await openFixture(t, "run-quiet-evidence", { responses: [] });
+  await seedTelegramChat(gateway, CHAT);
+  const calls = [];
+  let quietTriageCalls = 0;
+  let failureTriageCalls = 0;
+  const responder = (ctx, _opts, _state, model) => {
+    faux.appendResponses([responder]);
+    const text = userTextOf(ctx.messages);
+    calls.push({ model: model.id, text });
+    if (text.includes("[scheduled job failure triage")) {
+      if (quietTriageCalls === 0) {
+        quietTriageCalls += 1;
+        return fauxAssistantMessage("[SILENT]"); // unusable triage answer falls back with evidence
+      }
+      failureTriageCalls += 1;
+      return fauxAssistantMessage("Silent job failure inspected; owner notified once.");
+    }
+    if (text.includes("Quiet check failure")) return fauxAssistantMessage("[FAILED]\nSynthetic failure");
+    if (text.includes("Silent empty reminder")) return fauxAssistantMessage("");
+    return fauxAssistantMessage("", { stopReason: "error", errorMessage: "SILENT_PROVIDER_ERROR" });
+  };
+  faux.setResponses([responder]);
+
+  const quiet = await gateway.cronOperator.create(CHAT, {
+    name: "Quiet check failure",
+    message: "Investigate; answer [QUIET] when benign.",
+    check: "printf 'detected-delta\\n'",
+    allowQuiet: true,
+    schedule: { kind: "after", afterMs: 80 },
+    idempotencyKey: "run-quiet-failure-1",
+  }, context);
+  assert.equal(quiet.status, "scheduled");
+  const first = await waitForCondition(
+    gateway.harness,
+    async () => {
+      const items = await gateway.cronOutbox.list(CHAT, context);
+      return items.length >= 1 ? items : null;
+    },
+    "allowQuiet failure triage fallback",
+  );
+  assert.equal(first.length, 1);
+  assert.match(first[0].text, /did not complete[\s\S]*The check that started it reported:\ndetected-delta/);
+  assert.equal(quietTriageCalls, 1);
+
+  const silentEmpty = await gateway.cronOperator.create(CHAT, {
+    name: "Silent empty reminder",
+    message: "Silent empty reminder",
+    silent: true,
+    schedule: { kind: "after", afterMs: 80 },
+    idempotencyKey: "run-silent-empty-1",
+  }, context);
+  assert.equal(silentEmpty.status, "scheduled");
+  const silentEmptyView = await waitForCondition(
+    gateway.harness,
+    async () => {
+      const [candidate] = await gateway.cronOperator.show(silentEmpty.jobId, context);
+      return candidate?.lastOutcome !== null ? candidate : null;
+    },
+    "silent empty settlement",
+  );
+  assert.equal(silentEmptyView.lastOutcome?.status, "ok");
+  assert.equal(silentEmptyView.failureTriage, undefined, "silent empty success never enters failure triage");
+  assert.equal((await gateway.cronOutbox.list(CHAT, context)).length, 1, "silent empty answer queues nothing");
+
+  const silentFail = await gateway.cronOperator.create(CHAT, {
+    name: "Silent failing reminder",
+    message: "Silent failing reminder",
+    silent: true,
+    schedule: { kind: "after", afterMs: 80 },
+    idempotencyKey: "run-silent-fail-1",
+  }, context);
+  assert.equal(silentFail.status, "scheduled");
+  const second = await waitForCondition(
+    gateway.harness,
+    async () => {
+      const items = await gateway.cronOutbox.list(CHAT, context);
+      return items.length >= 2 ? items : null;
+    },
+    "silent failure triage delivery",
+  );
+  assert.equal(second.length, 2);
+  assert.match(second[1].text, /Silent job failure inspected; owner notified once\./);
+  assert.doesNotMatch(second[1].text, /SILENT_PROVIDER_ERROR/);
+  assert.equal(failureTriageCalls, 1);
+  const silentFailView = await gateway.cronOperator.show(silentFail.jobId, context);
+  assert.equal(silentFailView[0]?.failureTriage?.failureClass, "run_error");
+  assert.equal(silentFailView[0]?.failureTriage?.status, "completed");
+  assert.equal(calls.filter((call) => call.text.includes("Silent empty reminder")).length, 1,
+    "the silent empty job starts its scheduled turn but no triage turn");
+});
+
+test("a failed event message watch is triaged, paused against later events, and explicit resume re-arms it without a timer", async (t) => {
+  const { gateway, faux } = await openFixture(t, "run-event-triage", { responses: [] });
+  await seedTelegramChat(gateway, CHAT);
+  let eventRuns = 0;
+  const calls = [];
+  const responder = (ctx) => {
+    faux.appendResponses([responder]);
+    const text = userTextOf(ctx.messages);
+    calls.push(text);
+    if (text.includes("[scheduled job failure triage")) {
+      return fauxAssistantMessage("Event handler failed and was paused for inspection.");
+    }
+    eventRuns += 1;
+    return eventRuns === 1
+      ? fauxAssistantMessage("[FAILED]\nSynthetic event handler failure")
+      : fauxAssistantMessage("Processed the event update.");
+  };
+  faux.setResponses([responder]);
+
+  const created = await gateway.cronOperator.create(CHAT, {
+    name: "Event message watcher",
+    message: "Inspect event update",
+    schedule: { kind: "event", source: "ci", eventKind: "done" },
+    idempotencyKey: "run-event-triage-1",
+  }, context);
+  assert.equal(created.status, "scheduled");
+  assert.deepEqual(
+    await gateway.emitEvent({ source: "ci", kind: "done", key: "e-1", payload: "first payload" }, context),
+    { matched: 1, admitted: 1, skipped: 0, deduplicated: 0 },
+  );
+  const first = await waitForCondition(
+    gateway.harness,
+    async () => {
+      const items = await gateway.cronOutbox.list(CHAT, context);
+      return items.length >= 1 ? items : null;
+    },
+    "event failure triage delivery",
+  );
+  assert.equal(first.length, 1);
+  assert.match(first[0].text, /Event handler failed and was paused/);
+  const paused = await waitForCondition(
+    gateway.harness,
+    async () => {
+      const [candidate] = await gateway.cronOperator.show(created.jobId, context);
+      return candidate?.failureTriage?.status === "completed" ? candidate : null;
+    },
+    "event failure triage completed",
+  );
+  assert.equal(paused.status, "paused");
+  assert.equal(paused.disarmedReason, "failure");
+  assert.equal(paused.failureTriage?.gate, "run");
+  assert.equal(paused.failureTriage?.failureClass, "reported_failure");
+  assert.equal(paused.nextAtMs, null);
+
+  // A pushed event is not queued behind the paused watch or allowed to wake it.
+  assert.deepEqual(
+    await gateway.emitEvent({ source: "ci", kind: "done", key: "e-2", payload: "while paused" }, context),
+    { matched: 0, admitted: 0, skipped: 0, deduplicated: 0 },
+  );
+  assert.equal(eventRuns, 1);
+
+  const resumed = await gateway.cronOperator.resume(created.jobId, context);
+  assert.equal(resumed.status, "resumed");
+  assert.equal(resumed.nextAtMs, null, "an event watch with no deadline resumes with no timer");
+  assert.equal(resumed.job?.failureTriage, undefined);
+  assert.deepEqual(
+    await gateway.emitEvent({ source: "ci", kind: "done", key: "e-3", payload: "after resume" }, context),
+    { matched: 1, admitted: 1, skipped: 0, deduplicated: 0 },
+  );
+  const second = await waitForCondition(
+    gateway.harness,
+    async () => {
+      const items = await gateway.cronOutbox.list(CHAT, context);
+      return items.length >= 2 ? items : null;
+    },
+    "event delivery after resume",
+  );
+  assert.equal(second.length, 2);
+  assert.equal(second[1].text, "Processed the event update.");
+  assert.equal(eventRuns, 2);
+  assert.equal(calls.filter((text) => text.includes("[scheduled job failure triage")).length, 1,
+    "event resume starts no extra triage turn");
+});
+
+
+test("a triage answer that cannot be queued marks triage failed, records the delivery fault, and never loops", async (t) => {
+  const { gateway, faux } = await openFixture(t, "run-triage-delivery-fault", { responses: [] });
+  const chat = await seedTelegramChat(gateway, CHAT);
+  // Corrupt only this origin's delivery outbox: every admission attempt returns invalid, while job
+  // state and its durable delivery fault doc remain intact.
+  await gateway.harness.commit(async (tx) => {
+    const deliveries = await tx.doc(CronDeliveriesDoc, chat.id);
+    deliveries.deliveries = "not-an-array";
+  }, context);
+  let triageCalls = 0;
+  const responder = (ctx) => {
+    faux.appendResponses([responder]);
+    const text = userTextOf(ctx.messages);
+    if (text.includes("[scheduled job failure triage")) {
+      triageCalls += 1;
+      return fauxAssistantMessage("A real triage answer whose delivery cannot be queued.");
+    }
+    return fauxAssistantMessage("   ");
+  };
+  faux.setResponses([responder]);
+  const created = await gateway.cronOperator.create(CHAT, {
+    name: "Undeliverable triage",
+    message: "empty reminder",
+    schedule: { kind: "after", afterMs: 80 },
+    idempotencyKey: "run-triage-delivery-fault-1",
+  }, context);
+  assert.equal(created.status, "scheduled");
+
+  const view = await waitForCondition(
+    gateway.harness,
+    async () => {
+      const [candidate] = await gateway.cronOperator.show(created.jobId, context);
+      return candidate?.failureTriage?.status === "failed" ? candidate : null;
+    },
+    "failed triage delivery state",
+  );
+  assert.equal(view.failureTriage?.gate, "run");
+  assert.equal(view.failureTriage?.failureClass, "empty_answer");
+  assert.equal(view.deliveryFault?.message, "delivery outbox is malformed; result was not queued");
+  assert.equal(triageCalls, 1, "delivery failure never chains extra triage turns");
+  assert.equal(view.nextAtMs, null, "one-shot failure stays stopped");
+});
+
+test("a failed one-off queue occurrence enters one-shot failure triage", async (t) => {
+  const { gateway, faux } = await openFixture(t, "run-queue-refusal-triage", { responses: [] });
+  const chat = await seedTelegramChat(gateway, CHAT);
+  await gateway.harness.commit(async (tx) => {
+    const doc = await tx.doc(CronJobsDoc, chat.id);
+    doc.oneOffQueue = "not-an-array";
+  }, context);
+  let triageCalls = 0;
+  const responder = (ctx) => {
+    faux.appendResponses([responder]);
+    const text = userTextOf(ctx.messages);
+    if (text.includes("[scheduled job failure triage")) {
+      triageCalls += 1;
+      return fauxAssistantMessage("The one-off run was refused before it ran; queue state needs repair.");
+    }
+    return fauxAssistantMessage("unexpected model run");
+  };
+  faux.setResponses([responder]);
+  const created = await gateway.cronOperator.create(CHAT, {
+    name: "Refused one-off",
+    message: "should not run while queue is malformed",
+    schedule: { kind: "after", afterMs: 60 },
+    idempotencyKey: "run-queue-refusal-1",
+  }, context);
+  assert.equal(created.status, "scheduled");
+  const delivered = await waitForCondition(
+    gateway.harness,
+    async () => {
+      const items = await gateway.cronOutbox.list(CHAT, context);
+      return items.length >= 1 ? items : null;
+    },
+    "queue refusal triage delivery",
+  );
+  assert.equal(delivered.length, 1);
+  assert.match(delivered[0].text, /queue state needs repair/);
+  assert.equal(triageCalls, 1);
+  const [view] = await gateway.cronOperator.show(created.jobId, context);
+  assert.equal(view.lastOutcome?.status, "error");
+  assert.match(view.lastOutcome?.error ?? "", /queue is malformed/);
+  assert.equal(view.failureTriage?.gate, "run");
+  assert.equal(view.failureTriage?.failureClass, "run_error");
+  assert.equal(view.failureTriage?.status, "completed");
+});
+
+
+test("channel delivery failure and unknown outcomes attach one bounded job fault to the outbox record", async () => {
+  const { createOutboxDrainer } = await import(new URL("../dist/channels/outbox-drainer.js", import.meta.url).href);
+  const sessionKey = "telegram:1:chat:2";
+  const id = "cron:job-1:1234";
+  const record = { id, sessionKey, text: "hello", createdAtMs: 1, status: "pending", nextChunkIndex: 0 };
+  const faults = [];
+  const outbox = {
+    sessions: async () => [{ sessionKey, conversationId: 1 }],
+    list: async () => [record],
+    update: async (_sessionKey, _id, change) => {
+      await change(record, {});
+      return record;
+    },
+    recordFault: async () => {},
+    recordDeliveryFault: async (key, recordId, message) => {
+      faults.push({ key, recordId, message });
+    },
+  };
+  const drainer = createOutboxDrainer({
+    outbox,
+    context,
+    cleanupContext: context,
+    decodeSession: () => 2,
+    authorizeOrigin: () => ({ status: "deliver" }),
+    deliverRecord: async () => "delivered",
+    maxActive: 1,
+    active: () => true,
+    label: "Synthetic",
+    warn: () => {},
+  });
+  await drainer.markFailed(sessionKey, id, "Telegram delivery failed");
+  await drainer.markUnknown(sessionKey, id);
+  assert.equal(record.status, "unknown");
+  assert.equal(faults.length, 2);
+  assert.deepEqual(faults.map((fault) => fault.recordId), [id, id]);
+  assert.equal(faults[0].message, "scheduled delivery failed; record was not retried");
+  assert.equal(faults[1].message, "scheduled delivery outcome is unknown; not retried");
+  assert.ok(faults.every((fault) => !/Telegram|token/i.test(fault.message)));
 });

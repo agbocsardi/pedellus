@@ -413,17 +413,20 @@ test("cron diagnosis resolves occurrences by timestamp via fast-path and bounded
   }));
   assert.deepEqual(await bounded.diagnose(jobId, { scheduledAtMs: 1000 }), refused("scan-limit"));
 
-  // Failure notice names the exact occurrence diagnostic command for diagnosable jobs, omits it for
-  // unsupported modes (command/origin/digest/notify), and never promises a retry.
+  // Failure notices never make the owner relay a machine diagnostic or promise a retry; a
+  // diagnosable fallback states that automatic diagnosis did not produce a report.
   const notice = cronOutcomeNotice("failed", jobId, Date.parse("2026-12-13T23:00:00.000Z"));
-  assert.match(notice, /pedellus cron diagnose cron-fixture --at 2026-12-13T23:00:00\.000Z/);
-  assert.match(notice, /list scheduled jobs/);
-  assert.doesNotMatch(notice, /retry/i);
+  assert.match(notice, /did not complete its occurrence at 2026-12-13T23:00:00\.000Z/);
+  assert.match(notice, /Automatic diagnosis did not produce a report/);
+  assert.doesNotMatch(notice, /Ask me|cron diagnose|list scheduled jobs|retry/i);
   const emptyNotice = cronOutcomeNotice("empty", jobId, Date.parse("2026-12-13T23:00:00.000Z"));
-  assert.match(emptyNotice, /pedellus cron diagnose cron-fixture --at 2026-12-13T23:00:00\.000Z/);
+  assert.match(emptyNotice, /without an answer/);
+  assert.match(emptyNotice, /Automatic diagnosis did not produce a report/);
+  assert.doesNotMatch(emptyNotice, /Ask me|cron diagnose|list scheduled jobs|retry/i);
   const nonDiagNotice = cronOutcomeNotice("failed", jobId, Date.parse("2026-12-13T23:00:00.000Z"), { diagnosable: false });
-  assert.match(nonDiagNotice, /list scheduled jobs/);
-  assert.doesNotMatch(nonDiagNotice, /cron diagnose|retry/i);
+  assert.match(nonDiagNotice, /did not complete its occurrence/);
+  assert.match(nonDiagNotice, /The job needs attention/);
+  assert.doesNotMatch(nonDiagNotice, /Ask me|cron diagnose|list scheduled jobs|retry/i);
 
   // --at enforces origin uniqueness, duplicate-job denial, live-task refusal and origin revocation.
   const dupAcross = fixture();

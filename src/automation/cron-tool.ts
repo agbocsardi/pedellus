@@ -344,8 +344,9 @@ export function createCronTool(options: CronToolOptions): CronTool {
       "`diagnose` reads one explicitly selected occurrence of a job (`job_id` plus either `run_task_id` or " +
       "`at`) and reports its status, outcome, sanitized reason, receipt and tool metadata without mutating, " +
       "attaching or rerunning it; " +
-      "`resume` re-arms one repeating job paused after a shell-gate failure (clearing its failure state and " +
-      "scheduling the next future occurrence; cancelled or revoked jobs cannot be resumed); " +
+      "`resume` re-arms one repeating or event job paused after a failure (clearing its failure state and " +
+      "scheduling the next future occurrence, or listening again for an event watch with no timer; " +
+      "cancelled or revoked jobs cannot be resumed); " +
       "`remove` cancels one job by ID, whichever chat owns it. A new job always belongs to this chat. " +
       "A `message` job runs in its own background conversation by default: each recurring job keeps one " +
       "conversation across its runs, one-off jobs share a per-conversation background conversation " +
@@ -361,7 +362,10 @@ export function createCronTool(options: CronToolOptions): CronTool {
       "`intent: \"command\"` runs `command` through the guarded shell with no model turn at all: exit 0 " +
       "with empty stdout is silent, exit 0 with stdout delivers the output (unless `silent: true`), and " +
       "a runtime failure atomically pauses a repeating job and wakes one triage turn (falling back once " +
-      "to a sanitized failure notice if triage cannot run). Both `command` and `check` require `bash` in " +
+      "to a sanitized failure notice if triage cannot run). A `message` job whose model run fails, " +
+      "reports `[FAILED]`, or produces no usable answer (including retired `[SILENT]` or a missing/empty " +
+      "answer) enters the same one-shot triage and pauses a repeating or event watch; a one-shot job " +
+      "settles once and must be rescheduled. Both `command` and `check` require `bash` in " +
       "`toolAllowlist`. Add `mcp_tools` (exact `mcp__<server>__<tool>` names this chat can use now) to a " +
       "`command` job or a `check` gate to let that shell call those MCP tools through the gateway's own connection: each run " +
       "gets PEDELLUS_MCP_SOCKET and PEDELLUS_MCP_TOKEN and POSTs `{ tool, arguments }` to /v1/call over that " +
@@ -489,7 +493,7 @@ export function createCronTool(options: CronToolOptions): CronTool {
       max_fires: Type.Optional(Type.Integer({
         description:
           "add: repeating or event watch: auto-disarm after this many real fires (1..10000). Empty checks, " +
-          "a classifier skip and a [QUIET] answer do not count.",
+          "a classifier skip, a [QUIET] answer and a failure that enters triage do not count.",
         minimum: 1,
         maximum: 10_000,
       })),
@@ -514,8 +518,9 @@ export function createCronTool(options: CronToolOptions): CronTool {
       silent: Type.Optional(Type.Boolean({
         description:
           "add: true suppresses this job's successful automatic delivery to the chat, including an " +
-          "empty answer; a failed run still posts a sanitized notice. Default false, which always " +
-          "delivers the run's committed answer (or a fixed notice when it produced none).",
+          "empty answer (so it never enters triage); a failed run still enters triage and notifies. " +
+          "Default false, which always delivers the run's committed answer, or triages a failed or " +
+          "unusable answer into one internal turn and its answer/fallback notice.",
       })),
       allow_quiet: Type.Optional(Type.Boolean({
         description:
@@ -841,7 +846,9 @@ export function createCronTool(options: CronToolOptions): CronTool {
         return text(
           `Resumed ${jobId} (${result.job.name})` +
           (targetId === originId ? "" : ` in ${targetHere}`) +
-          `. Failure state cleared; next run at ${iso(result.nextAtMs)}.`,
+          (result.nextAtMs === null
+            ? ". Failure state cleared; the event watch is listening again."
+            : `. Failure state cleared; next run at ${iso(result.nextAtMs)}.`),
         );
       }
       if (request.action === "remove") {

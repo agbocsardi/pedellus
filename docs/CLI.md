@@ -380,7 +380,7 @@ model preset for a background message job), `--classify-file <path>` (a JSON
 [classifier decision tree](./CRON.md#classifier-decision-trees) routing `--check`
 output) and `--silent`; the shell forms need
 `bash` in `toolAllowlist` — see [cron](./CRON.md#command-intent-and-pre-check-gates).
-`resume` is exact-ID and re-arms one repeating job paused after a shell-gate failure once live
+`resume` is exact-ID and re-arms one repeating or event job paused after a failure once live
 authority and watch bounds still hold (clearing its failure state; cancelled, retired, revoked, and
 one-shot jobs are refused). `cancel` is exact-ID, refuses an ID recorded under more than one chat,
 and reports a recorded cancellation separately from a post-commit cleanup failure. If the gateway

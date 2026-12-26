@@ -157,12 +157,18 @@ export function createOutboxDrainer<Target>(options: OutboxDrainerOptions<Target
     await outbox.recordFault(sessionKey, message, options.cleanupContext).catch(() => undefined);
   };
 
+  const reportDeliveryFault = async (sessionKey: string, id: string, message: string): Promise<void> => {
+    if (outbox?.recordDeliveryFault === undefined) return;
+    await outbox.recordDeliveryFault(sessionKey, id, message, options.cleanupContext).catch(() => undefined);
+  };
+
   const markUnknown = async (sessionKey: string, id: string): Promise<void> => {
     await update(sessionKey, id, (entry) => {
       entry.status = "unknown";
       entry.unknownSince = now();
       delete entry.sendIntent;
     });
+    await reportDeliveryFault(sessionKey, id, "scheduled delivery outcome is unknown; not retried");
     warn(`${options.label} scheduled delivery outcome unknown for ${id}; inspect the Durable cron outbox record.`);
   };
 
@@ -173,6 +179,7 @@ export function createOutboxDrainer<Target>(options: OutboxDrainerOptions<Target
       delete entry.sendIntent;
       entry.error = reason;
     });
+    await reportDeliveryFault(sessionKey, id, "scheduled delivery failed; record was not retried");
   };
 
   const sessions = async (): Promise<{ sessionKey: string; target: Target }[]> => {

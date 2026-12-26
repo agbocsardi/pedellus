@@ -850,6 +850,13 @@ test("a gateway event pushes into the origin outbox once, dedupes its key and di
   await gateway.emitEvent({ source: "ci", kind: "diag", key: "f-1", payload: "first" }, context);
   const failTaskId = (await jobOf(failing.jobId)).executionTaskId;
   await gateway.harness.waitForTask(failTaskId, context);
+  const failedWatch = await jobOf(failing.jobId);
+  assert.equal(failedWatch.disarmedReason, "failure", "a failed model watch is automatically paused");
+  assert.equal(failedWatch.failureTriage?.gate, "run");
+  assert.equal(failedWatch.failureTriage?.failureClass, "reported_failure");
+  // A failed watch never loops by itself; the owner (or triage turn) must explicitly resume it.
+  const resumed = await gateway.cronOperator.resume(failing.jobId, context);
+  assert.equal(resumed.status, "resumed");
   // Clear lastFault as an older build (or a faulted task that bypassed finishRun) would have left it,
   // so emitEvent itself must capture the prior terminal failure before overwriting executionTaskId.
   await origin.commit(async (tx) => {

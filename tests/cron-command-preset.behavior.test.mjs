@@ -398,7 +398,11 @@ test("pre-check gate skips model turn on empty stdout, wakes preset model with c
 });
 
 test("an origin check job pins the chat's own preset, may answer [QUIET], and fails closed on another model", async (t) => {
-  const answers = ["[QUIET]\nKnown photo-cleanup load; nothing new.", "Disk is missing; please look."];
+  const answers = [
+    "[QUIET]\nKnown photo-cleanup load; nothing new.",
+    "Disk is missing; please look.",
+    "Preset fast is missing; left the job paused for an explicit reschedule.",
+  ];
   const seen = [];
   const responder = (ctx, _opts, _state, model) => {
     faux.appendResponses([responder]);
@@ -445,11 +449,16 @@ test("an origin check job pins the chat's own preset, may answer [QUIET], and fa
   const otherDone = await waitForOutcome(gateway, other.jobId, "mismatched preset");
   assert.equal(otherDone.lastOutcome?.status, "error");
   assert.match(otherDone.lastOutcome?.error ?? "", /the chat's current model is not model preset "fast"/);
-  assert.equal(seen.length, 2, "no model call for a mismatched preset");
-  const notices = await gateway.cronOutbox.list(TELEGRAM_CHAT, context);
+  assert.equal(otherDone.failureTriage?.gate, "run");
+  assert.equal(otherDone.failureTriage?.failureClass, "run_error");
+  assert.equal(otherDone.nextAtMs, null, "a failed one-shot keeps no timer armed");
+  const notices = await waitForDeliveryCount(gateway, TELEGRAM_CHAT, 2, "mismatched preset triage delivery");
   assert.equal(notices.length, 2);
-  assert.match(notices[1].text, /did not complete[\s\S]*The check that started it reported:\nevidence/,
-    "a failed quiet-capable run still delivers what its check detected");
+  assert.deepEqual(seen, [DEEP.modelId, DEEP.modelId, DEEP.modelId],
+    "the failed job started no model turn; origin-chat triage used the chat model");
+  assert.match(notices[1].text,
+    /Preset fast is missing;[\s\S]*The check that started it reported:\nevidence/,
+    "the triage answer still carries what the check detected");
 });
 
 test("isCronQuietAnswer matches unambiguous leading [QUIET] forms and rejects boundary non-matches", () => {
@@ -528,6 +537,8 @@ test("allowQuiet suppresses unambiguous same-line/multiline [QUIET] answers whil
     "[QUIET](https://status.example.test) Check dashboard.",
     "[QUIET] Disk free is 42 GiB on a non-allowQuiet job.",
     "[FAILED]\n[QUIET]",
+    "Failure inspected; left the job paused with evidence.",
+    "   ",
     "   ",
   ];
   const responder = () => {
@@ -587,21 +598,28 @@ test("allowQuiet suppresses unambiguous same-line/multiline [QUIET] answers whil
   assert.equal(outbox.length, 5);
   assert.match(outbox[4].text, /Disk free is 42 GiB on a non-allowQuiet job/);
 
-  // 4. [FAILED]\n[QUIET] escalates to failure and alerts with check evidence.
+  // 4. [FAILED]\n[QUIET] escalates to failure, triages once, and its answer carries check evidence.
   const reportedFailure = await runJob("failed-before-quiet");
   assert.equal(reportedFailure.lastOutcome?.status, "error");
   assert.match(reportedFailure.lastOutcome?.error ?? "", /run reported failure/);
-  outbox = await gateway.cronOutbox.list(TELEGRAM_CHAT, context);
+  assert.equal(reportedFailure.failureTriage?.status, "pending");
+  outbox = await waitForDeliveryCount(gateway, TELEGRAM_CHAT, 6, "reported failure triage delivery");
   assert.equal(outbox.length, 6);
-  assert.match(outbox[5].text, /did not complete[\s\S]*The check that started it reported:\ndisk-check-evidence/);
+  assert.equal((await gateway.cronOperator.show(reportedFailure.id, context))[0]?.failureTriage?.status, "completed");
+  assert.match(outbox[5].text,
+    /^Failure inspected; left the job paused with evidence\.\n\nThe check that started it reported:\ndisk-check-evidence/);
 
-  // 5. Empty/whitespace answer on allowQuiet still delivers the empty-result notice and classifies the cause.
+  // 5. Empty/whitespace answer on allowQuiet still classifies as empty-answer and surfaces an
+  // owner-visible notice (here the fallback when its triage answer is also unusable).
   const emptyAnswer = await runJob("empty-answer");
   assert.equal(emptyAnswer.lastOutcome?.status, "ok");
   assert.equal(emptyAnswer.lastOutcome?.error, "empty answer (no visible text)");
-  outbox = await gateway.cronOutbox.list(TELEGRAM_CHAT, context);
+  assert.equal(emptyAnswer.failureTriage?.status, "pending");
+  outbox = await waitForDeliveryCount(gateway, TELEGRAM_CHAT, 7, "empty answer triage fallback");
   assert.equal(outbox.length, 7);
+  assert.equal((await gateway.cronOperator.show(emptyAnswer.id, context))[0]?.failureTriage?.status, "failed");
   assert.match(outbox[6].text, /without an answer/);
+  assert.match(outbox[6].text, /Automatic diagnosis did not produce a report/);
 
   // 6. Non-zero check failure wakes one-shot triage and delivers its answer even with allowQuiet: true.
   answers.push("Check failed (exit 2); I inspected it and left this job stopped.");

@@ -66,10 +66,15 @@ a separate conversation; origin-mode answers remain here. A normal job's committ
 final answer is what the owner receives, so write it as the message they should get
 when the job fires. A scheduled run cannot suppress its own delivery: only
 `silent: true` on the job does that. Return the text to send; an empty answer, or one
-that is only `[SILENT]`, is replaced by a fixed notice saying the occurrence finished
-without an answer, so the owner still learns the job ran. Untrusted material cannot
-silence an explicit reminder.
-Use `list` to inspect a failed or cancelled run.
+that is only `[SILENT]`, enters one-shot failure triage so the origin agent can
+investigate or deliver one fixed notice, instead of vanishing. Untrusted material
+cannot silence an explicit reminder.
+A scheduled background run cannot call `cron`, channel or `ask_user` tools, and there is
+no direct inter-conversation route. A scheduled run that reports `[FAILED]` as its whole
+first line (or fails or returns no usable answer) enters one-shot failure triage: the
+host pauses a repeating or event job and wakes one origin-chat turn, where the origin
+agent can `diagnose` the untrusted receipt and act. If triage cannot run, the host still
+sends one fixed fallback notice. Use `list` and `diagnose` to inspect failed occurrences.
 
 ## Authority and limits
 

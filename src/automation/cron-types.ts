@@ -20,6 +20,23 @@ export const CRON_GATE_FAILURE_CLASSES = [
 ] as const;
 export type CronGateFailureClass = typeof CRON_GATE_FAILURE_CLASSES[number];
 
+/** Structured failure classes for model-run outcomes that enter the same one-shot triage. */
+export const CRON_RUN_FAILURE_CLASSES = [
+  "empty_answer",
+  "reported_failure",
+  "run_error",
+] as const;
+export type CronRunFailureClass = typeof CRON_RUN_FAILURE_CLASSES[number];
+
+/** Every gate/source that can arm a one-shot failure triage turn. */
+export const CRON_TRIAGE_GATES = ["command", "check", "run"] as const;
+export type CronTriageGate = typeof CRON_TRIAGE_GATES[number];
+export type CronTriageFailureClass = CronGateFailureClass | CronRunFailureClass;
+export const CRON_TRIAGE_FAILURE_CLASSES = [
+  ...CRON_GATE_FAILURE_CLASSES,
+  ...CRON_RUN_FAILURE_CLASSES,
+] as const;
+
 /** Host-authenticated identity captured when the job is created. */
 export interface CronOwner {
   readonly [key: string]: JsonValue;
@@ -74,8 +91,9 @@ export interface CronFailureTriagePreviousOutcome {
 }
 
 /**
- * Durable one-shot failure triage state for a failed shell gate (`command` or `check`).
- * Carries only allowlisted failure metadata — never raw stderr, stdout, source text or credentials.
+ * Durable one-shot failure triage state for a failed shell gate (`command`/`check`) or a failed
+ * model-run outcome (with `gate: "run"`). Carries only sanitized host metadata; a failed
+ * allowQuiet run's already-committed detection evidence is kept for its owner fallback notice.
  * Cleared when the job is explicitly resumed.
  */
 export interface CronFailureTriageState {
@@ -83,10 +101,11 @@ export interface CronFailureTriageState {
   readonly runTaskId: number;
   readonly scheduledAtMs: number;
   readonly failedAtMs: number;
-  readonly gate: ShellGatePurpose;
-  readonly failureClass: CronGateFailureClass;
+  readonly gate: CronTriageGate;
+  readonly failureClass: CronTriageFailureClass;
   readonly exitCode?: number;
   readonly error: string;
+  readonly evidence?: string;
   readonly status: CronFailureTriageStatus;
   readonly triageTaskId: number | null;
   readonly settledAtMs: number | null;
@@ -192,8 +211,8 @@ export interface CronJob {
   readonly onExpire?: CronExpireAction;
   readonly disarmedReason?: CronDisarmedReason | null;
   /**
-   * One-shot failure triage state for a failed shell gate (`command` or `check`). Cleared when the
-   * job is explicitly resumed.
+   * One-shot failure triage state for a failed shell gate (`command` or `check`) or failed model run
+   * outcome. Cleared when the job is explicitly resumed.
    */
   readonly failureTriage?: CronFailureTriageState | null;
   readonly schedule: CronSchedule;

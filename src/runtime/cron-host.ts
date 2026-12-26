@@ -21,7 +21,7 @@ import {
   type Harness as HarnessType,
   type JsonObject,
 } from "@earendil-works/pi-durable";
-import { CronJobsDoc, CRON_CLASSIFY_TIMEOUT_MS, createCronFoundation, cronWatchExpiryText, type CronClassifySettlement, type CronFoundation, type CronGateFailureClass } from "../automation/cron.js";
+import { CronJobsDoc, CRON_CLASSIFY_TIMEOUT_MS, createCronFoundation, cronWatchExpiryText, isCronQuietAnswer, type CronClassifySettlement, type CronFoundation, type CronGateFailureClass } from "../automation/cron.js";
 import { CRON_RESULT_ENTRY_KIND } from "../types/entry-kinds.js";
 import type { LocalEventEmitResult, LocalEventInput } from "../automation/events.js";
 import { automationConversationOf, CronConversationDoc } from "../automation/cron-conversations.js";
@@ -311,13 +311,12 @@ export function createCronHost(options: CronHostOptions) {
     sessionKey.startsWith("cli:")
     || options.deliveryPrefixes.some((prefix) => sessionKey.startsWith(prefix));
 
-  const hasShellAuthority = async (
+  const hasOriginAuthority = async (
     conversationId: ConversationId,
     expectedOwner: { readonly ownerId: string; readonly sessionKey: string } | undefined,
     ctx: Context,
   ): Promise<boolean> => {
     if (!registry.isChat(conversationId)) return false;
-    if (!options.toolAllowlist.includes("bash") || options.toolEnvironments === undefined) return false;
     const liveOwner = registry.cronOwner(conversationId);
     if (liveOwner === undefined) return false;
     if (expectedOwner !== undefined
@@ -331,6 +330,15 @@ export function createCronHost(options: CronHostOptions) {
     } catch {
       return false;
     }
+  };
+
+  const hasShellAuthority = async (
+    conversationId: ConversationId,
+    expectedOwner: { readonly ownerId: string; readonly sessionKey: string } | undefined,
+    ctx: Context,
+  ): Promise<boolean> => {
+    if (!options.toolAllowlist.includes("bash") || options.toolEnvironments === undefined) return false;
+    return hasOriginAuthority(conversationId, expectedOwner, ctx);
   };
 
   const foundation: CronFoundation = createCronFoundation({
@@ -422,6 +430,8 @@ export function createCronHost(options: CronHostOptions) {
     },
     authorizeTriageOrigin: (originConversationId, owner, ctx) =>
       hasShellAuthority(originConversationId, owner, ctx),
+    authorizeRunTriageOrigin: (originConversationId, owner, ctx) =>
+      hasOriginAuthority(originConversationId, owner, ctx),
     prepareTriage: async ({ tx, originConversationId }, ctx) => {
       const owner = registry.cronOwner(originConversationId);
       if (owner !== undefined && isAppSideThreadSessionKey(owner.sessionKey) && !contextHost.has(originConversationId)) {
@@ -693,13 +703,20 @@ export function createCronHost(options: CronHostOptions) {
         const answer = delivery.answerEntryId === null ? undefined : await tx.entry(AssistantEntry, delivery.answerEntryId);
         const body = assistantEntryText(answer).trim();
         if (job.owner.sessionKey.startsWith("app:") && answer?.conversationId === originConversationId &&
-            body !== "" && body !== "[SILENT]") appAnswerEntry = answer.id;
-        if (body === "" || body === "[SILENT]") {
+            body !== "" && body !== "[SILENT]" && !isCronQuietAnswer(body)) appAnswerEntry = answer.id;
+        if (body === "" || body === "[SILENT]" || isCronQuietAnswer(body)) {
           text = cronOutcomeNotice("failed", job.id, occurrence.scheduledAtMs, { diagnosable: true });
         } else {
           text = body.length > CRON_DELIVERY_MAX_TEXT_CHARS
             ? `${body.slice(0, CRON_DELIVERY_MAX_TEXT_CHARS - 16)}\n\n[truncated]`
             : body;
+          if (delivery.evidence !== undefined && delivery.evidence.trim() !== "") {
+            const room = CRON_DELIVERY_MAX_TEXT_CHARS - text.length - 64;
+            const evidence = delivery.evidence.trim();
+            text += `\n\nThe check that started it reported:\n${evidence.length > room
+              ? `${evidence.slice(0, room)}\n\n[truncated]`
+              : evidence}`;
+          }
         }
       } else if (delivery.text !== undefined) {
         if (job.silent === true) return;
@@ -813,6 +830,7 @@ export function createCronHost(options: CronHostOptions) {
           // This diagnostic is derived state; it must not fault the cron run itself.
         }
       }
+      return admission;
     },
   });
   const tool = createCronTool({
@@ -924,6 +942,30 @@ export function createCronOutbox(options: {
           recordCronDeliveryFault(await tx.doc(CronDeliveryFaultsDoc, conversationId), {
             jobId: null,
             scheduledAtMs: null,
+            recordedAtMs: options.now(),
+            message,
+          });
+        }, ctx);
+      } catch {
+        // A best-effort diagnostic must not make the channel scan fail repeatedly.
+      }
+    },
+    async recordDeliveryFault(sessionKey, id, message, ctx) {
+      const match = /^cron(?:-expire)?:([^:]+):(-?\d+)$/.exec(id);
+      if (match === null) return;
+      const scheduledAtMs = Number(match[2]);
+      if (!Number.isSafeInteger(scheduledAtMs)) return;
+      let conversationId;
+      try {
+        conversationId = await chatConversationIdFor(sessionKey, ctx);
+      } catch {
+        return;
+      }
+      try {
+        await root.commit(async (tx) => {
+          recordCronDeliveryFault(await tx.doc(CronDeliveryFaultsDoc, conversationId), {
+            jobId: match[1]!,
+            scheduledAtMs,
             recordedAtMs: options.now(),
             message,
           });

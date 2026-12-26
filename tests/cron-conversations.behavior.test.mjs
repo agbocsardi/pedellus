@@ -672,6 +672,8 @@ test("a full one-off queue refuses the occurrence visibly and touches no convers
     const stored = await settledOneOff(scenario, refused.jobId);
     assert.equal(stored.lastOutcome.status, "error");
     assert.equal(stored.lastOutcome.error, ONE_OFF_QUEUE_FULL_TEXT);
+    assert.equal(stored.failureTriage?.gate, "run");
+    assert.equal(stored.failureTriage?.failureClass, "run_error");
     const doc = await readDoc(scenario.harness, scenario.origin.id);
     assert.equal(doc.oneOffConversationId, undefined, "a refused occurrence creates no conversation");
     assert.equal(doc.oneOffQueue.length, 16, "a refused occurrence adds no queue entry");
@@ -700,6 +702,8 @@ test("a malformed one-off queue refuses the occurrence instead of faulting its r
       .find((job) => job.id === refused.jobId);
     assert.equal(stored.lastOutcome.status, "error");
     assert.equal(stored.lastOutcome.error, ONE_OFF_QUEUE_MALFORMED_TEXT);
+    assert.equal(stored.failureTriage?.gate, "run");
+    assert.equal(stored.failureTriage?.failureClass, "run_error");
     const doc = await readDoc(scenario.harness, scenario.origin.id);
     assert.equal(doc.oneOffQueue, "not-an-array", "a malformed queue is never guessed at or rewritten");
     assert.equal(doc.oneOffConversationId, undefined);

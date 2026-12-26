@@ -14,9 +14,12 @@ only when its job opted in with `allowQuiet`, which requires a `check` gate or `
 [Quiet check-gated runs](#quiet-check-gated-runs)), so a plain reminder cannot be lost by the model's
 choice. (A `command`
 job with empty stdout or a `check` gate whose command produces empty stdout is a deterministic no-op
-and queues no delivery; a `digest` job never queues a channel delivery.) A failure is still queued
-as its fixed notice, and a successful model run that produced no usable text (an empty answer, or
-only the retired `[SILENT]` marker) queues the fixed empty-result notice instead of vanishing.
+and queues no delivery; a `digest` job never queues a channel delivery.) A runtime shell failure,
+failed model run or successful model run that produced no usable text (an empty answer, or only the
+retired `[SILENT]` marker) enters [one-shot failure triage](#one-shot-failure-triage-for-shell-gates-and-model-runs):
+the host atomically pauses a repeating or event watch and wakes one internal origin-chat triage turn,
+whose answer (or one sanitized fallback notice if triage cannot run) is the single owner-facing
+result instead of asking the owner to relay a machine diagnostic.
 
 Cron is an internal agent capability: the user asks the agent, and the agent calls the scheduling
 tool. Nothing in a chat schedules anything; the owner's own terminal inspects and creates jobs with
@@ -530,7 +533,7 @@ A job may run a host-guarded shell command either instead of a model turn
   notice and never wake a model. A runtime failure (non-zero exit, timeout,
   spawn/bridge/execution error) records `lastOutcome.status: "error"` with a
   fixed error category or exit code (never raw stderr or host paths) and enters
-  [one-shot failure triage](#one-shot-failure-triage-for-shell-gates).
+  [one-shot failure triage](#one-shot-failure-triage-for-shell-gates-and-model-runs).
 - **Pre-check `check` gate (`intent: "message"`):** Runs before resetting or
   submitting to the target conversation. Exit `0` with empty (or whitespace-only)
   stdout skips the model turn cleanly and silently (zero tokens, no channel
@@ -540,7 +543,7 @@ A job may run a host-guarded shell command either instead of a model turn
   to the model turn's input. Authority or revocation refusals fail closed without
   calling a model and queue the fixed sanitized failure notice. A runtime failure
   (non-zero exit, timeout, spawn/bridge/execution error) enters
-  [one-shot failure triage](#one-shot-failure-triage-for-shell-gates) instead of
+  [one-shot failure triage](#one-shot-failure-triage-for-shell-gates-and-model-runs) instead of
   looping generic failure notices. A `check` may hold the same
   `mcpTools` [grant](#mcp-calls-from-shell-gates) a `command` job can, so a collector can ask the
   gateway's MCP connection what changed before deciding whether to wake the model.
@@ -563,30 +566,49 @@ A job may run a host-guarded shell command either instead of a model turn
   committed before the model turn is submitted, so a crash during the model turn
   reattaches to the idempotent submission without re-running `check`.
 
-## One-shot failure triage for shell gates
+## One-shot failure triage for shell gates and model runs
 
 When a `command` job or a `check`-gated `message` job encounters a real runtime
 shell failure (`nonzero_exit`, `terminated_without_exit_status`, `timeout`,
 `aborted`, `spawn_error`, `shell_unavailable`, `mcp_bridge_error`, or
-`execution_error`), the cron engine prevents repeated failure-notice storms by
-disarming the job and waking the agent once:
+`execution_error`), or when any `message` job settles with a failed model run
+(provider error, timeout, refused preset/queue/claim, or `[FAILED]`) or with no
+usable answer (`empty answer (missing answer entry)`, `(retired [SILENT] marker)`,
+`(reasoning-only)`, or `(no visible text)` on a non-silent job), the cron engine
+prevents repeated failure-notice storms by disarming the job and waking the
+agent once:
 
 - **Atomic disarm before wake:** In the same terminal commit that records the
-  failed occurrence (`lastOutcome.status: "error"`, `lastFault`) and retires any
-  prepared background target, the run task clears `timerTaskId`, sets
-  `disarmedReason: "failure"` (on repeating schedules; status becomes `paused`),
-  records bounded `failureTriage` metadata, and creates or coalesces onto the
-  origin's single-flight `nanobot.cron.triage` task. Any already-armed sleeping
-  next timer immediately sees `timerTaskId !== running.id` and
-  `disarmedReason === "failure"` and aborts without firing a second occurrence
-  or arming a successor.
+  failed occurrence (`lastOutcome`, `lastFault`) and retires any prepared
+  background target, the run task clears `timerTaskId`, sets
+  `disarmedReason: "failure"` (on repeating schedules and event watches; status
+  becomes `paused`), records bounded `failureTriage` metadata (`gate: "run"` with
+  `failureClass` `empty_answer`, `reported_failure`, or `run_error`, or the shell
+  gate's `command`/`check` classes), and creates or coalesces onto the origin's
+  single-flight `nanobot.cron.triage` task. Any already-armed sleeping next timer
+  immediately sees `timerTaskId !== running.id` and `disarmedReason === "failure"`
+  and aborts without firing a second occurrence or arming a successor; an event
+  watch with a disarmed reason matches no pushed events. A one-off occurrence
+  refused before it starts (full/malformed one-off queue) enters the same triage
+  without creating a conversation. A one-off `at`/`after` job has no future slot
+  to disarm, but still records triage state and wakes once.
+- **Quiet, silent and unresolved semantics:** `silent: true` still suppresses a
+  successful empty answer (which never enters triage), while a failed silent job
+  still triages/notifies. `allowQuiet` `[QUIET]` successes stay quiet and never
+  enter triage; an unusable answer on an `allowQuiet` job (including retired
+  `[SILENT]`) enters triage, and a failed `allowQuiet` run keeps its committed
+  check/event evidence in the triage wake context and in the single owner notice
+  (fallback or triage answer). An `unknown` unresolved wait, a cancelled,
+  superseded or missing-job run, and a `digest` occurrence never enter triage.
 - **Authority & revocation isolation:** Permanent revocations (`shellRevokedAtMs`,
-  `mcpRevokedAtMs`), missing host shell support, removed `bash`, disabled origin
-  channels, and revoked `allowFrom` senders are classified as authority refusals
-  and fail closed without waking any triage turn. Before submitting a triage
-  turn, `nanobot.cron.triage` re-verifies live origin chat and shell
-  authorization; if authorization was lost after the failure, triage fails
-  closed without calling a model.
+  `mcpRevokedAtMs`, `classifierRevokedAtMs`), missing host shell support, removed
+  `bash`, disabled origin channels, and revoked `allowFrom` senders fail closed
+  with their fixed notice and wake no triage turn. Before submitting a triage
+  turn, `nanobot.cron.triage` re-verifies the live origin: shell-gate batches also
+  require live shell/MCP authority, while model-run batches require only live
+  authenticated mapped-chat admission (no shell or coding tools are required).
+  If authorization was lost after the failure, triage fails closed without calling
+  a model and falls back once to the sanitized notice.
 - **Triage conversation and safe wake context:** Triage runs one turn in the
   job's authenticated mapped origin chat (never an automation conversation, so
   automation conversations never gain `cron` tool or foreground authority),
@@ -594,23 +616,36 @@ disarming the job and waking the agent once:
   steers while triage is live). Triage submits directly to the origin
   conversation and never goes through `beforeOwnerInput`, so it never triggers
   the classifier idle rollover or inserts a `pi.reset` episode boundary (idle
-  rollover remains strictly for owner messages). The wake prompt carries only allowlisted,
+  rollover remains strictly for owner messages). There is no direct
+  scheduled-run-to-chat or chat-to-chat messaging capability: a background run is
+  offered no `cron`, channel or `ask_user` tool, so it cannot message the origin
+  agent directly. The wake prompt carries only allowlisted,
   sanitized metadata: job identity, bounded sanitized name, intent/mode/schedule,
   failed gate and failure class, allowlisted reason, timestamps, run task ID,
   allowlisted prior outcome/skip, watch limits, MCP tool names (never server
   hashes), route, diagnostics pointer, any other currently paused jobs in the
-  same chat, and live `cron` capabilities (`inspect`, `list`, `resume`, `remove`).
-  Raw stderr, raw stdout, shell source text, credentials, host paths and raw
-  exceptions are never placed in the wake context or notices.
+  same chat, and live `cron` capabilities (`diagnose`, `inspect`, `list`,
+  `resume`, `remove`). The wake prompt instructs the origin agent to diagnose a
+  reported failure/receipt, investigate with its tools and project evidence, act
+  within its captured authority before escalating, and ask the owner only a real
+  decision with consequence, choices and recommendation. Raw failed-shell
+  stderr/stdout, shell source text, credentials, host paths and raw exceptions
+  are never placed in the wake context or notices; an `allowQuiet` run's
+  already-committed detection evidence is the one bounded untrusted-data
+  exception so a detected event is not lost.
 - **Single notification and honest fallback:** When the triage turn produces a
   usable final answer, that answer is queued once in the origin's outbox (under
   the occurrence's `cron:<jobId>:<scheduledAtMs>` key, honoring `job.route` and
   not suppressed by `job.silent`, since failures always notify), and no generic
   failure notice is sent. Even if the triage turn itself calls `cron remove` or
   `cron resume`, its final answer still delivers. If triage cannot start or run
-  (authorization refusal, busy-origin timeout, provider error, `[FAILED]`, empty
-  or `[SILENT]` answer), it falls back exactly once to the existing sanitized
-  failure notice and leaves the job disarmed (`paused`) so it cannot loop.
+  (authorization refusal, busy-origin timeout, provider error, `[FAILED]`, empty,
+  `[SILENT]` or `[QUIET]` answer), it falls back exactly once: an empty-answer
+  trigger queues the fixed empty-result notice, any other failure queues the
+  fixed failure notice (carrying the failed `allowQuiet` run's evidence), and the
+  job stays paused so it cannot loop. Fallback notices state that automatic
+  diagnosis did not produce a report and the job needs attention; they never ask
+  the owner to relay a machine diagnostic or run a CLI command.
 - **Crash/replay safety:** `commandState: "dispatched"` still settles `unknown`
   on restart without replaying the shell or waking triage. Once
   `nanobot.cron.triage` submits its turn (atomically with `checkpoint.batch` and
@@ -624,17 +659,25 @@ disarming the job and waking the agent once:
   disarmed immediately and batched into at most one follow-up triage turn if the
   active triage succeeds; if the active triage fails, no follow-up turn is
   chained and pending jobs settle once with their fallback sanitized notices.
-- **Retry policy (v1 — no silent auto-retry):** Failed shell-gated jobs never
-  silently auto-retry in v1. A repeating job stays `paused` (`disarmedReason:
+- **Delivery failures:** If the outbox cannot admit the triage answer (`full` or
+  `invalid`), triage is not reported completed: it falls back once, records the
+  job-attached durable delivery fault (`last delivery fault` in `cron list`), and
+  leaves the job paused. Channel send failures and ambiguous (`unknown`) sends
+  likewise attach one bounded job delivery fault to the record's occurrence; no
+  automatic retry or duplicate send is performed, and a route fallback to the
+  origin still delivers there with its route-unavailable fault visible.
+- **Retry policy (v1 — no silent auto-retry):** Failed jobs never silently
+  auto-retry in v1. A repeating or event job stays `paused` (`disarmedReason:
   "failure"`) until explicitly re-armed via the `cron` tool (`action: "resume"`)
   or `pedellus cron resume <jobId>`, or permanently cancelled (`cron remove` /
   `pedellus cron cancel <jobId>`). Explicit `resume` re-checks permanent
   revocations, live shell/MCP/classifier/preset authority, and watch bounds
   (`maxFires`, `expiresAtMs`), clears `disarmedReason` and `failureTriage`,
   bumps `generation`, and arms the next future slot on the job's original
-  schedule. One-shot (`at`/`after`) jobs have no future slot to re-arm and must
-  be rescheduled explicitly if needed; cancelled and retired (`max_fires`,
-  `expired`) jobs can never be resumed.
+  schedule. An event watch with no deadline resumes with no timer and listens
+  for events directly. One-shot (`at`/`after`) jobs have no future slot to
+  re-arm and must be rescheduled explicitly if needed; cancelled and retired
+  (`max_fires`, `expired`) jobs can never be resumed.
 
 ## Quiet check-gated runs
 
@@ -656,11 +699,13 @@ line 1 remains the cleanest convention).
   (`[QUIET](...)`, `[QUIET][...]`), quoted or prefixed markers (`"[QUIET]"`, `` `[QUIET]` ``,
   `> [QUIET]`, `**[QUIET]**`), wrong case (`[quiet]`), markers appearing later in the first line or
   on a later line, and answers on jobs without `allowQuiet: true` are never suppressed.
-- An empty answer still queues the empty-result notice. A failed run (a `[FAILED]` answer, a provider
-  error, a refused preset, an origin chat that stayed busy for five minutes) queues the failure notice
-  followed by the committed check output, so the detected event still reaches the owner when its
-  investigation does not happen. That text is shell output: it is copied into the origin transcript
-  under the untrusted-output label, like a command job's stdout.
+- An empty answer still surfaces through one-shot failure triage (with an empty-result fallback
+  notice if triage cannot produce a report). A failed run (a `[FAILED]` answer, a provider error, a
+  refused preset, an origin chat that stayed busy for five minutes) enters the same triage, which
+  carries the committed check/event evidence in its wake context and in its single owner notice
+  (including the failure fallback), so the detected event still reaches the owner when its
+  investigation does not happen. That evidence is untrusted shell/event output and is framed as data
+  when copied into the origin transcript.
 - The check runs before the preset and idle checks, so a run that is then refused has already run its
   check; the check output is what its failure notice carries.
 - The answer itself is kept. In `origin` mode it stays in the chat's transcript, so a later turn can
@@ -1055,11 +1100,12 @@ pedellus cron create --key daily-1 --cron "0 9 * * 1-5" --tz Europe/Budapest \
   (see [Command intent and pre-check gates](#command-intent-and-pre-check-gates)); a `cli:` origin
   has no channel outbox, so a `--command` job's stdout is never printed there. `cron show` prints a
   job's `command` and `check` text; `list` deliberately does not.
-- **`resume` is exact-ID** across origins: it re-arms one repeating job currently paused after a
-  shell-gate failure (`disarmedReason: "failure"`), after re-verifying that permanent revocations,
-  live shell/MCP/classifier/preset authority, and watch bounds still hold. It clears the pause and
+- **`resume` is exact-ID** across origins: it re-arms one repeating or event job currently paused after
+  a failure (`disarmedReason: "failure"`), after re-verifying that permanent revocations, live
+  shell/MCP/classifier/preset authority, and watch bounds still hold. It clears the pause and
   failure-triage state, bumps `generation`, and arms the next future occurrence on the original
-  schedule. Cancelled, retired (`max_fires`/`expired`), revoked, and one-shot jobs are refused.
+  schedule (or, for an event watch with no deadline, resumes listening with no timer). Cancelled,
+  retired (`max_fires`/`expired`), revoked, and one-shot jobs are refused.
 - **`cancel` is exact-ID**, also across origins: the caller's own attachment never limits which
   chat's job it may cancel (including a job paused after failure). The foundation's fencing is unchanged — cancellation increments the
   generation, clears both pointers and abort-signals the timer and run — and a post-commit cleanup
@@ -1226,43 +1272,49 @@ eviction candidates.
 
 Outcome policy: every normal settlement is queued, successful or not, unless suppressed. A
 successful answer is queued from the committed answer entry of that scheduled submission; when
-that entry is missing or its text is empty, the record carries a fixed empty-result notice instead. An error settlement
-queues a fixed failure notice. Both notices name only the machine-generated `cron-<uuid>` job id and
-the occurrence's ISO instant, and point to status listing (and, for diagnosable background message
-jobs, `pedellus cron diagnose <jobId> --at <iso>`) to inspect it; no provider
-error, job message, model text or secret is copied into an external channel, and no automatic retry
-is performed. A job created with
-`silent: true` suppresses every successful automatic delivery, including the empty-result notice;
-a failed occurrence still queues its fixed failure notice. Nothing else suppresses a successful
-delivery: a scheduled run has no way to opt out of its own message, so an explicit reminder cannot
-be silently dropped. A successful answer whose trimmed text is exactly `[SILENT]` (the retired
-marker) is instead treated as unusable and queues that same fixed empty-result notice, so the
-occurrence stays visible; the answer itself stays in the run's conversation, and the marker has no
-meaning in an ordinary chat reply. An answer whose first line is exactly `[FAILED]` reports that
-the run's own work failed: the terminal commit records it as an error (`run reported failure`), so
-it queues the fixed failure notice even for a `silent` job. The marker can only escalate an
-answered occurrence to failure, never suppress a delivery. These checks and that substitution run before
-admission, so a suppressed occurrence creates no record, an unusable one queues its notice in the
-same terminal commit, and a reopen or retried terminal commit cannot create one later. A cancelled, superseded,
-fenced or missing-job run passes no settlement (`delivery: null`) and sends nothing externally, so
-abandoned work never notifies; an earlier queued result for the same occurrence is unaffected. The
-same occurrence key covers notices, so a reopen or retried terminal commit cannot queue a second
-one. An origin-mode successful answer is queued through the same record and authorization path as
-an isolated one, so it reaches its authenticated originating chat in addition to remaining the
-origin conversation's answer for a locally attached CLI. Delivery uses the committed answer entry
-of that scheduled submission; when
-native admission batches several inputs into one run, they settle on the same answer entry, so that
-batched answer can describe more than the scheduled message. There is no separate delivery service,
-config key or per-chat permission, except an explicit per-job [delivery route](#delivery-routes). With the channel absent from the configuration, no
-record is created at all; an existing record is not redirected to another channel. The bounded
-outbox (1000 records per origin, 200 terminal records retained) never evicts pending, withheld or
-ambiguous records. A full outbox does not queue the new result and records a durable, sanitized
-delivery fault; the run still completes. The same fault path covers a stored outbox whose
-`deliveries` value is not an array or whose entries are not understood: a single unrecognized entry
-blocks every new admission for that origin until an operator repairs it, because the document is
-never partially rewritten. Nothing is overwritten or repaired by guess, and the terminal commit is
-not faulted. The reason is visible as `last delivery fault` in the cron `list` view. A malformed
-fault document is itself ignored rather than replacing job or outbox data.
+that entry is missing or its text is empty, or its trimmed text is only the retired `[SILENT]`
+marker, a non-silent `message` job enters one-shot failure triage instead of queueing a notice
+directly. A runtime or model failure likewise enters triage; a fixed sanitized failure or
+empty-result notice is queued directly only when triage is intentionally refused by authority,
+or as the single fallback when triage cannot start, run or be delivered. Both notices name only the
+machine-generated `cron-<uuid>` job id and the occurrence's ISO instant and state that automatic
+diagnosis did not produce a report and the job needs attention; they never ask the owner to relay a
+machine diagnostic or run a CLI command. No provider error, job message, model text or secret is
+copied into an external channel, and no automatic retry is performed. A job created with
+`silent: true` suppresses every successful automatic delivery, so a successful empty answer queues
+nothing and never enters triage; a failed occurrence still triages and notifies. Nothing else
+suppresses a successful delivery: a scheduled run has no way to opt out of its own message, so an
+explicit reminder cannot be silently dropped. An answer whose trimmed text is exactly `[SILENT]`
+(the retired marker) is never delivered literally; a non-silent occurrence becomes an
+empty-answer failure, so it stays visible through triage or its fallback notice, and the answer
+itself stays in the run's conversation. The marker has no meaning in an ordinary chat reply. An
+answer whose first line is exactly `[FAILED]` reports that the run's own work failed: the terminal
+commit records it as an error (`run reported failure`) and enters triage even for a `silent` job.
+The marker can only escalate an answered occurrence to failure, never suppress a delivery. These
+checks and that substitution run before admission, so a suppressed occurrence creates no record, a
+triaged occurrence records its terminal state and armed triage in the same commit, and a reopen or
+retried terminal commit cannot create one later. A cancelled, superseded, fenced or missing-job run
+passes no settlement (`delivery: null`) and sends nothing externally, so abandoned work never
+notifies; an earlier queued result for the same occurrence is unaffected. The same occurrence key
+covers notices, so a reopen or retried terminal commit cannot queue a second one. An origin-mode
+successful answer is queued through the same record and authorization path as an isolated one, so
+it reaches its authenticated originating chat in addition to remaining the origin conversation's
+answer for a locally attached CLI. Delivery uses the committed answer entry of that scheduled
+submission; when native admission batches several inputs into one run, they settle on the same
+answer entry, so that batched answer can describe more than the scheduled message. There is no
+separate delivery service, config key or per-chat permission, except an explicit per-job
+[delivery route](#delivery-routes). With the channel absent from the configuration, no record is
+created at all; an existing record is not redirected to another channel. The bounded outbox (1000
+records per origin, 200 terminal records retained) never evicts pending, withheld or ambiguous
+records. A full or malformed outbox does not queue the new result and records a durable, sanitized
+job-attached delivery fault; the run still completes, triage is not falsely marked delivered, and
+no retry loop is created. The same fault path covers a stored outbox whose `deliveries` value is not
+an array or whose entries are not understood: a single unrecognized entry blocks every new
+admission for that origin until an operator repairs it, because the document is never partially
+rewritten. Nothing is overwritten or repaired by guess, and the terminal commit is not faulted.
+Channel send failures and ambiguous `unknown` sends attach the same bounded fault and are never
+resent. The reason is visible as `last delivery fault` in the cron `list` view. A malformed fault
+document is itself ignored rather than replacing job or outbox data.
 
 ## Origin transcript copy
 
@@ -1350,7 +1402,9 @@ What happens to each queued result of a routed job:
      list`. Losing a route therefore narrows to the historical behavior; it never widens to a chat
      the configuration no longer names. A mapped target that fails to resolve (a storage error) is
      retried for three passes before it counts as unusable. Disabling the target's channel while a
-     route names it is refused at open, not handled here.
+     route names it is refused at open, not handled here. If a channel cannot send the origin's
+     record (`failed`) or the outcome is `unknown`, the record is never resent and one bounded
+     job-attached delivery fault is recorded as well.
    - **probe dropped**: a `probe`-mode job whose route no longer has a probe still goes to the
      route's target (the route still authorizes it), with a recorded fault so the change is visible.
    A routed job whose route is no longer configured when it settles is admitted straight to its
@@ -1397,15 +1451,17 @@ Known limits, stated honestly:
   result once; an ambiguous record stays quarantined until an operator resolves it through the
   adapter's documented channel-state/outbox record.
 - Silent delivery suppresses only the automatic channel message. The run still happens, its answer
-  stays in its conversation, and a failure notice is never suppressed; removing or cancelling the
-  job is the way to stop its notices. Outside an `allowQuiet` job no scheduled run can suppress its
-  own delivery, so a marker is never a host command, an ordinary chat convention or a per-occurrence
-  opt-out: an answer that is only the retired `[SILENT]` text becomes the empty-result notice.
+  stays in its conversation, a successful empty answer is suppressed without triage, and a failure
+  still triages and notifies; removing or cancelling the job is the way to stop its notices.
+  Outside an `allowQuiet` job no scheduled run can suppress its own delivery, so a marker is never a
+  host command, an ordinary chat convention or a per-occurrence opt-out: an answer that is only
+  the retired `[SILENT]` text becomes an empty-answer failure and enters one-shot triage.
 - An `allowQuiet` run decides on its own whether a detected event is worth a message. The host
   cannot tell a correct quiet decision from a wrong one; keep must-alert conditions out of the model's
   discretion where they matter (a deterministic command job or an outside guard).
 - An origin preset is compared when the run is submitted. A `/model` change that lands between that
   submission and the run's first request is not re-checked.
+- There is no direct inter-conversation routing from a scheduled run: a background run has no `cron`, channel or `ask_user` tool and cannot message another chat or the origin agent directly. A scheduled run that reports `[FAILED]` as its whole first line (with details in the committed receipt) enters one-shot triage in the origin chat, where the origin agent can `diagnose` the untrusted receipt, investigate and act before notifying the owner. Triage failure still delivers the fixed fallback notice.
 - The `cron` tool parses only ISO 8601 timestamps with an explicit UTC offset for `at`; parsing
   natural-language user text stays outside.
 - The run task owns one execution, but not the conversation. Cancelling a job aborts its run task,

@@ -527,7 +527,12 @@ test('an isolated scheduled run that errors queues one sanitized failure notice'
       records[0].text.includes(new Date(job.lastOutcome.scheduledAtMs).toISOString()),
       `the notice names the occurrence instant: ${records[0].text}`,
     );
-    assert.match(records[0].text, /list scheduled jobs/, 'the notice names the next action');
+    assert.match(records[0].text, /Automatic diagnosis did not produce a report/,
+      'the fallback notice states the unresolved failure without a relay instruction');
+    assert.doesNotMatch(records[0].text, /Ask me|list scheduled jobs|cron diagnose/i);
+    assert.equal(job.failureTriage?.gate, 'run');
+    assert.equal(job.failureTriage?.failureClass, 'run_error');
+    assert.equal(job.failureTriage?.status, 'failed');
     assert.ok(!records[0].text.includes(providerError), `no raw provider error text: ${records[0].text}`);
     assert.ok(!records[0].text.includes(scheduledMessage), 'no job message text in the notice');
 
@@ -587,7 +592,11 @@ test('an empty origin-mode answer queues one notice and stays one record after r
       `the notice names the occurrence instant: ${records[0].text}`,
     );
     assert.match(records[0].text, /without an answer/);
-    assert.match(records[0].text, /list scheduled jobs/);
+    assert.match(records[0].text, /Automatic diagnosis did not produce a report/);
+    assert.doesNotMatch(records[0].text, /Ask me|list scheduled jobs|cron diagnose/i);
+    assert.equal(job.failureTriage?.gate, 'run');
+    assert.equal(job.failureTriage?.failureClass, 'empty_answer');
+    assert.equal(job.failureTriage?.status, 'failed');
     const admitted = records[0];
 
     // Reopening the same store must not admit the occurrence a second time.
@@ -892,10 +901,14 @@ test('a silent origin run stays undelivered while a non-silent unusable answer q
     { when: () => true, respond: () => fauxAssistantMessage('Scheduled the origin jobs.') },
   ])));
   const settledWatcher = changeWatcher(store.gateway.harness, allJobsSettled(chat.id, 2), 'origin jobs settled');
+  const noticeWatcher = changeWatcher(
+    store.gateway.harness, deliveryWithText(chat.id, 'without an answer'), 'non-silent marker fallback',
+  );
   try {
     const submission = await chat.submit({ type: 'input', content: 'schedule silent origin jobs' }, context);
     assert.equal((await submission.wait(context)).status, 'done');
     await settledWatcher.promise;
+    await noticeWatcher.promise;
 
     assert.deepEqual(
       scheduledInputs.sort(),
@@ -964,12 +977,13 @@ test('a silent origin run stays undelivered while a non-silent unusable answer q
     );
   } finally {
     settledWatcher.stop();
+    noticeWatcher.stop();
     await store.gateway.close(context);
     await rm(store.directory, { recursive: true, force: true });
   }
 });
 
-test('an unusable non-silent background occurrence queues its notice and a later one still delivers', { timeout: 25_000 }, async () => {
+test('an unusable non-silent background occurrence queues its notice, pauses, and resumes to deliver', { timeout: 25_000 }, async () => {
   const origin = 'telegram:7:chat:508';
   const store = await syntheticGateway('silent-marker-background');
   const chat = await store.gateway.conversationFor(origin, context);
@@ -999,15 +1013,45 @@ test('an unusable non-silent background occurrence queues its notice and a later
     },
     { when: () => true, respond: () => fauxAssistantMessage('Scheduled the marker background job.') },
   ])));
-  const watcher = changeWatcher(
-    store.gateway.harness, deliveryWithText(chat.id, 'MARKER-SECOND-RESULT'), 'second occurrence delivery',
+  const firstNoticeWatcher = changeWatcher(
+    store.gateway.harness, deliveryWithText(chat.id, 'without an answer'), 'marker fallback notice',
   );
+  let secondWatcher;
   try {
     const submission = await chat.submit({ type: 'input', content: 'schedule the marker background job' }, context);
     assert.equal((await submission.wait(context)).status, 'done');
-    await watcher.promise;
+    await firstNoticeWatcher.promise;
 
-    assert.equal(scheduledInputs.length, 2, 'both background occurrences reached the model');
+    const pausedJobs = (await store.gateway.harness.snapshot(CronJobsDoc, chat.id, context)).jobs;
+    assert.equal(pausedJobs.length, 1);
+    const paused = pausedJobs[0];
+    assert.equal(paused.mode, 'background');
+    assert.equal(paused.silent, false, 'delivery is the job setting, and this job is not silent');
+    assert.equal(paused.disarmedReason, 'failure', 'an unusable repeating occurrence is paused before triage');
+    assert.equal(paused.failureTriage?.gate, 'run');
+    assert.equal(paused.failureTriage?.failureClass, 'empty_answer');
+    assert.equal(paused.failureTriage?.status, 'failed');
+    assert.equal(paused.timerTaskId, null, 'no successor timer stays armed while paused');
+    assert.equal(scheduledInputs.length, 1, 'no second occurrence runs while the job is paused');
+    const firstAt = paused.lastOutcome.scheduledAtMs;
+    let records = await store.gateway.cronOutbox.list(origin, context);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].id, `cron:${paused.id}:${firstAt}`);
+    assert.equal(
+      records[0].text,
+      cronOutcomeNotice('empty', paused.id, firstAt),
+      'the marker occurrence is queued as the fixed empty-result notice, never dropped',
+    );
+    assert.ok(!records.some((record) => record.text === '[SILENT]'), 'the marker is never sent as a message');
+
+    secondWatcher = changeWatcher(
+      store.gateway.harness, deliveryWithText(chat.id, 'MARKER-SECOND-RESULT'), 'resumed occurrence delivery',
+    );
+    const resumed = await store.gateway.cronOperator.resume(paused.id, context);
+    assert.equal(resumed.status, 'resumed');
+    await secondWatcher.promise;
+
+    assert.equal(scheduledInputs.length, 2, 'only the explicitly resumed occurrence ran later');
     for (const input of scheduledInputs) {
       assert.equal(
         input,
@@ -1018,26 +1062,16 @@ test('an unusable non-silent background occurrence queues its notice and a later
     const jobs = (await store.gateway.harness.snapshot(CronJobsDoc, chat.id, context)).jobs;
     assert.equal(jobs.length, 1);
     const job = jobs[0];
-    assert.equal(job.mode, 'background');
-    assert.equal(job.silent, false, 'delivery is the job setting, and this job is not silent');
-    const firstAt = job.createdAtMs + 1000;
-    const secondAt = firstAt + 1000;
-    const records = await store.gateway.cronOutbox.list(origin, context);
-    assert.equal(
-      records.length, 2,
-      `both occurrences are queued: ${JSON.stringify(records.map((record) => record.text))}`,
-    );
-    const notice = records.find((record) => record.id === `cron:${job.id}:${firstAt}`);
-    assert.equal(
-      notice?.text,
-      cronOutcomeNotice('empty', job.id, firstAt),
-      'the marker occurrence is queued as the fixed empty-result notice, never dropped',
-    );
+    const secondAt = job.lastOutcome.scheduledAtMs;
+    assert.notEqual(secondAt, firstAt);
+    records = await store.gateway.cronOutbox.list(origin, context);
+    assert.equal(records.length, 2);
     const delivered = records.find((record) => record.id === `cron:${job.id}:${secondAt}`);
     assert.equal(delivered?.text, 'MARKER-SECOND-RESULT');
     assert.ok(!records.some((record) => record.text === '[SILENT]'), 'the marker is never sent as a message');
   } finally {
-    watcher.stop();
+    firstNoticeWatcher.stop();
+    secondWatcher?.stop();
     await store.gateway.close(context);
     await rm(store.directory, { recursive: true, force: true });
   }

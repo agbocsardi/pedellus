@@ -31,7 +31,7 @@ import type { LocalEventEmitResult, LocalEventInput } from "../automation/events
 import { SQL_QUERY_LIMITS, type StoreSqlResult } from "../history/sql-query.js";
 import { sanitizeTerminalText } from "../types/text.js";
 import { CRON_MAX_FIRES_LIMIT, MAX_DATE_MS, type CronSchedule } from "../automation/cron-schedule.js";
-import { CRON_GATE_FAILURE_CLASSES, type CronClassifyTree, type CronScheduleInput } from "../automation/cron.js";
+import { CRON_TRIAGE_FAILURE_CLASSES, CRON_TRIAGE_GATES, type CronClassifyTree, type CronScheduleInput } from "../automation/cron.js";
 import type { BackgroundStatus } from "../background-status.js";
 import type { AppDeviceListing, AppPairingCreated, AppPairingRefusal } from "../channels/app-state.js";
 import type { AppShortcutCreated, AppShortcutListing, AppShortcutRefusal } from "../channels/app-shortcuts.js";
@@ -547,8 +547,8 @@ const trueFlag: Decoder<true | undefined> = (value) => value === true ? true : u
 
 const cronFailureTriageView = shape({
   status: oneOf(["pending", "running", "completed", "failed"] as const),
-  gate: oneOf(["command", "check"] as const),
-  failureClass: oneOf(CRON_GATE_FAILURE_CLASSES),
+  gate: oneOf(CRON_TRIAGE_GATES),
+  failureClass: oneOf(CRON_TRIAGE_FAILURE_CLASSES),
   exitCode: optional(anyInt),
   error: errorLine,
   scheduledAtMs: cronTimestamp,
@@ -740,7 +740,7 @@ function cronResumeOutcome(value: unknown, what: string): CronOperatorResumeOutc
       return {
         status: "resumed",
         job: cronJobOrNull(result.job, what),
-        nextAtMs: placedAt(result.nextAtMs, what),
+        nextAtMs: cronTimestamp(result.nextAtMs, what),
       };
     default:
       unexpected(what);

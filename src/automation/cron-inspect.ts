@@ -16,21 +16,22 @@ import type { Context } from "@earendil-works/chord";
 import { isHighSurrogate, isLowSurrogate } from "../types/text.js";
 import {
   CRON_CLASSIFY_LIMITS,
-  CRON_GATE_FAILURE_CLASSES,
+  CRON_TRIAGE_FAILURE_CLASSES,
+  CRON_TRIAGE_GATES,
   type CronClassifyAction,
   type CronClassifyChoice,
   type CronClassifyNode,
   type CronClassifyTree,
   type CronDisarmedReason,
   type CronFailureTriageStatus,
-  type CronGateFailureClass,
+  type CronTriageFailureClass,
+  type CronTriageGate,
   type CronIntent,
   type CronJob,
   type CronJobStatus,
   type CronJobView,
   type CronMode,
   type CronRoute,
-  type ShellGatePurpose,
 } from "./cron.js";
 import { sanitizedCronFaultError } from "./pipeline.js";
 import {
@@ -136,8 +137,8 @@ export interface CronInspectJobMetadata {
   readonly disarmedReason?: CronDisarmedReason;
   readonly failureTriage?: {
     readonly status: CronFailureTriageStatus;
-    readonly gate: ShellGatePurpose;
-    readonly failureClass: CronGateFailureClass;
+    readonly gate: CronTriageGate;
+    readonly failureClass: CronTriageFailureClass;
     readonly exitCode?: number;
     readonly error: string;
     readonly scheduledAtMs: number | null;
@@ -480,13 +481,14 @@ export function buildCronInspection(
   const rawTriage = job.failureTriage;
   const failureTriage = isRecord(rawTriage)
     && (rawTriage.status === "pending" || rawTriage.status === "running" || rawTriage.status === "completed" || rawTriage.status === "failed")
-    && (rawTriage.gate === "command" || rawTriage.gate === "check")
+    && typeof rawTriage.gate === "string"
+    && (CRON_TRIAGE_GATES as readonly string[]).includes(rawTriage.gate)
     && typeof rawTriage.failureClass === "string"
-    && (CRON_GATE_FAILURE_CLASSES as readonly string[]).includes(rawTriage.failureClass)
+    && (CRON_TRIAGE_FAILURE_CLASSES as readonly string[]).includes(rawTriage.failureClass)
     ? {
         status: rawTriage.status as CronFailureTriageStatus,
-        gate: rawTriage.gate as ShellGatePurpose,
-        failureClass: rawTriage.failureClass as CronGateFailureClass,
+        gate: rawTriage.gate as CronTriageGate,
+        failureClass: rawTriage.failureClass as CronTriageFailureClass,
         ...(typeof rawTriage.exitCode === "number" && Number.isSafeInteger(rawTriage.exitCode)
           ? { exitCode: rawTriage.exitCode }
           : {}),
