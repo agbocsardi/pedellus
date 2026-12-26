@@ -317,6 +317,14 @@ export async function createPreviewWatcher(options: PreviewWatcherOptions): Prom
     }, options.delayMs);
   };
 
+  const clearPending = (): void => {
+    if (timer !== undefined) {
+      timers.clear(timer);
+      timer = undefined;
+    }
+    dirty = false;
+  };
+
   watch.start(async (call) => {
     // Durable's watches never send Chord's recoverable `failed` call; they end instead.
     if (call.kind !== "value" || stopped) return;
@@ -326,9 +334,15 @@ export async function createPreviewWatcher(options: PreviewWatcherOptions): Prom
     const inRun = submissionId !== undefined && inputs !== undefined && inputs.includes(submissionId);
     const ownsRun = inRun && submissionId === firstInput(inputs!);
     options.onFrame?.(view, { live, inRun, ownsRun });
-    if (!ownsRun) return;
+    if (!ownsRun) {
+      clearPending();
+      return;
+    }
     const text = liveGenerationText(live);
-    if (text === "") return;
+    if (text === "") {
+      clearPending();
+      return;
+    }
     latest = text;
     dirty = true;
     schedule();

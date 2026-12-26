@@ -35,30 +35,97 @@ import type { AppChannelState } from "./app-state.js";
 import type { ModelFailureReason } from "../../generated/protocol-v2.js";
 import { DeliveryTracker, MAX_DELIVERY_FAILURES } from "../../session-runtime.js";
 import {
-  createPreviewWatcher, isLiveGenerating, resolveOwnerBusyMode, resolveSharedDeliveryGroup,
-  type SubmissionSlot,
+  createPreviewWatcher, firstInput, isLiveGenerating, resolveOwnerBusyMode, resolveSharedDeliveryGroup,
+  type LiveView, type SubmissionSlot,
 } from "../../turn-runtime.js";
 
 const PREVIEW_COALESCE_MS = 700;
 /** Tool steps are coalesced like previews; the first change of a turn goes out at once. */
 const ACTIVITY_COALESCE_MS = 400;
-/** Entries read per transcript page while deriving a turn's activity steps. */
+/** Entries read per transcript page while deriving a turn's activity steps or interim messages. */
 const ACTIVITY_SCAN_PAGE = 200;
 
+/** One committed pre-final assistant commentary entry from a multi-round run. */
+type InterimAssistantMessage = {
+  readonly entryId: EntryId;
+  readonly text: string;
+  readonly at: string;
+};
+
+/** Stable durable message id for one committed assistant entry in a thread. */
+function answerIdFor(thread: string, entryId: number): string {
+  return thread === APP_MAIN_THREAD ? `answer:${entryId}` : `answer:${thread}:${entryId}`;
+}
+
+/** Public assistant text blocks only: never thinking, tool calls or tool results. */
+function assistantPublicText(message: AssistantMessage | undefined): string {
+  if (message?.role !== "assistant" || !Array.isArray(message.content)) return "";
+  return message.content.flatMap((part) => part.type === "text" && typeof part.text === "string" ? [part.text] : []).join("");
+}
+
+/** ISO timestamp from an assistant entry's own clock when valid, falling back to adapter time. */
+function assistantEntryIso(message: AssistantMessage, fallbackMs: number): string {
+  const ts = (message as { readonly timestamp?: unknown }).timestamp;
+  if (typeof ts === "number" && Number.isFinite(ts)) {
+    const date = new Date(ts);
+    if (!Number.isNaN(date.getTime())) return date.toISOString();
+  }
+  return new Date(fallbackMs).toISOString();
+}
+
 /**
- * The tool steps of a run, read from its committed transcript entries (protocol v2, "Activity").
- * `from` is the run's first entry and `to` its answer; the walk is one bounded page at a time and
- * keeps only tool names, states and times, never arguments, results, paths or error text.
+ * Extract committed interim assistant commentary from a page of transcript entries.
+ * While a run is live (`beforeAnswer === undefined`), only `stopReason === "toolUse"` entries are
+ * eligible so the final answer is never published early without its `key` and `steps`. At
+ * settlement (`beforeAnswer !== undefined`), any committed non-aborted/non-error assistant entry
+ * strictly before `beforeAnswer` is included.
  */
-async function readRunActivity(
+function collectInterimMessages(
+  entries: readonly { readonly id: EntryId; readonly conversationId: ConversationId; readonly kind: string; readonly model?: readonly unknown[] }[],
+  conversationId: ConversationId,
+  beforeAnswer: EntryId | undefined,
+  fallbackMs: number,
+  out: InterimAssistantMessage[],
+): void {
+  for (const entry of entries) {
+    if (entry.conversationId !== conversationId) continue;
+    if (beforeAnswer !== undefined && entry.id >= beforeAnswer) continue;
+    if (entry.kind !== AssistantEntry.kind) continue;
+    const message = entry.model?.[0] as AssistantMessage | undefined;
+    if (message?.role !== "assistant") continue;
+    const stop = (message as { readonly stopReason?: unknown }).stopReason;
+    if (beforeAnswer === undefined) {
+      if (stop !== "toolUse") continue;
+    } else if (stop === "aborted" || stop === "error") {
+      continue;
+    }
+    const text = assistantPublicText(message);
+    if (text.trim() === "") continue;
+    out.push({ entryId: entry.id, text, at: assistantEntryIso(message, fallbackMs) });
+  }
+}
+
+/**
+ * Scan committed transcript entries of a run for tool steps and/or interim assistant commentary.
+ * Walks one bounded page at a time; keeps only bounded tool metadata and public assistant text.
+ */
+async function scanRunEntries(
   conversation: Conversation,
   conversationId: ConversationId,
   from: EntryId,
   to: EntryId | undefined,
+  options: {
+    readonly activity: boolean;
+    readonly interim: boolean;
+    readonly beforeAnswer?: EntryId;
+    readonly fallbackMs: number;
+  },
   context: Context,
-): Promise<ActivityTally> {
+): Promise<{ readonly tally: ActivityTally; readonly interim: InterimAssistantMessage[]; readonly nextFrom: EntryId | undefined }> {
   const tally = emptyActivity();
+  const interim: InterimAssistantMessage[] = [];
   let minEntryId: number | undefined = from;
+  let nextFrom: EntryId | undefined;
   while (minEntryId !== undefined) {
     const page = await conversation.commit((tx) => tx.scanEntries({
       conversationId,
@@ -66,12 +133,14 @@ async function readRunActivity(
       order: "ascending",
       ...(to === undefined ? {} : { maxEntryId: to }),
     }, ACTIVITY_SCAN_PAGE), context);
-    absorbActivity(tally, page.items.filter((entry) => entry.conversationId === conversationId),
-      APP_LIMITS.activityToolChars);
+    const scoped = page.items.filter((entry) => entry.conversationId === conversationId);
+    if (options.activity) absorbActivity(tally, scoped, APP_LIMITS.activityToolChars);
+    if (options.interim) collectInterimMessages(scoped, conversationId, options.beforeAnswer, options.fallbackMs, interim);
     const last = page.items.at(-1)?.id;
+    if (last !== undefined) nextFrom = (last + 1) as EntryId;
     minEntryId = page.items.length < ACTIVITY_SCAN_PAGE || last === undefined ? undefined : last + 1;
   }
-  return tally;
+  return { tally, interim, nextFrom };
 }
 
 export interface AppDelivery {
@@ -210,6 +279,11 @@ export function createAppDelivery(session: AppSession): AppDelivery {
     let activityWork: Promise<void> | undefined;
     let activityDirty = false;
     let activitySent: string | undefined;
+    // Live interim commentary: committed `toolUse` assistant rounds with public text are persisted
+    // immediately as separate durable messages so they survive follow-ups, later rounds and reloads.
+    let interimCursor: EntryId | undefined;
+    let interimWork: Promise<void> | undefined;
+    let interimDirty = false;
     const publishPreview = async (text: string): Promise<void> => {
       if (text.trim() === "" || signal?.aborted) return;
       // A preview must fit one frame; the final message carries the whole answer, so a cut is honest.
@@ -235,7 +309,10 @@ export function createAppDelivery(session: AppSession): AppDelivery {
     const publishActivity = async (): Promise<void> => {
       const from = activityFrom;
       if (from === undefined || watchStopped || signal?.aborted) return;
-      const tally = await readRunActivity(conversation, conversation.id, from, undefined, adapterContext);
+      const { tally } = await scanRunEntries(
+        conversation, conversation.id, from, undefined,
+        { activity: true, interim: false, fallbackMs: now() }, adapterContext,
+      );
       if (watchStopped || signal?.aborted) return;
       const wire = activityForWire(tally, APP_LIMITS.maxActivitySteps);
       if (wire.steps.length > 0) sendActivity(wire);
@@ -262,22 +339,67 @@ export function createAppDelivery(session: AppSession): AppDelivery {
       activityDirty = false;
       await activityWork;
     };
-    /**
-     * The run's whole step list for the final message: one fresh scan of the run's entries, so a
-     * coalesced publish can never leave the answer with fewer steps than the run took.
-     */
-    const finalActivity = async (
-      answer: EntryId,
-    ): Promise<{ steps: AppActivityStep[]; omitted?: number } | undefined> => {
-      let from = activityFrom;
-      if (from === undefined) {
-        const record = await conversation.commit((tx) => tx.submissionByRequest(conversation.id, requestId), adapterContext);
-        from = record?.type === "input" ? record.entry : undefined;
+    const publishInterim = async (): Promise<void> => {
+      const from = interimCursor ?? activityFrom;
+      if (from === undefined || watchStopped || signal?.aborted) return;
+      const scanned = await scanRunEntries(
+        conversation, conversation.id, from, undefined,
+        { activity: false, interim: true, fallbackMs: now() }, adapterContext,
+      );
+      if (scanned.nextFrom !== undefined) interimCursor = scanned.nextFrom;
+      if (scanned.interim.length === 0 || watchStopped || signal?.aborted) return;
+      await persistInterim(thread, scanned.interim);
+    };
+    const queueInterim = (): void => {
+      if (watchStopped || signal?.aborted || (interimCursor ?? activityFrom) === undefined) return;
+      interimDirty = true;
+      if (interimWork !== undefined) return;
+      interimDirty = false;
+      interimWork = publishInterim().catch(() => undefined).finally(() => {
+        interimWork = undefined;
+        if (interimDirty && !watchStopped && !signal?.aborted) queueInterim();
+      });
+    };
+    const stopInterim = async (): Promise<void> => {
+      interimDirty = false;
+      await interimWork;
+    };
+    const resolveRunStart = async (answerEntry?: EntryId): Promise<EntryId | undefined> => {
+      if (activityFrom !== undefined) return activityFrom;
+      if (answerEntry !== undefined) {
+        const pending = state().pending
+          .filter((candidate) => candidate.notice !== true && threadOf(candidate) === thread)
+          .map((candidate) => ({ key: candidate.key, requestId: requestIdFor(candidate.key) }));
+        const entry = await conversation.commit(async (tx) => {
+          const group = await resolveSharedDeliveryGroup(tx, conversation.id, pending, answerEntry);
+          const ownerKey = group.owner ?? item.key;
+          const record = await tx.submissionByRequest(conversation.id, requestIdFor(ownerKey));
+          return record?.type === "input" ? record.entry : undefined;
+        }, adapterContext);
+        if (entry !== undefined) return entry;
       }
-      if (from === undefined) return undefined;
-      const tally = await readRunActivity(conversation, conversation.id, from, answer, adapterContext);
+      const record = await conversation.commit((tx) => tx.submissionByRequest(conversation.id, requestId), adapterContext);
+      return record?.type === "input" ? record.entry : undefined;
+    };
+    /**
+     * One fresh scan of the run's entries at settlement: derives both the complete tool step list
+     * and any committed interim assistant commentary not yet persisted (e.g., fast tool rounds or
+     * restart recovery).
+     */
+    const finalRunSummary = async (
+      answer: EntryId,
+    ): Promise<{
+      readonly steps: { steps: AppActivityStep[]; omitted?: number } | undefined;
+      readonly interim: readonly InterimAssistantMessage[];
+    }> => {
+      const from = await resolveRunStart(answer);
+      if (from === undefined) return { steps: undefined, interim: [] };
+      const { tally, interim } = await scanRunEntries(
+        conversation, conversation.id, from, answer,
+        { activity: true, interim: true, beforeAnswer: answer, fallbackMs: now() }, adapterContext,
+      );
       const wire = activityForWire(tally, APP_LIMITS.maxActivitySteps);
-      return wire.steps.length === 0 ? undefined : wire;
+      return { steps: wire.steps.length === 0 ? undefined : wire, interim };
     };
     const syncStatus = (view: { docs: Record<string, unknown> }, queued = false): void => {
       const live = view.docs["pi.live"] as Parameters<typeof isLiveGenerating>[0];
@@ -303,9 +425,12 @@ export function createAppDelivery(session: AppSession): AppDelivery {
       onFrame(view, frame) {
         syncStatus(view, submissionId === undefined);
         if (!frame.inRun) return;
-        // The run's first entry bounds its activity scan; it is kept for the final answer's steps.
+        // The run's first entry bounds its activity and interim-message scans.
         if (frame.live?.run?.first !== undefined) activityFrom = frame.live.run.first as EntryId;
-        if (frame.ownsRun) queueActivity();
+        if (frame.ownsRun) {
+          queueActivity();
+          queueInterim();
+        }
       },
       ...(signal === undefined ? {} : { signal }),
     });
@@ -316,6 +441,7 @@ export function createAppDelivery(session: AppSession): AppDelivery {
         await watcher.stop();
       } finally {
         await stopActivity();
+        await stopInterim();
       }
     };
     try {
@@ -349,6 +475,12 @@ export function createAppDelivery(session: AppSession): AppDelivery {
       slot.release();
       submissionId = submission.id;
       watcher.setSubmission(submission.id);
+      const initialLive = watcher.value.docs["pi.live"] as LiveView;
+      const initialInputs = initialLive?.run?.inputs;
+      if (initialInputs !== undefined && initialInputs.includes(submission.id) && initialLive?.run?.first !== undefined) {
+        activityFrom = initialLive.run.first as EntryId;
+        if (submission.id === firstInput(initialInputs)) queueInterim();
+      }
       syncStatus(watcher.value);
       trace.setAttributes({ "submission.id": submission.id });
       let settled = await observeOperation("gateway.app.settlement", { "submission.id": submission.id },
@@ -373,6 +505,15 @@ export function createAppDelivery(session: AppSession): AppDelivery {
           trace.setStatus({ status: "error" });
           session.broadcastStatus(thread, "error");
         }
+        // Preserve any committed `toolUse` commentary from before the interruption or failure.
+        const from = await resolveRunStart();
+        if (from !== undefined) {
+          const scanned = await scanRunEntries(
+            conversation, conversation.id, from, undefined,
+            { activity: false, interim: true, fallbackMs: now() }, adapterContext,
+          );
+          await persistInterim(thread, scanned.interim);
+        }
         await settleOne(item, intentional ? "aborted" : "failed",
           settled.status === "unanswered" && settled.reason === "model_error" ? modelFailureReason(settled.detail) : undefined);
         await refreshStatus();
@@ -380,12 +521,12 @@ export function createAppDelivery(session: AppSession): AppDelivery {
       }
       const answer = await conversation.commit((tx) => tx.entry(AssistantEntry, settled.answer), adapterContext);
       const message = answer?.model?.[0] as AssistantMessage | undefined;
-      const answerText = message?.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("") ?? "";
+      const answerText = assistantPublicText(message);
       const text = answerText.trim() === "" ? "The assistant returned no text response." : answerText;
       // The final complete step list goes out before the answer, which carries it too.
-      const steps = await finalActivity(settled.answer);
+      const { steps, interim } = await finalRunSummary(settled.answer);
       if (steps !== undefined) sendActivity(steps);
-      await settleShared(thread, conversation, settled.answer, text, steps);
+      await settleShared(thread, conversation, settled.answer, text, steps, interim);
       await refreshStatus();
     } finally {
       await stopPreviewWatch();
@@ -408,11 +549,42 @@ export function createAppDelivery(session: AppSession): AppDelivery {
   };
 
   /**
+   * Append committed interim assistant commentary idempotently under each entry's stable answer
+   * id, without a `key` or `steps` (the final answer carries those). Checked against both the
+   * cursor log and `answerAnchors` so retention trimming never causes a duplicate on replay.
+   */
+  const persistInterim = async (
+    thread: string,
+    messages: readonly InterimAssistantMessage[],
+  ): Promise<void> => {
+    if (messages.length === 0) return;
+    let appended = false;
+    await mutateState((doc) => {
+      for (const msg of messages) {
+        const id = answerIdFor(thread, msg.entryId);
+        if (hasEventId(doc, id) || doc.answerAnchors?.[id] !== undefined) continue;
+        rememberAnswer(doc, id, thread, msg.entryId);
+        appendMessage(doc, {
+          event: "message",
+          thread,
+          id,
+          role: "assistant",
+          text: msg.text,
+          at: msg.at,
+        });
+        appended = true;
+      }
+    }, cleanupContext);
+    if (appended) session.publish();
+  };
+
+  /**
    * The shared-answer commit: inside one transaction, re-derive every pending input this committed
-   * answer settled, append the assistant message once (attributed to the earliest submission's
-   * key) and one `settled{answered}` per key, then retire them all. Serialized by the state commit,
-   * it is idempotent: a sibling that settles later finds its record already retired and stays
-   * silent, and a crash before the commit replays it exactly once.
+   * answer settled, append any remaining interim assistant messages and the final assistant message
+   * once (attributed to the earliest submission's key) and one `settled{answered}` per key, then
+   * retire them all. Serialized by the state commit, it is idempotent: a sibling that settles later
+   * finds its record already retired and stays silent, and a crash before the commit replays it
+   * exactly once.
    */
   const settleShared = async (
     thread: string,
@@ -420,6 +592,7 @@ export function createAppDelivery(session: AppSession): AppDelivery {
     answerEntry: number,
     answerText: string,
     steps?: { steps: AppActivityStep[]; omitted?: number },
+    interim: readonly InterimAssistantMessage[] = [],
   ): Promise<void> => {
     let appended = false;
     let retiredKeys: readonly string[] = [];
@@ -429,8 +602,21 @@ export function createAppDelivery(session: AppSession): AppDelivery {
         .map((candidate) => ({ key: candidate.key, requestId: requestIdFor(candidate.key) })), answerEntry);
       retiredKeys = group.keys;
       const retired = new Set(group.keys);
-      const answerId = thread === APP_MAIN_THREAD ? `answer:${answerEntry}` : `answer:${thread}:${answerEntry}`;
+      const answerId = answerIdFor(thread, answerEntry);
       if (group.keys.length > 0 && !hasEventId(doc, answerId)) {
+        for (const msg of interim) {
+          const interimId = answerIdFor(thread, msg.entryId);
+          if (hasEventId(doc, interimId) || doc.answerAnchors?.[interimId] !== undefined) continue;
+          rememberAnswer(doc, interimId, thread, msg.entryId);
+          appendMessage(doc, {
+            event: "message",
+            thread,
+            id: interimId,
+            role: "assistant",
+            text: msg.text,
+            at: msg.at,
+          });
+        }
         rememberAnswer(doc, answerId, thread, answerEntry);
         appendMessage(doc, {
           event: "message",

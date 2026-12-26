@@ -607,7 +607,9 @@ export class Store {
         return this.updateOutgoing(m, "admitted");
       }
     } else if (ev.event === "settled" || (ev.event === "message" && ev.role === "assistant" && this.answerEnded(ev))) {
-      this.activities.delete(ev.thread);
+      // Interim assistant messages (and agent-sent files) carry no `key`; keep live tool steps
+      // visible until the turn's keyed final answer or `settled` ends the run.
+      if (ev.event === "settled" || ev.key !== undefined) this.activities.delete(ev.thread);
       const unfinished = this.unfinished.get(ev.thread);
       if (ev.key && unfinished?.delete(ev.key) && !unfinished.size) this.unfinished.delete(ev.thread);
       const status = this.statuses.get(ev.thread);

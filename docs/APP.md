@@ -295,7 +295,10 @@ with held acknowledgements, gating, applied/refused/unconfirmed outcomes and unc
 at reopen.
 
 Ordering for one turn: `message{role:"user",key}` at admission, `status`/`preview`/`activity`
-(non-durable, replaced by the next) while it runs, `message{role:"assistant",key}` and one
+(non-durable, replaced by the next) while it runs, any committed pre-tool assistant commentary as
+separate durable `message{role:"assistant"}` events (public text blocks only, without `key` or
+`steps`, under each entry's stable `answer:<entryId>` id so visible progress survives follow-ups,
+later rounds, interruptions and reloads), then the final `message{role:"assistant",key}` and one
 `settled{key}` per consumed key. A failed run settles each consumed key `failed` individually (failures are never
 grouped by error text); a model failure adds `reason` (`quota`, `auth`, `rate_limit` or `model`),
 classified from the provider's error text, which itself never reaches the app, and the app shows
