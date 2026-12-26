@@ -372,10 +372,13 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
     now,
   });
   const toolClassifierEnabled = config.toolClassifier?.enabled === true;
+  const toolClassifierScope = config.toolClassifier?.scope ?? "unattended";
   const toolClassifierExtension: Extension | undefined = toolClassifierEnabled && classifierGrant !== undefined
     ? createToolClassifierExtension({
         classifier: classifierGrant,
         approval: ownerApproval,
+        scope: toolClassifierScope,
+        isChat: (id: ConversationId) => registry.isChat(id),
         timeoutMs: options.toolClassifier?.timeoutMs ?? config.toolClassifier!.timeoutSeconds * 1_000,
         approvalTtlMs: options.toolClassifier?.approvalTtlMs ?? config.toolClassifier!.approvalTtlSeconds * 1_000,
         codeModeTimeoutMs: codeModeConfig?.timeoutSeconds === undefined
@@ -495,17 +498,26 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
           || (acpMcpRef.current !== undefined && acpMcpRef.current.ownsTool(name)),
       })
     : undefined;
-  const environmentOptions = {
+  const baseEnvironmentOptions = {
     sandbox: config.toolSandbox ?? "host",
     ...(config.bwrapPath === undefined ? {} : { bwrapPath: config.bwrapPath }),
     ...(toolTimeoutSeconds === undefined ? {} : { timeoutSeconds: toolTimeoutSeconds }),
-    // When the tool-call safety classifier is enabled and actually covers `bash`, it replaces the
-    // blanket shell deny regexes while keeping protectedRoots (dataDir), restrictToWorkspace, env
-    // allowlist and timeout caps. If `bash` is excluded via `toolClassifier.excludeTools`, keep
-    // `DEFAULT_SHELL_DENY_PATTERNS` active so shell calls never become unguarded.
-    ...(toolClassifierEnabled && toolClassifierCoversBash(config.toolClassifier)
-      ? { disableDefaultShellDenyPatterns: true }
-      : {}),
+  } as const;
+  const classifierCoversBash = toolClassifierEnabled && toolClassifierCoversBash(config.toolClassifier);
+  // Interactive foreground chats and owner-spawned workers execute shell commands directly like
+  // Pi (no broad `DEFAULT_SHELL_DENY_PATTERNS`), while keeping `protectedRoots` (`dataDir`),
+  // `restrictToWorkspace`, `inheritEnv: false`, and timeout caps. Only opt-in `scope: "all"`
+  // with `bash` excluded retains `DEFAULT_SHELL_DENY_PATTERNS` on foreground/worker shells.
+  const interactiveDisableDeny = !(toolClassifierEnabled && toolClassifierScope === "all" && !classifierCoversBash);
+  const interactiveEnvironmentOptions = {
+    ...baseEnvironmentOptions,
+    ...(interactiveDisableDeny ? { disableDefaultShellDenyPatterns: true } : {}),
+  } as const;
+  // Unattended scheduled runs and direct cron shell commands always retain either the classifier
+  // covering `bash` or `DEFAULT_SHELL_DENY_PATTERNS`.
+  const scheduledEnvironmentOptions = {
+    ...baseEnvironmentOptions,
+    ...(classifierCoversBash ? { disableDefaultShellDenyPatterns: true } : {}),
   } as const;
   const toolEnvironments: ToolEnvironments | undefined = toolsEnabled
     ? createToolEnvironments({
@@ -513,7 +525,16 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
         allowedRoots: extraRoots,
         restrictToWorkspace: config.restrictToWorkspace !== false,
         protectedRoots: [canonicalDataDir],
-        ...environmentOptions,
+        ...interactiveEnvironmentOptions,
+      })
+    : undefined;
+  const scheduledEnvironments: ToolEnvironments | undefined = toolsEnabled
+    ? createToolEnvironments({
+        workspaceRoot: workspace,
+        allowedRoots: extraRoots,
+        restrictToWorkspace: config.restrictToWorkspace !== false,
+        protectedRoots: [canonicalDataDir],
+        ...scheduledEnvironmentOptions,
       })
     : undefined;
   // A worktree worker's declared cwd and filesystem guard are its own checkout; that root is never
@@ -526,11 +547,13 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
     restrictToWorkspace: root !== workspace || config.restrictToWorkspace !== false,
     // Worktrees are already confined to their own checkout; do not deny that checkout itself.
     protectedRoots: root === workspace ? [canonicalDataDir] : [],
-    ...environmentOptions,
+    ...interactiveEnvironmentOptions,
   }), (error) => reportFailure(error, "gateway.close.runtime"));
   const environmentFor = (id: ConversationId, ctx: Context) => {
     const root = registry.workerRoot(id);
-    return root === undefined ? toolEnvironments!.forConversation(id, ctx) : workerEnvironments.forConversation(root, id, ctx);
+    if (root !== undefined) return workerEnvironments.forConversation(root, id, ctx);
+    if (registry.isScheduledRun(id)) return scheduledEnvironments!.forConversation(id, ctx);
+    return toolEnvironments!.forConversation(id, ctx);
   };
   const digestLimits: DigestRunLimits = Object.freeze({
     ...DIGEST_RUN_LIMITS_DEFAULT,
@@ -587,7 +610,9 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
       ...(skillTool === undefined ? {} : { skill: skillTool }),
       ...(acpProjectContextExtension === undefined ? {} : { acpProjectContext: acpProjectContextExtension }),
       digestScope: digestScopeExtension,
-      ...(toolClassifierExtension === undefined ? {} : { toolClassifier: toolClassifierExtension }),
+      ...(toolClassifierExtension === undefined ? {} : {
+        toolClassifier: { extension: toolClassifierExtension, scope: toolClassifierScope },
+      }),
       live: {
         mcp: () => mcpRef.current,
         acpMcp: () => acpMcpRef.current,
@@ -658,7 +683,7 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
         thinkingLevel: modelHost.pinnedThinkingLevel(entry.choice.native, entry.thinkingLevel ?? "off", "default"),
       };
     },
-    ...(toolEnvironments === undefined ? {} : { toolEnvironments }),
+    ...(scheduledEnvironments === undefined ? {} : { toolEnvironments: scheduledEnvironments }),
     mcp: () => mcpRef.current,
     authorizeShellOrigin,
     ...(classifierGrant === undefined ? {} : {
@@ -870,6 +895,7 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
     proactiveMemoryExtension,
     // Tool sandboxes and the derived background work that captures them.
     toolEnvironments,
+    scheduledEnvironments,
     workerEnvironments,
     environmentFor,
     cronHost,
@@ -944,7 +970,10 @@ async function teardownRuntime(
   options: { readonly swallow: boolean },
 ): Promise<void> {
   const { mcpElicitationRef, historyParts } = runtime;
-  const { codeModeRef, mcpRef, acpMcpRef, mcpAdminRef, memoryServiceRef, toolEnvironments, workerEnvironments } = capabilities;
+  const {
+    codeModeRef, mcpRef, acpMcpRef, mcpAdminRef, memoryServiceRef,
+    toolEnvironments, scheduledEnvironments, workerEnvironments,
+  } = capabilities;
   // Snapshot the two handles an open assigns: nothing after this point reopens them.
   const harness = runtime.harness;
   const storage = runtime.storage;
@@ -980,6 +1009,7 @@ async function teardownRuntime(
   memoryServiceRef.current = undefined;
   await close(() => historyParts.historyIndex?.close());
   await workerEnvironments.closeAll(close, cleanup);
+  await close(() => scheduledEnvironments?.close(cleanup));
   await close(() => toolEnvironments?.close(cleanup));
   await close(() => runtime.releaseLock());
   if (!options.swallow && failure !== undefined) throw failure.error;

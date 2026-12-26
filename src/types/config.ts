@@ -188,9 +188,18 @@ export interface IdleRolloverConfig {
   readonly afterMinutes: number;
 }
 
+export type ToolClassifierScope = "unattended" | "all";
+
 export interface ToolClassifierConfig {
   /** Opt-in classifier-based tool-call safety gate (`allow` / `ask` / `reject`). Requires `classifierModel`. */
   readonly enabled: boolean;
+  /**
+   * Which execution scopes are classified when `enabled` is true (default `"unattended"`):
+   * - `"unattended"`: direct foreground chats and owner-spawned workers bypass classification;
+   *   unattended scheduled/event runs and inbound-email-triggered chat turns are classified.
+   * - `"all"`: classify every role (foreground chats, workers, scheduled runs, and digests).
+   */
+  readonly scope: ToolClassifierScope;
   /** Per-call deadline for the classifier model request in seconds (default 15, range 1-60). */
   readonly timeoutSeconds: number;
   /** How long an `ask` verdict waits for owner approval in seconds (default 120, range 5-900). */
@@ -202,12 +211,13 @@ export interface ToolClassifierConfig {
   readonly includeTools?: readonly string[];
   /**
    * Tool names or MCP wildcards (`mcp__*`, `mcp__<server>__*`) to skip classification. Excluding
-   * `bash` keeps `DEFAULT_SHELL_DENY_PATTERNS` active for shell calls.
+   * `bash` keeps `DEFAULT_SHELL_DENY_PATTERNS` active for classified shell scopes.
    */
   readonly excludeTools?: readonly string[];
 }
 
-export const TOOL_CLASSIFIER_DEFAULTS: Readonly<Pick<ToolClassifierConfig, "timeoutSeconds" | "approvalTtlSeconds">> = Object.freeze({
+export const TOOL_CLASSIFIER_DEFAULTS: Readonly<Pick<ToolClassifierConfig, "scope" | "timeoutSeconds" | "approvalTtlSeconds">> = Object.freeze({
+  scope: "unattended",
   timeoutSeconds: 15,
   approvalTtlSeconds: 120,
 });

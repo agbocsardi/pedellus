@@ -336,20 +336,41 @@ When `toolClassifier` is enabled (with a configured `classifierModel`), the
 gateway installs a `beforeTool` hook after every authority and scope hook so
 unauthorized calls are still rejected before spending a classifier request.
 
-- **Scope & overrides**: By default, read-only tools (`read`, `skill`,
+- **Execution scope (`toolClassifier.scope`)**: Defaults to `"unattended"`:
+  - **Interactive foreground chats** (normal owner-typed turns on App,
+    Telegram, Discord, ACP, and local CLI) and **owner-spawned background
+    workers** execute tools directly like Pi without calling the classifier or
+    imposing `DEFAULT_SHELL_DENY_PATTERNS` (while keeping `toolAllowlist`,
+    `workers.toolAllowlist`, `ConfigToolCaptureDoc`, `protectedRoots`,
+    `restrictToWorkspace`, `inheritEnv: false`, and MCP provider elicitation).
+    Code Mode inherits the same scope with no outer/nested double-tax.
+  - **Unattended scheduled/event runs** (`scheduledRun`) are always classified
+    (outer + nested Code Mode calls; fail-closed on `ask`/`reject`/error).
+  - **Inbound-email-triggered chat turns** (`nanobot.email-inbound`) are
+    classified even under `"unattended"` until a direct owner reply follows;
+    on those tainted turns `worker` spawning and mutating `cron` actions are
+    also classified so untrusted email data cannot elevate into an unclassified
+    worker or persistent schedule.
+  - **Memory digests** skip the classifier under `"unattended"` (they are
+    already confined to `read`/`write`/`edit` on memory Markdown paths with
+    `O_CREAT|O_EXCL` and per-chunk budgets).
+  - Setting `toolClassifier.scope: "all"` opts into classifying every role
+    (foreground chats, workers, scheduled runs, and digests).
+- **Tool overrides**: In classified scopes, read-only tools (`read`, `skill`,
   `memory_search`, `memory_browse`, `memory_read`, `ask_user`,
   `discord_history`, `pi.codemode.models.classify`, `web_search`, `web_fetch`),
-  owner-chat-only delivery tools (`app`, `telegram`, `email`), `worker` delegation
-  (whose inner mutating tool calls still hit the classifier), `mcp` `status`,
-  and prompt-only `cron` calls (without a host shell `command` or `check`)
-  bypass classification. Mutating, shell, edit, script, and external-effect
-  calls (`bash`, `write`, `edit`, `codemode`, `mcp__*`, shell `cron`
-  `command`/`check`, and mutating `mcp` calls) are classified.
-  Optional `includeTools` / `excludeTools` lists override that default using
-  exact tool names or MCP wildcards (`mcp__*`, `mcp__<server>__*`). Specificity
-  order is `pi.codemode.models.classify` (always exempt to prevent recursion) →
-  exact tool name → `mcp__<server>__*` → `mcp__*` → default exemptions;
-  listing the same entry in both arrays is a config error.
+  owner-chat-only delivery tools (`app`, `telegram`, `email`), `worker`
+  delegation (except on untrusted-trigger turns), `mcp` `status`, and
+  prompt-only `cron` calls (without a host shell `command` or `check`, except
+  on untrusted-trigger turns) bypass classification. Mutating, shell, edit,
+  script, and external-effect calls (`bash`, `write`, `edit`, `codemode`,
+  `mcp__*`, shell `cron` `command`/`check`, and mutating `mcp` calls) are
+  classified. Optional `includeTools` / `excludeTools` lists override that
+  default using exact tool names or MCP wildcards (`mcp__*`,
+  `mcp__<server>__*`). Specificity order is `pi.codemode.models.classify`
+  (always exempt to prevent recursion) → exact tool name → `mcp__<server>__*`
+  → `mcp__*` → tainted-turn anti-escalation → default exemptions; listing the
+  same entry in both arrays is a config error.
 - **Conversation context**: Alongside the tool name, nested flag, workspace
   restriction flag, and bounded arguments, the classifier receives a bounded
   chronological `recentConversation` slice (up to 4 recent text-bearing
@@ -375,23 +396,24 @@ unauthorized calls are still rejected before spending a classifier request.
 - **Fail-closed**: Any classifier failure, timeout, missing model, non-`stop`
   result, or invalid verdict blocks the call with fixed safe wording; raw
   exceptions and provider payloads never reach model-facing text or logs.
-- **Non-interactive contexts**: Workers, background scheduled runs, memory
-  digests, forks, and chats with no live inline-approval surface fail closed
-  immediately on `ask` without waiting for a tap.
-- **Code Mode**: Two-tier — the outer `codemode` script is classified before
-  starting a QuickJS worker slot, and each nested mutating call
-  (`call.parent !== undefined`) is classified with its concrete arguments, with
-  its approval wait TTL bounded against `codemode.timeoutSeconds`.
-- **Shell policy interaction**: Enabling `toolClassifier` disables the blanket
-  `DEFAULT_SHELL_DENY_PATTERNS` regex list in `src/execution/policy.ts` only
-  when `bash` is covered by the classifier (so the classifier can allow or
-  prompt for commands such as bounded `rm -rf`). If `"bash"` is listed in
-  `toolClassifier.excludeTools`, `DEFAULT_SHELL_DENY_PATTERNS` stays active so
-  shell calls are never left unguarded. `protectedRoots` (`dataDir`),
+- **Non-interactive contexts**: Background scheduled runs, forks, and chats
+  with no live inline-approval surface (and workers/digests under
+  `scope: "all"`) fail closed immediately on `ask` without waiting for a tap.
+- **Code Mode**: In classified scopes, Code Mode is two-tier — the outer
+  `codemode` script is classified before starting a QuickJS worker slot, and
+  each nested mutating call (`call.parent !== undefined`) is classified with
+  its concrete arguments, with its approval wait TTL bounded against
+  `codemode.timeoutSeconds`. In direct foreground/worker scopes under
+  `scope: "unattended"`, both outer and nested calls run directly.
+- **Shell policy interaction**: Foreground chats and owner-spawned workers
+  always omit `DEFAULT_SHELL_DENY_PATTERNS` (matching Pi's direct shell
+  baseline), except when `toolClassifier.scope` is `"all"` and `"bash"` is
+  listed in `toolClassifier.excludeTools`. Unattended scheduled runs and direct
+  cron shell commands always retain either `toolClassifier` covering `bash` or
+  `DEFAULT_SHELL_DENY_PATTERNS`. `protectedRoots` (`dataDir`),
   `restrictToWorkspace`, `extraAllowedDirs`, the shell environment allowlist,
-  timeout caps, and any explicit `denyPatterns` remain strictly enforced. When
-  disabled (default), `DEFAULT_SHELL_DENY_PATTERNS` and existing behavior are
-  unchanged.
+  timeout caps, and any explicit `denyPatterns` remain strictly enforced across
+  every scope.
 
 ## Non-claims and remaining gaps
 
