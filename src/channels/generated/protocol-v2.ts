@@ -396,7 +396,7 @@ const FIELD_RULES: Readonly<Record<WireField, (value: string) => boolean>> = {
 
 /** Validate one shared wire field, without exposing each field's rule as a separate operation. */
 export function validWireField(field: WireField, value: unknown): value is string {
-  return typeof value === "string" && FIELD_RULES[field](value);
+  return typeof value === "string" && Object.hasOwn(FIELD_RULES, field) && FIELD_RULES[field](value);
 }
 
 /** One pairing code as typed: upper-cased, anything outside `PAIR_ALPHABET` dropped, bounded. */
@@ -542,7 +542,9 @@ function parseDurableEvent(raw: unknown): DurableEvent | undefined {
     return thread && { type: "event", event: "thread", cursor, thread };
   }
   if (!validThreadId(f.thread)) return undefined;
-  const parsePayload = typeof f.event === "string" ? EVENT_PAYLOAD_PARSERS[f.event] : undefined;
+  const parsePayload = typeof f.event === "string" && Object.hasOwn(EVENT_PAYLOAD_PARSERS, f.event)
+    ? EVENT_PAYLOAD_PARSERS[f.event]
+    : undefined;
   return parsePayload?.(f, cursor, f.thread);
 }
 
@@ -565,5 +567,5 @@ const WIRE_PARSERS: { [K in WireParseKind]: (raw: unknown) => WireParsed[K] } = 
 
 /** Decode one wire value through the shared schema table, preserving each shape's fallback rule. */
 export function parseWire<K extends WireParseKind>(kind: K, raw: unknown): WireParsed[K] {
-  return WIRE_PARSERS[kind](raw);
+  return Object.hasOwn(WIRE_PARSERS, kind) ? WIRE_PARSERS[kind](raw) : undefined as WireParsed[K];
 }

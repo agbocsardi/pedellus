@@ -3047,6 +3047,18 @@ test('shared field validators: titles, labels, agent names, pair codes, thread i
   assert.equal(gateway.APP_LIMITS.taskIdPattern, v.LIMITS.taskIdPattern, 'one task id rule for both sides');
 });
 
+test('wire codec refuses unknown and prototype-named event kinds safely', async () => {
+  const { parseWire, validWireField } = await import('../dist/channels/generated/protocol-v2.js');
+  for (const event of ['unknown', 'constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__']) {
+    assert.equal(parseWire('durable-event', { type: 'event', event, cursor: 1, thread: 'main', extra: 'bad' }), undefined,
+      `event ${event} is refused`);
+  }
+  for (const kind of ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__']) {
+    assert.equal(parseWire(kind, { type: 'event', event: 'message' }), undefined, `parse kind ${kind} is refused`);
+    assert.equal(validWireField(kind, 'x'), false, `field kind ${kind} is refused`);
+  }
+});
+
 test('parseDurableEvent keeps well-formed events and refuses malformed ones before the app stores them', async () => {
   const { parseWire } = await import('../dist/channels/generated/protocol-v2.js');
   const parseDurableEvent = (raw) => parseWire('durable-event', raw);
