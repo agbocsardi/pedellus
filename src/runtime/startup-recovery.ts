@@ -22,20 +22,25 @@ import type { HistoryChatSession } from "../history/scope.js";
 import { StartupDiagnosticError } from "../startup-diagnostics.js";
 import { WORKER_TASK_NAME } from "../workers/worker-task.js";
 import {
-  InterruptionReports,
-  InterruptionMarks,
-  InterruptionNotices,
+  addInterruptedRunReport,
+  addTurnInterruptionMark,
+  hasPersistedNanobotContext,
   INTERRUPTED_RUN_REPORT_MAX,
   INTERRUPTION_RECORD_DAMAGED_FAULT,
   InterruptedRunReportsDoc,
+  interruptionOrigin,
+  parseInterruptedRunReports,
+  parseTurnInterruptionMarks,
+  removeTurnInterruptionMarks,
   TurnInterruptionMarksDoc,
   TURN_INTERRUPTION_MAX_MARKS,
+  turnInterruptionDelivery,
   type InterruptedPreparedKind,
   type InterruptionSurface,
+  type PreparedContextReplay,
   type TurnInterruptionMark,
   type TurnInterruptionOrigin,
-} from "../tasks/interruption.js";
-import { PreparedDispatch, type PreparedContextReplay } from "../tasks/prepared.js";
+} from "../recovery/index.js";
 
 export interface StartupRecoveryOptions {
   readonly harness: HarnessType;
@@ -93,7 +98,7 @@ export async function recoverStartupInterruptions(
     }
     if (stored === undefined) return { marks: [], damaged: false };
     try {
-      return { marks: InterruptionMarks.parse(stored), damaged: false };
+      return { marks: parseTurnInterruptionMarks(stored), damaged: false };
     } catch {
       await retireUnreadableRecord((tx) => tx.retireDoc(TurnInterruptionMarksDoc));
       return { marks: [], damaged: true };
@@ -111,7 +116,7 @@ export async function recoverStartupInterruptions(
     }
     if (stored === undefined) return;
     try {
-      InterruptionReports.parse(stored);
+      parseInterruptedRunReports(stored);
     } catch {
       await retireUnreadableRecord((tx) => tx.retireDoc(InterruptedRunReportsDoc));
     }
@@ -123,7 +128,7 @@ export async function recoverStartupInterruptions(
   const interruptionOriginFor = (
     conversationId: ConversationId,
     sessions: ReadonlyMap<ConversationId, string>,
-  ) => InterruptionNotices.origin(conversationId, {
+  ) => interruptionOrigin(conversationId, {
     chatSessionKey: (id) => sessions.get(id),
     automationOrigin: (id) => options.automationOrigin(id),
     backgroundOrigin: (id) => {
@@ -187,7 +192,7 @@ export async function recoverStartupInterruptions(
     await root.commit(async (tx) => {
       const markDoc = await tx.doc(TurnInterruptionMarksDoc);
       // Fail closed on damaged state instead of overwriting a mark this build does not understand.
-      InterruptionMarks.parse(markDoc);
+      parseTurnInterruptionMarks(markDoc);
       for (const mark of deliverable) {
         if ((await tx.conversation(mark.originConversationId)) === undefined) {
           clear.add(mark.taskId);
@@ -199,7 +204,7 @@ export async function recoverStartupInterruptions(
           const interrupted = await tx.task(mark.taskId as TaskId);
           admission = admitCronDelivery(
             deliveries,
-            InterruptionNotices.delivery(
+            turnInterruptionDelivery(
               mark.sessionKey,
               mark.taskId,
               now(),
@@ -244,7 +249,7 @@ export async function recoverStartupInterruptions(
           }
         }
       }
-      if (clear.size > 0) InterruptionMarks.remove(markDoc, clear);
+      if (clear.size > 0) removeTurnInterruptionMarks(markDoc, clear);
     }, context);
   };
 
@@ -303,7 +308,7 @@ export async function recoverStartupInterruptions(
       await harness.commit(async (tx) => {
         const doc = await tx.doc(TurnInterruptionMarksDoc);
         for (const mark of additions) {
-          const result = InterruptionMarks.add(doc, mark);
+          const result = addTurnInterruptionMark(doc, mark);
           if (result === "full") {
             throw new StartupDiagnosticError("preparedContext", {
               detail: `Cannot automatically recover interrupted turns: the bounded interruption record holds ` +
@@ -316,7 +321,7 @@ export async function recoverStartupInterruptions(
         const reportDoc = await tx.doc(InterruptedRunReportsDoc);
         // Reuse slots a crashed earlier open left behind: only a live run can consume one.
         const live: typeof reportDoc.runs = [];
-        for (const entry of InterruptionReports.parse(reportDoc)) {
+        for (const entry of parseInterruptedRunReports(reportDoc)) {
           const task = await tx.task(entry.runTaskId as TaskId);
           if (task === undefined || task.state.status === "terminal") continue;
           live.push(entry);
@@ -341,7 +346,7 @@ export async function recoverStartupInterruptions(
           }
           const runTaskId = runByTarget.get(candidate.targetConversationId);
           if (runTaskId === undefined) continue;
-          const result = InterruptionReports.add(reportDoc, {
+          const result = addInterruptedRunReport(reportDoc, {
             runTaskId,
             targetConversationId: candidate.targetConversationId,
             recordedAtMs: now(),
@@ -393,7 +398,7 @@ export async function recoverStartupInterruptions(
       const conversation = await harness.conversation(replay.conversationId, context);
       if (!conversation) throw new Error("conversation is missing");
       const view = await conversation.context(context, { at: replay.at as EntryId });
-      if (PreparedDispatch.hasNanobotContext(view.messages)) blockedPreparedTurns.push(replay);
+      if (hasPersistedNanobotContext(view.messages)) blockedPreparedTurns.push(replay);
     } catch (cause) {
       throw new StartupDiagnosticError("preparedContext", {
         cause,

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { presetName, ready, type CommandState } from "./chat-shared";
 import type { Connection } from "./conn";
-import { LIMITS, ThreadProtocol, type CommandInfo, type PresetInfo, type ThreadOrigin } from "./protocol";
+import { LIMITS, validWireField, type CommandInfo, type PresetInfo, type ThreadOrigin } from "./protocol";
 import { pushPermission, refreshPush, togglePush, type PushPermission } from "./push";
 import type { Store } from "./store";
 import { TasksSheet } from "./TasksSheet";
@@ -22,7 +22,7 @@ const TITLES: Record<Sheet["kind"], string> = {
 };
 
 /** A typed title the gateway would refuse; blank is "no title" for a new thread. */
-export const badTitle = (title: string) => title.trim() !== "" && !ThreadProtocol.validTitle(title.trim());
+export const badTitle = (title: string) => title.trim() !== "" && !validWireField("thread-title", title.trim());
 
 /** The open sheet: one modal, its content chosen by `sheet.kind`. */
 export function SheetHost(props: {

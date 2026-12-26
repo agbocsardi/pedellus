@@ -9,7 +9,7 @@ import {
 
 import { reportFailure } from "../failure-diagnostics.js";
 import { journalEvent } from "../observability.js";
-import { PreparedDispatch } from "../tasks/prepared.js";
+import { preparedContextReplay } from "../recovery/index.js";
 import { loadMemoryContext, type MemoryTopicEntry } from "./memory.js";
 
 type Topic = Pick<MemoryTopicEntry, "path" | "description" | "updatedAt">;
@@ -330,7 +330,7 @@ export function createProactiveMemoryExtension(options: ProactiveMemoryOptions):
           if (!options.isChat(id)) return;
           const harness = options.harness();
           // Generation reads context at its checkpoint's cutoff, not at the latest entry.
-          const replay = PreparedDispatch.contextReplay(await harness.getTask(api.taskId, context));
+          const replay = preparedContextReplay(await harness.getTask(api.taskId, context));
           if (replay?.phase !== "request" || replay.conversationId !== id) return;
           const conversation = await harness.conversation(id, context);
           if (conversation === undefined) return;

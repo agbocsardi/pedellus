@@ -32,6 +32,7 @@ import {
   type SubmissionRecord,
   type Task,
   type TaskId,
+  type NextTaskState,
   type TaskRecord,
   type TaskRuntime,
   type TaskState,
@@ -39,11 +40,20 @@ import {
 } from "@earendil-works/pi-durable";
 import { withoutAbortSignal, type Context } from "@earendil-works/chord/context";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { InternalResults, TaskLifecycle, type ConversationCommitter } from "../tasks/background.js";
+import { InternalResultMatcher, waitForTurnAnswer, withdrawTargetWork, type ConversationCommitter } from "../background.js";
+import { consumeInterruptedRun, interruptedRunSuppressed } from "../recovery/index.js";
 import { WORKER_LIMITS, WORKER_WORKSPACE_MODES, type WorkerWorkspaceMode } from "./limits.js";
 import type { WorkerWorkspace, WorkerWorkspaceInfo } from "./workspace.js";
 
 import { WORKER_INPUT_ENTRY_KIND, WORKER_RESULT_ENTRY_KIND, WORKER_STEER_ENTRY_KIND } from "../types/entry-kinds.js";
+
+const terminalCompleted = <S, R>(result: R): NextTaskState<S, R> =>
+  ({ status: "terminal", outcome: { status: "completed", result } });
+const terminalAborted = <S, R>(result: R, reason: string): NextTaskState<S, R> =>
+  ({ status: "terminal", outcome: { status: "aborted", reason, result } });
+const terminalFailed = <S, R>(result: R, message: string): NextTaskState<S, R> =>
+  ({ status: "terminal", outcome: { status: "failed", error: { message }, result } });
+
 
 export const WORKER_TASK_NAME = "nanobot.worker-run";
 export const WORKER_EXTENSION_NAME = "nanobot.workers";
@@ -341,7 +351,7 @@ const hold = (record: WorkerRecord): ResultDelivery => {
 async function reconcileResultDelivery(tx: Tx, conversationId: ConversationId, record: WorkerRecord): Promise<ResultDelivery> {
   // A deliberately suppressed result needs no admission, and none exists to verify.
   if (record.resultSuppressed === true && record.notified === true) return "delivered";
-  const expected = { kind: WORKER_RESULT_ENTRY_KIND, taskId: record.taskId };
+  const matcher = new InternalResultMatcher(conversationId, { kind: WORKER_RESULT_ENTRY_KIND, taskId: record.taskId });
   const attempt = record.resultAttempt ?? 0;
   const submission = await tx.submissionByRequest(conversationId, workerResultRequestId(record.taskId, attempt));
   if (submission === undefined) {
@@ -352,16 +362,16 @@ async function reconcileResultDelivery(tx: Tx, conversationId: ConversationId, r
   }
   if (submission.type !== "input") return hold(record);
   if (submission.status === "queued") {
-    if (!(await InternalResults.queuedResultMatches(tx, conversationId, submission.id, expected))) return hold(record);
+    if (!(await matcher.matchesQueued(tx, submission.id))) return hold(record);
     // Queued is not delivered. A legacy row marked notified on queue admission is downgraded here;
     // the recorded submission ID is the ownership proof a withdrawal needs.
     record.notified = false;
     record.resultSubmissionId = Number(submission.id);
     return "pending";
   }
-  const entryId = InternalResults.placedEntryOf(submission);
+  const entryId = matcher.placedEntry(submission);
   if (entryId !== undefined) {
-    if (!InternalResults.isInternalResultEntry(await tx.entry(entryId), conversationId, expected)) return hold(record);
+    if (!matcher.matchesEntry(await tx.entry(entryId))) return hold(record);
     record.notified = true;
     delete record.resultSubmissionId;
     return "delivered";
@@ -572,7 +582,7 @@ async function waitForAnswer(
   conversation: Pick<ConversationHandle, "waitForIdle">,
   context: Context,
 ): Promise<WorkerSettlement> {
-  const wait = await TaskLifecycle.waitForAnswer(submission, conversation, context);
+  const wait = await waitForTurnAnswer(submission, conversation, context);
   if (wait.kind === "settled") {
     const record = wait.record;
     return outcomeOf(record, record.type === "input" && typeof record.answer === "number" ? record.answer : null);
@@ -834,7 +844,7 @@ export function createWorkerFoundation(options: WorkerFoundationOptions): Worker
     let reportSuppressed = false;
     if (targetConversationId !== null && status !== "completed") {
       // An unreadable record must not fail the terminal commit; the run reports as usual.
-      reportSuppressed = await InternalResults.suppressed(runtime, Number(running.id), targetConversationId, context);
+      reportSuppressed = await interruptedRunSuppressed(runtime, Number(running.id), targetConversationId, context);
     }
     await runtime.commit(async (tx) => {
       let outcome: WorkerFinalizeOutcome = { result: null, error: settlement.error };
@@ -887,15 +897,15 @@ export function createWorkerFoundation(options: WorkerFoundationOptions): Worker
         if (reportSuppressed) {
           record.resultSuppressed = true;
           if (targetConversationId !== null) {
-            await InternalResults.consume(tx, Number(running.id), targetConversationId);
+            await consumeInterruptedRun(tx, Number(running.id), targetConversationId);
           }
         }
       }
       return status === "completed"
-        ? TaskLifecycle.completed(result)
+        ? terminalCompleted(result)
         : status === "aborted" || status === "orphaned"
-          ? TaskLifecycle.aborted(result, error ?? (status === "orphaned" ? "the worker turn's outcome is unknown" : "cancelled"))
-          : TaskLifecycle.failed(result, error ?? "the worker turn failed");
+          ? terminalAborted(result, error ?? (status === "orphaned" ? "the worker turn's outcome is unknown" : "cancelled"))
+          : terminalFailed(result, error ?? "the worker turn failed");
     }, context);
     await notifyResult(runtime, running.conversationId, Number(running.id), context);
   };
@@ -1023,7 +1033,7 @@ export function createWorkerFoundation(options: WorkerFoundationOptions): Worker
             // is not a reason to leave captured authority or pending child work behind.
             const damaged = running.state.checkpoint;
             if (damaged.targetConversationId !== null) {
-              await TaskLifecycle.withdrawTargetWork(runtime, damaged.targetConversationId as ConversationId, context);
+              await withdrawTargetWork(runtime, damaged.targetConversationId as ConversationId, context);
             }
             await finish(
               runtime, running, zeroInput(),
@@ -1039,7 +1049,7 @@ export function createWorkerFoundation(options: WorkerFoundationOptions): Worker
           if (!options.allowModel(parsed.model)) {
             const resumed = running.state.checkpoint;
             if (resumed.targetConversationId !== null) {
-              await TaskLifecycle.withdrawTargetWork(runtime, resumed.targetConversationId as ConversationId, context);
+              await withdrawTargetWork(runtime, resumed.targetConversationId as ConversationId, context);
             }
             await finish(
               runtime, running, parsed,
@@ -1169,7 +1179,7 @@ export function createWorkerFoundation(options: WorkerFoundationOptions): Worker
         let reportSuppressed = false;
         if (checkpoint.targetConversationId !== null) {
           // Same bounded rule: an unreadable record never blocks the cancellation commit.
-          reportSuppressed = await InternalResults.suppressed(
+          reportSuppressed = await interruptedRunSuppressed(
             runtime, Number(running.id), checkpoint.targetConversationId as ConversationId, context);
         }
         await runtime.commit(async (tx) => {
@@ -1208,10 +1218,10 @@ export function createWorkerFoundation(options: WorkerFoundationOptions): Worker
               // Proof of deliberate suppression, as in `finish`: the row stays evictable without an
               // admission, unlike an ambiguous delivery that reconciliation must hold.
               record.resultSuppressed = true;
-              await InternalResults.consume(tx, Number(running.id), checkpoint.targetConversationId as ConversationId);
+              await consumeInterruptedRun(tx, Number(running.id), checkpoint.targetConversationId as ConversationId);
             }
           }
-          return TaskLifecycle.aborted(
+          return terminalAborted(
             result,
             "cancelled before the worker finished",
           );

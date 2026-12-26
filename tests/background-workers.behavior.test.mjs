@@ -36,9 +36,9 @@ const [
   { AgentDoc, InboxDoc },
   { ConfigToolCaptureDoc },
   { CODEMODE_TOOL_NAME },
-  { TaskLifecycle },
+  { waitForTurnAnswer },
   { workerTask },
-  { InterruptedRunReportsDoc, InterruptionReports },
+  { InterruptedRunReportsDoc, addInterruptedRunReport },
 ] = await Promise.all([
   import(new URL('../dist/config.js', import.meta.url).href),
   import(new URL('../dist/runtime.js', import.meta.url).href),
@@ -49,9 +49,9 @@ const [
   import(`${modules}/pi-durable/dist/index.js`),
   import(new URL('../dist/tools/index.js', import.meta.url).href),
   import(new URL('../dist/extensions/codemode.js', import.meta.url).href),
-  import(new URL('../dist/tasks/background.js', import.meta.url).href),
+  import(new URL('../dist/background.js', import.meta.url).href),
   import(new URL('../dist/channels/app-tasks.js', import.meta.url).href),
-  import(new URL('../dist/tasks/interruption.js', import.meta.url).href),
+  import(new URL('../dist/recovery/index.js', import.meta.url).href),
 ]);
 const { WORKER_INPUT_ENTRY_KIND, WORKER_RESULT_ENTRY_KIND, WORKER_STEER_ENTRY_KIND } = await import(
   new URL('../dist/types/entry-kinds.js', import.meta.url).href
@@ -1396,28 +1396,28 @@ test('a turn wait reconciles a withdrawal that lost the race to placement or an 
 
   // Answered between the status read and the abort: the fresh settlement wins.
   const answered = fakeSubmission({ statuses: [queued, done], abort: 'settled' });
-  assert.deepEqual(await TaskLifecycle.waitForAnswer(answered, idle, context), { kind: 'settled', record: done });
+  assert.deepEqual(await waitForTurnAnswer(answered, idle, context), { kind: 'settled', record: done });
 
   // Placed by a successor run first: wait for that run instead of reporting it unanswered.
   const raced = fakeSubmission({ statuses: [queued, placed], abort: 'already_placed', settleOnWait: done });
-  assert.deepEqual(await TaskLifecycle.waitForAnswer(raced, idle, context), { kind: 'settled', record: done });
+  assert.deepEqual(await waitForTurnAnswer(raced, idle, context), { kind: 'settled', record: done });
 
   // A confirmed withdrawal is the only `ended` outcome for a queued input.
   const withdrawn = fakeSubmission({ statuses: [queued], abort: 'aborted' });
-  assert.deepEqual(await TaskLifecycle.waitForAnswer(withdrawn, idle, context), { kind: 'ended', record: queued });
+  assert.deepEqual(await waitForTurnAnswer(withdrawn, idle, context), { kind: 'ended', record: queued });
 
   // A rejected withdrawal is unresolved, never a reported failure: the input may still run.
   const abortFailed = fakeSubmission({ statuses: [queued], abort: 'reject' });
-  assert.equal((await TaskLifecycle.waitForAnswer(abortFailed, idle, context)).kind, 'unresolved');
+  assert.equal((await waitForTurnAnswer(abortFailed, idle, context)).kind, 'unresolved');
   assert.equal(abortFailed.aborts, 1);
 
   // Still queued after every bounded re-wait: unresolved, not a withdrawal and not a failure.
   const persistent = fakeSubmission({ statuses: [queued], abort: 'already_placed' });
-  assert.equal((await TaskLifecycle.waitForAnswer(persistent, idle, context)).kind, 'unresolved');
+  assert.equal((await waitForTurnAnswer(persistent, idle, context)).kind, 'unresolved');
 
   // A placed input that never settles is bounded, not waited on forever, and never aborted.
   const stuck = fakeSubmission({ statuses: [placed], abort: 'already_placed' });
-  assert.equal((await TaskLifecycle.waitForAnswer(stuck, idle, context)).kind, 'unresolved');
+  assert.equal((await waitForTurnAnswer(stuck, idle, context)).kind, 'unresolved');
   assert.equal(stuck.aborts, 0, 'a placed input is never aborted');
 });
 
@@ -1432,21 +1432,21 @@ test('a faulted withdrawal or status read stays unresolved; only the caller\'s c
     status: () => (reads++ === 0 ? Promise.resolve(queued) : fault()),
     abort: fault,
   };
-  assert.deepEqual(await TaskLifecycle.waitForAnswer(doubleFault, idle, context), { kind: 'unresolved', record: queued });
+  assert.deepEqual(await waitForTurnAnswer(doubleFault, idle, context), { kind: 'unresolved', record: queued });
   // The very first status read after idle faults: still admitted, still unknown.
   const unreadable = { wait: () => new Promise(() => {}), status: fault, abort: fault };
-  assert.deepEqual(await TaskLifecycle.waitForAnswer(unreadable, idle, context), { kind: 'unresolved', record: undefined });
+  assert.deepEqual(await waitForTurnAnswer(unreadable, idle, context), { kind: 'unresolved', record: undefined });
   // The wait itself faults without a cancellation: unknown, never a failure receipt.
   const brokenWait = { wait: fault, status: fault, abort: fault };
-  assert.equal((await TaskLifecycle.waitForAnswer(brokenWait, { waitForIdle: () => new Promise(() => {}) }, context)).kind,
+  assert.equal((await waitForTurnAnswer(brokenWait, { waitForIdle: () => new Promise(() => {}) }, context)).kind,
     'unresolved');
   // The caller's own cancellation still propagates, even if the underlying calls would resolve.
   const cancelled = Object.create(context, { abortSignal: { value: AbortSignal.abort() } });
-  await assert.rejects(TaskLifecycle.waitForAnswer(brokenWait, { waitForIdle: () => new Promise(() => {}) }, cancelled),
+  await assert.rejects(waitForTurnAnswer(brokenWait, { waitForIdle: () => new Promise(() => {}) }, cancelled),
     { name: 'AbortError' });
   const answered = { type: 'input', id: 1, status: 'answered', answerEntryId: 2 };
   await assert.rejects(
-    TaskLifecycle.waitForAnswer({ wait: async () => answered, status: async () => answered, abort: async () => 'already_placed' }, idle, cancelled),
+    waitForTurnAnswer({ wait: async () => answered, status: async () => answered, abort: async () => 'already_placed' }, idle, cancelled),
     { name: 'AbortError' },
   );
 });
@@ -1517,7 +1517,7 @@ test('a cancelled worker whose report startup suppressed keeps evictable suppres
     assert.ok(live.conversationId !== null);
     // Startup recovery recorded this exact run as interrupted before cancelling it.
     await store.gateway.harness.commit(async (tx) => {
-      InterruptionReports.add(await tx.doc(InterruptedRunReportsDoc), {
+      addInterruptedRunReport(await tx.doc(InterruptedRunReportsDoc), {
         runTaskId: live.taskId, targetConversationId: live.conversationId, recordedAtMs: 0,
       });
       return undefined;

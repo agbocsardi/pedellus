@@ -103,7 +103,7 @@ import { DIGEST_RUN_LIMITS_DEFAULT, type DigestRunLimits } from "./history/diges
 import { createMemoryDigest, createMemoryDigestScopeExtension, memoryDigestCurationTools, type MemoryDigest } from "./history/memory-digest.js";
 import { createEpisodeSummaryPass, openHistoryHost, type HistoryHost, type HistoryHostParts } from "./runtime/history-host.js";
 import { runStoreSqlQuery } from "./history/sql-query.js";
-import { TaskLifecycle } from "./tasks/background.js";
+import { assistantEntryText } from "./transcript.js";
 import {
   CODING_TOOL_NAMES,
   ConfigToolCaptureDoc,
@@ -720,7 +720,7 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
             if (root !== undefined && !registry.workerRootInUse(root)) workerEnvironments.release(root, cleanupContext);
           });
           if (settlement.status !== "ok" || settlement.answerEntryId === null) return { result: null, error: settlement.error };
-          const body = TaskLifecycle.assistantText(await tx.entry(AssistantEntry, settlement.answerEntryId as EntryId)).trim();
+          const body = assistantEntryText(await tx.entry(AssistantEntry, settlement.answerEntryId as EntryId)).trim();
           return { result: body === "" ? null : body, error: null };
         },
         // Called by the foundation only after the prepared target is durable.

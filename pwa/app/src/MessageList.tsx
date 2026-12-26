@@ -7,7 +7,7 @@ import { clock, isRunning, presence } from "./chat-shared";
 import type { Connection } from "./conn";
 import { LoginCard } from "./LoginCard";
 import {
-  MAIN_THREAD, ContentProtocol,
+  MAIN_THREAD, parseWire,
   type DurableEvent, type MessageEvent, type ThreadInfo, type ThreadOrigin,
 } from "./protocol";
 import { QuestionCard } from "./Question";
@@ -242,7 +242,7 @@ function EventRow({ ev, text, partial, store, conn, thread, last, forks, onActio
   const body = text ?? ev.text;
   const copyText = ev.role === "assistant" ? withoutSpeechTags(body) : body;
   // Stored events come from IndexedDB too; render only well-formed steps.
-  const steps = ev.role === "assistant" ? ContentProtocol.parseActivitySteps(ev.steps) : [];
+  const steps = ev.role === "assistant" ? parseWire("activity-steps", ev.steps) : [];
   const incomplete = partial ? <span className="msg-partial">Incomplete</span> : null;
   const outgoing = ev.key ? store.outgoing(ev.thread, ev.key) : undefined;
   const spentFiles = outgoing?.state === "failed" && !!outgoing.attachments?.length && store.hasEcho(ev.thread, ev.key!);

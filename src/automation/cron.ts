@@ -55,7 +55,8 @@ import {
   readOneOffQueue,
   type CronOneOffQueueEntry,
 } from "./cron-conversations.js";
-import { TaskLifecycle, type ConversationCommitter } from "../tasks/background.js";
+import { assistantEntryText } from "../transcript.js";
+import { waitForTurnAnswer, type ConversationCommitter } from "../background.js";
 import {
   CRON_MCP_REVOKED,
   CRON_SHELL_REVOKED,
@@ -112,6 +113,14 @@ import {
   type ShellGatePurpose,
   type ShellGateRequest,
 } from "./cron-types.js";
+const terminalCompleted = <S, R>(result: R): NextTaskState<S, R> =>
+  ({ status: "terminal", outcome: { status: "completed", result } });
+const terminalAborted = <S, R>(result: R, reason: string): NextTaskState<S, R> =>
+  ({ status: "terminal", outcome: { status: "aborted", reason, result } });
+const terminalFailed = <S, R>(result: R, message: string): NextTaskState<S, R> =>
+  ({ status: "terminal", outcome: { status: "failed", error: { message }, result } });
+
+
 export { CRON_GATE_FAILURE_CLASSES } from "./cron-types.js";
 export type {
   ClassifyGateOutcome,
@@ -1136,7 +1145,7 @@ const CRON_FAILURE_MARKER = "[FAILED]";
 export const CRON_QUIET_MARKER = "[QUIET]";
 const CRON_QUIET_PREFIX = /^\[QUIET\](?:$|\s|[:.](?:$|\s)|[–—])/;
 function firstLineIs(entry: { readonly model?: readonly unknown[] } | undefined, marker: string): boolean {
-  return TaskLifecycle.assistantText(entry).trimStart().split(/\r?\n/, 1)[0]!.trim() === marker;
+  return assistantEntryText(entry).trimStart().split(/\r?\n/, 1)[0]!.trim() === marker;
 }
 /**
  * Whether `text` begins with an unambiguous leading `[QUIET]` marker. Rejects attached word/token
@@ -1150,7 +1159,7 @@ export function isCronQuietAnswer(text: string): boolean {
 const reportsFailure = (entry: { readonly model?: readonly unknown[] } | undefined): boolean =>
   firstLineIs(entry, CRON_FAILURE_MARKER);
 const choosesQuiet = (entry: { readonly model?: readonly unknown[] } | undefined): boolean =>
-  isCronQuietAnswer(TaskLifecycle.assistantText(entry));
+  isCronQuietAnswer(assistantEntryText(entry));
 function outcomeOf(record: SubmissionRecord): WaitSettlement {
   if (record.status === "done" && record.type === "input") {
     return { status: "ok", error: null, answerEntryId: record.answer };
@@ -1201,7 +1210,7 @@ async function chatIdleForOccurrence(
 async function waitForAnswer(
   submission: Submission, conversation: ConversationHandle, context: Context,
 ): Promise<WaitSettlement> {
-  const wait = await TaskLifecycle.waitForAnswer(submission, conversation, context);
+  const wait = await waitForTurnAnswer(submission, conversation, context);
   if (wait.kind === "settled") return outcomeOf(wait.record);
   if (wait.kind === "unresolved") {
     return {
@@ -1405,28 +1414,28 @@ function runFence(
 ): RunFence {
   if (found === undefined) {
     return {
-      rejected: TaskLifecycle.failed<CronRunCheckpoint, CronRunResult>(
+      rejected: terminalFailed<CronRunCheckpoint, CronRunResult>(
         runResult(input, "missing", "cron job record is missing"), "cron job record is missing",
       ),
     };
   }
   if (found.generation !== input.generation) {
     return {
-      rejected: TaskLifecycle.aborted<CronRunCheckpoint, CronRunResult>(
+      rejected: terminalAborted<CronRunCheckpoint, CronRunResult>(
         runResult(input, "superseded", "job generation changed"), "superseded",
       ),
     };
   }
   if (found.cancelledAtMs !== null) {
     return {
-      rejected: TaskLifecycle.aborted<CronRunCheckpoint, CronRunResult>(
+      rejected: terminalAborted<CronRunCheckpoint, CronRunResult>(
         runResult(input, "cancelled", "cancelled before execution"), "cancelled",
       ),
     };
   }
   if (found.executionTaskId !== taskId) {
     return {
-      rejected: TaskLifecycle.aborted<CronRunCheckpoint, CronRunResult>(
+      rejected: terminalAborted<CronRunCheckpoint, CronRunResult>(
         runResult(input, "superseded", "job is owned by another execution"), "superseded",
       ),
     };
@@ -1730,7 +1739,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
           const input = parseOccurrenceInput(running.input);
           if (input === undefined) {
             await runtime.commit(
-              () => TaskLifecycle.failed<CronRunCheckpoint, CronRunResult>(
+              () => terminalFailed<CronRunCheckpoint, CronRunResult>(
                 runResult(zeroInput, "missing", "task input is invalid"), "task input is invalid",
               ),
               context,
@@ -1858,7 +1867,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
                 recordedAtMs: finishedAtMs,
                 error: refused,
               };
-              return TaskLifecycle.completed<CronRunCheckpoint, CronRunResult>(
+              return terminalCompleted<CronRunCheckpoint, CronRunResult>(
                 runResult(input, "error", refused),
               );
             }
@@ -1923,7 +1932,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
           const targetConversationId = running.state.checkpoint.targetConversationId;
           if (input === undefined || targetConversationId === null) {
             await runtime.commit(
-              () => TaskLifecycle.failed<CronRunCheckpoint, CronRunResult>(
+              () => terminalFailed<CronRunCheckpoint, CronRunResult>(
                 runResult(input ?? zeroInput, "missing", "run checkpoint is invalid"),
                 "run checkpoint is invalid",
               ),
@@ -2432,7 +2441,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
               job === undefined ? null : copyJob(job), parsed ?? zeroInput, null, context,
             );
           }
-          return TaskLifecycle.aborted<CronRunCheckpoint, CronRunResult>(
+          return terminalAborted<CronRunCheckpoint, CronRunResult>(
             runResult(input, "cancelled", "cancelled"), "cancelled",
           );
         }, context);
@@ -2450,7 +2459,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
           const input = parseOccurrenceInput(running.input);
           if (input === undefined) {
             await runtime.commit(
-              () => TaskLifecycle.failed<CronTimerCheckpoint, CronTimerResult>(
+              () => terminalFailed<CronTimerCheckpoint, CronTimerResult>(
                 timerResult(zeroInput, "missing", "task input is invalid"),
                 "task input is invalid",
               ),
@@ -2469,7 +2478,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
           if (input.scheduledAtMs < 0 || input.scheduledAtMs > MAX_DATE_MS) {
             const reason = "the persisted timer deadline is not a representable time";
             await runtime.commit(
-              () => TaskLifecycle.failed<CronTimerCheckpoint, CronTimerResult>(
+              () => terminalFailed<CronTimerCheckpoint, CronTimerResult>(
                 timerResult(input, "missing", reason),
                 reason,
               ),
@@ -2494,23 +2503,23 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
             const doc = await tx.doc(CronJobsDoc, running.conversationId);
             const job = doc.jobs.find((candidate) => candidate.id === input.jobId);
             if (job === undefined) {
-              return TaskLifecycle.failed<CronTimerCheckpoint, CronTimerResult>(
+              return terminalFailed<CronTimerCheckpoint, CronTimerResult>(
                 timerResult(input, "missing", "cron job record is missing"),
                 "cron job record is missing",
               );
             }
             if (job.generation !== input.generation) {
-              return TaskLifecycle.aborted<CronTimerCheckpoint, CronTimerResult>(
+              return terminalAborted<CronTimerCheckpoint, CronTimerResult>(
                 timerResult(input, "superseded", "job generation changed"), "superseded",
               );
             }
             if (job.cancelledAtMs !== null) {
-              return TaskLifecycle.aborted<CronTimerCheckpoint, CronTimerResult>(
+              return terminalAborted<CronTimerCheckpoint, CronTimerResult>(
                 timerResult(input, "cancelled", "cancelled before the slot fired"), "cancelled",
               );
             }
             if (job.timerTaskId !== running.id) {
-              return TaskLifecycle.aborted<CronTimerCheckpoint, CronTimerResult>(
+              return terminalAborted<CronTimerCheckpoint, CronTimerResult>(
                 timerResult(input, "superseded", "job is owned by another timer"), "superseded",
               );
             }
@@ -2522,7 +2531,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
               || (job.maxFires !== undefined && (job.firesCount ?? 0) >= job.maxFires)) {
               job.timerTaskId = null;
               if (job.disarmedReason == null) job.disarmedReason = "max_fires";
-              return TaskLifecycle.aborted<CronTimerCheckpoint, CronTimerResult>(
+              return terminalAborted<CronTimerCheckpoint, CronTimerResult>(
                 timerResult(input, "superseded", "watch already disarmed"), "superseded",
               );
             }
@@ -2545,7 +2554,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
                   reason: "previous occurrence is still active at expiry",
                   executionTaskId: job.executionTaskId,
                 };
-                return TaskLifecycle.completed<CronTimerCheckpoint, CronTimerResult>(
+                return terminalCompleted<CronTimerCheckpoint, CronTimerResult>(
                   timerResult(input, "skipped", "previous occurrence is still active at expiry"),
                 );
               }
@@ -2569,7 +2578,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
                   context, watchOrigin,
                 );
               }
-              return TaskLifecycle.completed<CronTimerCheckpoint, CronTimerResult>(
+              return terminalCompleted<CronTimerCheckpoint, CronTimerResult>(
                 timerResult(input, "expired", "watch expired"),
               );
             }
@@ -2612,7 +2621,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
                 );
 
             const reason = busy ? "previous occurrence is still active" : null;
-            return TaskLifecycle.completed<CronTimerCheckpoint, CronTimerResult>(
+            return terminalCompleted<CronTimerCheckpoint, CronTimerResult>(
               timerResult(input, busy ? "skipped" : "admitted", reason),
             );
           }, context);
@@ -2622,7 +2631,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
       abort: async (running, runtime, context) => {
         const input = parseOccurrenceInput(running.input) ?? zeroInput;
         await runtime.commit(
-          () => TaskLifecycle.aborted<CronTimerCheckpoint, CronTimerResult>(
+          () => terminalAborted<CronTimerCheckpoint, CronTimerResult>(
             timerResult(input, "cancelled", "cancelled"), "cancelled",
           ),
           context,
@@ -2647,7 +2656,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
       const job = doc.jobs.find((candidate) => candidate.id === input.jobId);
       if (job === undefined) {
         await retireTarget(tx, conversationId, targetConversationId, null, input, null, context);
-        return TaskLifecycle.failed<CronRunCheckpoint, CronRunResult>(
+        return terminalFailed<CronRunCheckpoint, CronRunResult>(
           runResult(input, "missing", "cron job record is missing"), "cron job record is missing",
         );
       }
@@ -2655,19 +2664,19 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
       // still retires its already-prepared target in this same commit.
       if (job.generation !== input.generation) {
         await retireTarget(tx, conversationId, targetConversationId, copyJob(job), input, null, context);
-        return TaskLifecycle.aborted<CronRunCheckpoint, CronRunResult>(
+        return terminalAborted<CronRunCheckpoint, CronRunResult>(
           runResult(input, "superseded", "job generation changed"), "superseded",
         );
       }
       if (job.cancelledAtMs !== null) {
         await retireTarget(tx, conversationId, targetConversationId, copyJob(job), input, null, context);
-        return TaskLifecycle.aborted<CronRunCheckpoint, CronRunResult>(
+        return terminalAborted<CronRunCheckpoint, CronRunResult>(
           runResult(input, "cancelled", "cancelled before the run finished"), "cancelled",
         );
       }
       if (job.executionTaskId !== taskId) {
         await retireTarget(tx, conversationId, targetConversationId, copyJob(job), input, null, context);
-        return TaskLifecycle.aborted<CronRunCheckpoint, CronRunResult>(
+        return terminalAborted<CronRunCheckpoint, CronRunResult>(
           runResult(input, "superseded", "job is owned by another execution"), "superseded",
         );
       }
@@ -2787,7 +2796,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
         context,
         origin,
       );
-      return TaskLifecycle.completed<CronRunCheckpoint, CronRunResult>(
+      return terminalCompleted<CronRunCheckpoint, CronRunResult>(
         runResult(
           input,
           settlement.status === "ok" ? "ok" : settlement.status === "unknown" ? "unknown" : "error",
@@ -2816,7 +2825,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
           const input = parseTriageInput(running.input);
           if (input === undefined) {
             await runtime.commit(
-              () => TaskLifecycle.failed<CronTriageCheckpoint, CronTriageResult>(
+              () => terminalFailed<CronTriageCheckpoint, CronTriageResult>(
                 { triageId: "", outcome: "error", error: "triage task input is invalid" },
                 "triage task input is invalid",
               ),
@@ -2871,7 +2880,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
                 const entry = answerEntryId === null
                   ? undefined
                   : await tx.entry(AssistantEntry, answerEntryId);
-                const body = TaskLifecycle.assistantText(entry).trim();
+                const body = assistantEntryText(entry).trim();
                 if (entry === undefined || reportsFailure(entry) || body === "" || body === "[SILENT]") {
                   resolvedMode = "fallback";
                   resolvedReason = entry !== undefined && reportsFailure(entry)
@@ -2922,7 +2931,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
                 } else if (doc.activeTriageTaskId === running.id) {
                   doc.activeTriageTaskId = null;
                 }
-                return TaskLifecycle.completed<CronTriageCheckpoint, CronTriageResult>({
+                return terminalCompleted<CronTriageCheckpoint, CronTriageResult>({
                   triageId: input.triageId,
                   outcome: "delivered",
                   error: null,
@@ -2956,7 +2965,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
                   );
                 }
               }
-              return TaskLifecycle.completed<CronTriageCheckpoint, CronTriageResult>({
+              return terminalCompleted<CronTriageCheckpoint, CronTriageResult>({
                 triageId: input.triageId,
                 outcome: resolvedMode === "unknown" ? "error" : "fallback",
                 error: resolvedReason,
@@ -3020,7 +3029,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
             await runtime.commit(async (tx) => {
               const doc = await tx.doc(CronJobsDoc, originConversationId);
               if (doc.activeTriageTaskId === running.id) doc.activeTriageTaskId = null;
-              return TaskLifecycle.completed<CronTriageCheckpoint, CronTriageResult>({
+              return terminalCompleted<CronTriageCheckpoint, CronTriageResult>({
                 triageId: input.triageId,
                 outcome: "skipped",
                 error: null,
@@ -3118,7 +3127,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
               if (livePending.length === 0) {
                 if (doc.activeTriageTaskId === running.id) doc.activeTriageTaskId = null;
                 skipped = true;
-                return TaskLifecycle.completed<CronTriageCheckpoint, CronTriageResult>({
+                return terminalCompleted<CronTriageCheckpoint, CronTriageResult>({
                   triageId: input.triageId,
                   outcome: "skipped",
                   error: null,
@@ -3193,7 +3202,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
         await runtime.commit(async (tx) => {
           const doc = await tx.doc(CronJobsDoc, running.conversationId);
           if (doc.activeTriageTaskId === running.id) doc.activeTriageTaskId = null;
-          return TaskLifecycle.aborted<CronTriageCheckpoint, CronTriageResult>(
+          return terminalAborted<CronTriageCheckpoint, CronTriageResult>(
             { triageId: input?.triageId ?? "", outcome: "error", error: "cancelled" },
             "cancelled",
           );
@@ -3226,25 +3235,25 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
       const job = doc.jobs.find((candidate) => candidate.id === input.jobId);
       if (job === undefined) {
         await retireTarget(tx, conversationId, targetConversationId, null, input, null, context);
-        return TaskLifecycle.failed<CronRunCheckpoint, CronRunResult>(
+        return terminalFailed<CronRunCheckpoint, CronRunResult>(
           runResult(input, "missing", "cron job record is missing"), "cron job record is missing",
         );
       }
       if (job.generation !== input.generation) {
         await retireTarget(tx, conversationId, targetConversationId, copyJob(job), input, null, context);
-        return TaskLifecycle.aborted<CronRunCheckpoint, CronRunResult>(
+        return terminalAborted<CronRunCheckpoint, CronRunResult>(
           runResult(input, "superseded", "job generation changed"), "superseded",
         );
       }
       if (job.cancelledAtMs !== null) {
         await retireTarget(tx, conversationId, targetConversationId, copyJob(job), input, null, context);
-        return TaskLifecycle.aborted<CronRunCheckpoint, CronRunResult>(
+        return terminalAborted<CronRunCheckpoint, CronRunResult>(
           runResult(input, "cancelled", "cancelled before the run finished"), "cancelled",
         );
       }
       if (job.executionTaskId !== taskId) {
         await retireTarget(tx, conversationId, targetConversationId, copyJob(job), input, null, context);
-        return TaskLifecycle.aborted<CronRunCheckpoint, CronRunResult>(
+        return terminalAborted<CronRunCheckpoint, CronRunResult>(
           runResult(input, "superseded", "job is owned by another execution"), "superseded",
         );
       }
@@ -3312,7 +3321,7 @@ export function createCronFoundation(options: CronFoundationOptions): CronFounda
         context,
         null,
       );
-      return TaskLifecycle.completed<CronRunCheckpoint, CronRunResult>(
+      return terminalCompleted<CronRunCheckpoint, CronRunResult>(
         runResult(input, "error", sanitizedError),
       );
     }, context);

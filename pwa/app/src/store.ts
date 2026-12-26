@@ -5,7 +5,7 @@ import {
   type ViewMark,
 } from "./db";
 import {
-  MAIN_THREAD, ThreadProtocol,
+  MAIN_THREAD, parseWire,
   type ActivityEvent, type CommandInfo, type DurableEvent, type LoginEvent, type ModelEvent, type ModelFailureReason, type PresetInfo,
   type Reaction, type StatusEvent, type ThreadId, type ThreadInfo, type ThreadOrigin,
 } from "./protocol";
@@ -272,7 +272,7 @@ export class Store {
     for (const raw of snap.events) {
       const stored = raw !== null && typeof raw === "object" ? raw as Record<string, unknown> : {};
       const legacy = stored.thread === undefined;
-      const ev = ThreadProtocol.parseEvent({ ...stored, type: "event", thread: stored.thread ?? MAIN_THREAD });
+      const ev = parseWire("durable-event", { ...stored, type: "event", thread: stored.thread ?? MAIN_THREAD });
       if (!ev) continue;
       this.cursor = ev.cursor;
       this.seenCursors.add(ev.cursor);
@@ -1109,7 +1109,7 @@ export class Store {
     for (const raw of records) {
       if (!raw || typeof raw !== "object") continue;
       const stored = raw as Record<string, unknown>;
-      const ev = ThreadProtocol.parseEvent({ ...stored, type: "event", thread: stored.thread ?? MAIN_THREAD });
+      const ev = parseWire("durable-event", { ...stored, type: "event", thread: stored.thread ?? MAIN_THREAD });
       if (ev?.event === "message" && ev.role === "user" && ev.thread === thread && ev.key === key) {
         return true;
       }

@@ -45,7 +45,7 @@ import {
   type AskOptionId,
   type AskQuestionView,
 } from "../questions/index.js";
-import { InterruptionNotices } from "../tasks/interruption.js";
+import { isTurnInterruptionNotice } from "../recovery/index.js";
 import { CRON_OPERATOR_LIMITS } from "../automation/operator-types.js";
 import { CronOperatorInputError, type CronOperator } from "../automation/operator.js";
 import { CRON_INSPECT_LIMITS, CRON_INSPECT_SECTIONS, type CronInspectSection } from "../automation/cron-inspect.js";
@@ -1161,7 +1161,7 @@ class LocalConnection {
       return [];
     }
     return records
-      .filter((record) => record.status === "pending" && InterruptionNotices.isNotice(record)
+      .filter((record) => record.status === "pending" && isTurnInterruptionNotice(record)
         && typeof record.text === "string" && record.text.trim() !== "")
       .slice(0, LOCAL_PROTOCOL_LIMITS.maxNoticeIds)
       .map((record) => ({ id: record.id, text: record.text }));
@@ -1173,7 +1173,7 @@ class LocalConnection {
     const sessionKey = this.sessionKey;
     if (outbox === undefined || sessionKey === undefined) return;
     for (const id of ids) {
-      if (!InterruptionNotices.isNotice({ id })) continue;
+      if (!isTurnInterruptionNotice({ id })) continue;
       try {
         await outbox.update(sessionKey, id, (entry) => {
           if (entry.status !== "pending") return;

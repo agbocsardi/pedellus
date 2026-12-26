@@ -62,6 +62,15 @@ export function modelMessages(model: unknown): readonly unknown[] {
   return Array.isArray(model) ? model : [];
 }
 
+/** The visible text of an entry's first model message (an assistant answer), joined without separators. */
+export function assistantEntryText(entry: { readonly model?: readonly unknown[] } | undefined): string {
+  const message = entry?.model?.[0];
+  if (!isRecord(message) || !Array.isArray(message.content)) return "";
+  return message.content
+    .flatMap((part) => (isRecord(part) && part.type === "text" && typeof part.text === "string" ? [part.text] : []))
+    .join("");
+}
+
 /**
  * Message text: a string content as is, otherwise the `text` blocks joined by `\n`, keeping empty
  * text blocks so separators stay in stored offset spaces. Undefined when content is neither a string

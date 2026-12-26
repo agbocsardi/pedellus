@@ -14,10 +14,10 @@ const { openGateway } = await import(pathToFileURL(`${pkg}/dist/runtime.js`).hre
 const { listPreparedContextBlocks, cancelPreparedContextBlock } = await import(
   pathToFileURL(`${pkg}/dist/recovery/index.js`).href
 );
-const { PreparedDispatch } = await import(pathToFileURL(`${pkg}/dist/tasks/prepared.js`).href);
+const { preparedResponseEvidence } = await import(pathToFileURL(`${pkg}/dist/recovery/index.js`).href);
 const { CronDeliveriesDoc } = await import(pathToFileURL(`${pkg}/dist/automation/cron-delivery.js`).href);
 const { TurnInterruptionMarksDoc, TURN_INTERRUPTION_NOTICE, BACKGROUND_INTERRUPTION_NOTICE, InterruptedRunReportsDoc } = await import(
-  pathToFileURL(`${pkg}/dist/tasks/interruption.js`).href
+  pathToFileURL(`${pkg}/dist/recovery/index.js`).href
 );
 const { WorkerRecordsDoc } = await import(
   pathToFileURL(`${pkg}/dist/workers/worker-task.js`).href
@@ -812,7 +812,7 @@ test("owner recovery cancels a prepared compaction without resummarizing stale c
 test("unreadable live state is not evidence that a request was never dispatched", () => {
   const replay = { id: 1, kind: "pi.generation", phase: "request", attempt: 1 };
   for (const live of [null, [], "unreadable", 1]) {
-    assert.throws(() => PreparedDispatch.responseEvidence(replay, live), /Cannot safely inspect/);
+    assert.throws(() => preparedResponseEvidence(replay, live), /Cannot safely inspect/);
   }
 });
 
