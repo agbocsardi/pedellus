@@ -506,15 +506,16 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
   const classifierCoversBash = toolClassifierEnabled && toolClassifierCoversBash(config.toolClassifier);
   // Interactive foreground chats and owner-spawned workers execute shell commands directly like
   // Pi (no broad `DEFAULT_SHELL_DENY_PATTERNS`), while keeping `protectedRoots` (`dataDir`),
-  // `restrictToWorkspace`, `inheritEnv: false`, and timeout caps. Only opt-in `scope: "all"`
-  // with `bash` excluded retains `DEFAULT_SHELL_DENY_PATTERNS` on foreground/worker shells.
-  const interactiveDisableDeny = !(toolClassifierEnabled && toolClassifierScope === "all" && !classifierCoversBash);
+  // `restrictToWorkspace`, `inheritEnv: false`, and timeout caps. If `toolClassifier` is enabled
+  // with `bash` explicitly excluded via `excludeTools`, keep `DEFAULT_SHELL_DENY_PATTERNS` active
+  // so classified/tainted turns never leave `bash` unguarded.
+  const interactiveDisableDeny = !(toolClassifierEnabled && !classifierCoversBash);
   const interactiveEnvironmentOptions = {
     ...baseEnvironmentOptions,
     ...(interactiveDisableDeny ? { disableDefaultShellDenyPatterns: true } : {}),
   } as const;
-  // Unattended scheduled runs and direct cron shell commands always retain either the classifier
-  // covering `bash` or `DEFAULT_SHELL_DENY_PATTERNS`.
+  // Unattended scheduled model runs always retain either the classifier covering `bash` or
+  // `DEFAULT_SHELL_DENY_PATTERNS`.
   const scheduledEnvironmentOptions = {
     ...baseEnvironmentOptions,
     ...(classifierCoversBash ? { disableDefaultShellDenyPatterns: true } : {}),
@@ -535,6 +536,18 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
         restrictToWorkspace: config.restrictToWorkspace !== false,
         protectedRoots: [canonicalDataDir],
         ...scheduledEnvironmentOptions,
+      })
+    : undefined;
+  // Direct cron shell commands (`intent: "command"` / `check`) run via `env.exec()` outside
+  // `ToolTask` and never pass through `toolClassifier` at execution time, so they always keep
+  // `DEFAULT_SHELL_DENY_PATTERNS` active.
+  const cronCommandEnvironments: ToolEnvironments | undefined = toolsEnabled
+    ? createToolEnvironments({
+        workspaceRoot: workspace,
+        allowedRoots: extraRoots,
+        restrictToWorkspace: config.restrictToWorkspace !== false,
+        protectedRoots: [canonicalDataDir],
+        ...baseEnvironmentOptions,
       })
     : undefined;
   // A worktree worker's declared cwd and filesystem guard are its own checkout; that root is never
@@ -683,7 +696,7 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
         thinkingLevel: modelHost.pinnedThinkingLevel(entry.choice.native, entry.thinkingLevel ?? "off", "default"),
       };
     },
-    ...(scheduledEnvironments === undefined ? {} : { toolEnvironments: scheduledEnvironments }),
+    ...(cronCommandEnvironments === undefined ? {} : { toolEnvironments: cronCommandEnvironments }),
     mcp: () => mcpRef.current,
     authorizeShellOrigin,
     ...(classifierGrant === undefined ? {} : {
@@ -896,6 +909,7 @@ async function buildCapabilities(config: PortConfig, context: Context, options: 
     // Tool sandboxes and the derived background work that captures them.
     toolEnvironments,
     scheduledEnvironments,
+    cronCommandEnvironments,
     workerEnvironments,
     environmentFor,
     cronHost,
@@ -972,7 +986,7 @@ async function teardownRuntime(
   const { mcpElicitationRef, historyParts } = runtime;
   const {
     codeModeRef, mcpRef, acpMcpRef, mcpAdminRef, memoryServiceRef,
-    toolEnvironments, scheduledEnvironments, workerEnvironments,
+    toolEnvironments, scheduledEnvironments, cronCommandEnvironments, workerEnvironments,
   } = capabilities;
   // Snapshot the two handles an open assigns: nothing after this point reopens them.
   const harness = runtime.harness;
@@ -1009,6 +1023,7 @@ async function teardownRuntime(
   memoryServiceRef.current = undefined;
   await close(() => historyParts.historyIndex?.close());
   await workerEnvironments.closeAll(close, cleanup);
+  await close(() => cronCommandEnvironments?.close(cleanup));
   await close(() => scheduledEnvironments?.close(cleanup));
   await close(() => toolEnvironments?.close(cleanup));
   await close(() => runtime.releaseLock());

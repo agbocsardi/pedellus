@@ -12,10 +12,10 @@ workspace import/admission, daemon, launch-intent or workspace lifecycle.
 
 `src/execution/policy.ts` is the shared execution policy for both: the ported
 shell deny patterns (`DEFAULT_SHELL_DENY_PATTERNS`, omitted on interactive
-foreground chats and owner-spawned workers unless `toolClassifier.scope` is
-`"all"` with `bash` excluded, and retained on unattended scheduled/cron shells
-whenever `toolClassifier` is disabled or excludes `bash`), the environment
-allowlist, the Python timeout rules, shell command/allowlist/path filtering,
+foreground chats and owner-spawned workers unless `toolClassifier` is enabled
+with `bash` excluded, retained on unattended `scheduledRun` model turns when
+`toolClassifier` is disabled or excludes `bash`, and always retained on direct
+cron `command`/`check` shells), the environment allowlist, the Python timeout rules, shell command/allowlist/path filtering,
 and the filesystem containment check. `protectedRoots` (`dataDir`),
 `restrictToWorkspace`, `extraAllowedDirs`, the environment allowlist and
 timeout caps remain strictly enforced whether `DEFAULT_SHELL_DENY_PATTERNS` is

@@ -135,7 +135,7 @@ const READ_ONLY_TOOLS = new Set<string>([
   APP_TOOL_NAME,
   TELEGRAM_TOOL_NAME,
   EMAIL_TOOL_NAME,
-  // Bounded background delegation; every mutating call inside a worker still hits this classifier hook.
+  // Bounded background delegation (non-exempt on untrusted-trigger turns; inner calls classified under `scope: "all"`).
   WORKER_TOOL_NAME,
 ]);
 
@@ -673,14 +673,14 @@ async function isUntrustedTriggeredTurn(api: HookApi, context: Context): Promise
     while (scanned < ARGUMENT_LIMITS.recentMessagesScanMax) {
       const pageLimit = Math.min(ARGUMENT_LIMITS.recentMessagesScan, ARGUMENT_LIMITS.recentMessagesScanMax - scanned);
       const page = await api.entries({ order: "descending" }, pageLimit, cursor, context);
-      if (page.items.length === 0) return false;
+      if (page.items.length === 0) return true;
       scanned += page.items.length;
       for (const entry of page.items) {
         if (!TURN_TRIGGER_ENTRY_KINDS.has(entry.kind)) continue;
         if (entry.kind === EMAIL_INBOUND_ENTRY_KIND || entry.kind === CRON_INPUT_ENTRY_KIND) return true;
         return readEmailInboundOwnerNote(entry.data).isInboundEmail;
       }
-      if (page.next === undefined) return false;
+      if (page.next === undefined) return true;
       cursor = page.next;
     }
     // Reached scan cap without finding the triggering entry: fail closed.

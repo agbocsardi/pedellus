@@ -406,14 +406,16 @@ unauthorized calls are still rejected before spending a classifier request.
   `codemode.timeoutSeconds`. In direct foreground/worker scopes under
   `scope: "unattended"`, both outer and nested calls run directly.
 - **Shell policy interaction**: Foreground chats and owner-spawned workers
-  always omit `DEFAULT_SHELL_DENY_PATTERNS` (matching Pi's direct shell
-  baseline), except when `toolClassifier.scope` is `"all"` and `"bash"` is
-  listed in `toolClassifier.excludeTools`. Unattended scheduled runs and direct
-  cron shell commands always retain either `toolClassifier` covering `bash` or
-  `DEFAULT_SHELL_DENY_PATTERNS`. `protectedRoots` (`dataDir`),
-  `restrictToWorkspace`, `extraAllowedDirs`, the shell environment allowlist,
-  timeout caps, and any explicit `denyPatterns` remain strictly enforced across
-  every scope.
+  omit `DEFAULT_SHELL_DENY_PATTERNS` (matching Pi's direct shell baseline),
+  except when `toolClassifier` is enabled with `"bash"` explicitly listed in
+  `toolClassifier.excludeTools` (so classified/tainted turns never leave `bash`
+  unguarded). Unattended `scheduledRun` model turns retain either
+  `toolClassifier` covering `bash` or `DEFAULT_SHELL_DENY_PATTERNS`, and direct
+  cron shell commands (`intent: "command"` / `check`, which run outside
+  `ToolTask`) always retain `DEFAULT_SHELL_DENY_PATTERNS`. `protectedRoots`
+  (`dataDir`), `restrictToWorkspace`, `extraAllowedDirs`, the shell environment
+  allowlist, timeout caps, and any explicit `denyPatterns` remain strictly
+  enforced across every scope.
 
 ## Non-claims and remaining gaps
 

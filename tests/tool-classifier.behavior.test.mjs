@@ -1514,3 +1514,70 @@ test("default scope 'unattended' skips Jev double-prompt on foreground external 
   assert.match(results.at(-1), /approved:ALLOW_ONCE:one/);
   assert.match(results.at(-1), /approved:ALLOW_ONCE:two/);
 });
+
+test("default scope 'unattended' keeps DEFAULT_SHELL_DENY_PATTERNS on direct cron command jobs and classifies foreground CRON_INPUT_ENTRY_KIND turns", async (t) => {
+  const { CRON_INPUT_ENTRY_KIND } = await import("../dist/types/entry-kinds.js");
+  const { CronJobsDoc } = await import("../dist/automation/cron.js");
+  const fx = await createFixture(t, {
+    config: {
+      cron: { enabled: true },
+      toolClassifier: { enabled: true }, // defaults to scope: "unattended"
+    },
+    classify: ({ state }) => {
+      if (state.tool === "bash") return verdictAnswer("reject", "destructive_delete");
+      return verdictAnswer("allow", "routine");
+    },
+  });
+  const cronVictim = join(fx.workspace, "cron-cmd-victim");
+  await mkdir(cronVictim);
+  await writeFile(join(cronVictim, "keep.txt"), "stay");
+
+  const gateway = await fx.open();
+  const chat = await gateway.conversationFor("cli:default", fx.context);
+
+  // 1. Direct cron command job (`intent: "command"`) must still hit DEFAULT_SHELL_DENY_PATTERNS
+  // even when toolClassifier is enabled under scope: "unattended".
+  fx.chat.setResponses([
+    () => toolCalls(fauxToolCall("cron", {
+      action: "add",
+      key: "direct-cmd-deny",
+      after_seconds: 1,
+      intent: "command",
+      command: "rm -rf ./cron-cmd-victim",
+    }, { id: "add-cmd" })),
+    () => fauxAssistantMessage("Scheduled direct command"),
+    () => fauxAssistantMessage("Triaged cron failure"),
+  ]);
+  assert.equal((await sendTurn(chat, fx.context, "Schedule direct command")).status, "done");
+  assert.equal(fx.calls.length, 0, "foreground cron add bypasses classifier under scope: unattended");
+
+  // Wait for the 1s direct command job to fire and settle.
+  const deadline = Date.now() + 8_000;
+  let outcomeStatus;
+  while (Date.now() < deadline) {
+    outcomeStatus = await chat.commit(async (tx) => {
+      const doc = await tx.doc(CronJobsDoc, chat.id);
+      const found = doc.jobs.find((entry) => entry.command === "rm -rf ./cron-cmd-victim" && entry.lastOutcome !== null);
+      return found?.lastOutcome?.status;
+    }, fx.context);
+    if (outcomeStatus !== undefined) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.equal(outcomeStatus, "error", "direct cron rm -rf must be blocked by shell deny filter");
+  assert.equal(existsSync(cronVictim), true, "cron-cmd-victim must not be deleted by direct cron command");
+
+  // 2. Foreground chat turn triggered by CRON_INPUT_ENTRY_KIND must be classified under scope: "unattended".
+  let cronInputResults = [];
+  fx.chat.setResponses([
+    () => toolCalls(fauxToolCall("bash", { command: "echo from-cron-input" }, { id: "ci-bash" })),
+    ({ messages }) => { cronInputResults = toolResultTexts(messages); return fauxAssistantMessage("Blocked"); },
+  ]);
+  const cronInputSub = await chat.submit({
+    type: "input",
+    content: "Scheduled foreground trigger",
+    entry: { kind: CRON_INPUT_ENTRY_KIND },
+  }, fx.context);
+  assert.equal((await cronInputSub.wait(fx.context)).status, "done");
+  assert.equal(fx.calls.length, 1, "CRON_INPUT_ENTRY_KIND turn in chat must be classified under scope: unattended");
+  assert.match(cronInputResults.at(-1), /Blocked by tool safety classifier/);
+});
