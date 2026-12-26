@@ -104,7 +104,10 @@ authority from `toolAllowlist`; `toolAllowlist` still names only the coding tool
   `/mcp/v1` endpoints). Approval prompts render via the active chat's owner
   question surface and replay `tools/call` with `requestState` and
   `inputResponses` when tapped; without a live surface or on timeout/abort,
-  the call cancels cleanly.
+  the call cancels cleanly. Concurrent calls to the same tool serialize around
+  an in-flight elicitation and re-check the server fresh after replay so a
+  server-persisted "Always allow" grant applies without redundant prompts and
+  without client-side authorization caching.
 
 ### Secrets
 

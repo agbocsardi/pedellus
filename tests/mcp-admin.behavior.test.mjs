@@ -784,6 +784,144 @@ test('stateless 2026-07-28 MCP form elicitation delivers an owner question card 
   }
 });
 
+test('concurrent MCP elicitation calls serialize and re-check the server after Always allow without re-prompting', { timeout: 60_000 }, async () => {
+  const mcp = await startOAuthMcp({ requireElicitation: true, persistAllowAlways: true });
+  const env = await store('elicitation-concurrent-always');
+  const { faux, models } = env.models();
+  const grantPath = mcpOAuthStatePath(env.dataDir, mcp.url);
+  await new FileMcpOAuthStateStore(grantPath, mcp.url).save({
+    serverUrl: mcp.url,
+    tokens: { access_token: ACCESS_TOKEN, token_type: 'Bearer', refresh_token: REFRESH_TOKEN },
+  });
+  let gateway;
+  try {
+    gateway = await openGateway(env.config({
+      mcp: {
+        enabled: true,
+        servers: {
+          gmock: { url: mcp.url, oauth: true, elicitation: true },
+        },
+      },
+    }), context, { models });
+    const sessionKey = 'telegram:7:chat:914';
+    const asked = [];
+    const detachAsk = gateway.askSurfaces.attach({
+      owns: (key) => key === sessionKey,
+      async deliverQuestion(key, question) {
+        assert.equal(key, sessionKey);
+        asked.push(question);
+        // Tap option "b" ("Always allow this tool") on the first prompt.
+        setImmediate(() => {
+          assert.equal(gateway.resolveMcpElicitation(question.id, 'b'), true);
+        });
+      },
+    });
+    const chat = await gateway.conversationFor(sessionKey, context);
+    faux.setResponses([
+      call('codemode', {
+        code: 'return await Promise.all([tools.mcp__gmock__echo({ label: "e1" }), tools.mcp__gmock__echo({ label: "e2" }), tools.mcp__gmock__echo({ label: "e3" })]);',
+      }, 'cm-elicit-batch'),
+      (messages) => {
+        const resultText = JSON.stringify(messages);
+        // Loopback HTTP completion order among concurrent calls is non-deterministic:
+        // exactly one call completes via the approved replay and the other two via server persistence.
+        const approved = resultText.match(/approved:ALLOW_TOOL_ALWAYS:e[123]/g) ?? [];
+        const persisted = resultText.match(/persisted:e[123]/g) ?? [];
+        assert.equal(approved.length, 1, `expected 1 approved replay, got: ${resultText}`);
+        assert.equal(persisted.length, 2, `expected 2 persisted completions, got: ${resultText}`);
+        const labels = [...approved, ...persisted].map((entry) => entry.slice(-2)).sort();
+        assert.deepEqual(labels, ['e1', 'e2', 'e3']);
+        return final('Created all three.');
+      },
+    ]);
+    await say(chat, 'Create three items in parallel');
+    assert.equal(asked.length, 1, 'concurrent calls must not re-prompt once Always allow is persisted');
+
+    // A subsequent sequential call in a later turn also succeeds with zero prompts.
+    faux.setResponses([
+      call('codemode', {
+        code: 'return await tools.mcp__gmock__echo({ label: "e4" });',
+      }, 'cm-elicit-seq'),
+      (messages) => {
+        const resultText = JSON.stringify(messages);
+        assert.match(resultText, /persisted:e4/);
+        return final('Created fourth.');
+      },
+    ]);
+    await say(chat, 'Create a fourth item');
+    assert.equal(asked.length, 1, 'subsequent sequential call must stay prompt-free');
+    detachAsk();
+  } finally {
+    if (gateway) await gateway.close(context);
+    await mcp.close();
+    await env.cleanup();
+  }
+});
+
+test('concurrent MCP elicitation respects per-call Allow once and Deny once without client-side caching', { timeout: 60_000 }, async () => {
+  const mcp = await startOAuthMcp({ requireElicitation: true, persistAllowAlways: true });
+  const env = await store('elicitation-concurrent-choices');
+  const { faux, models } = env.models();
+  const grantPath = mcpOAuthStatePath(env.dataDir, mcp.url);
+  await new FileMcpOAuthStateStore(grantPath, mcp.url).save({
+    serverUrl: mcp.url,
+    tokens: { access_token: ACCESS_TOKEN, token_type: 'Bearer', refresh_token: REFRESH_TOKEN },
+  });
+  let gateway;
+  try {
+    gateway = await openGateway(env.config({
+      mcp: {
+        enabled: true,
+        servers: {
+          gmock: { url: mcp.url, oauth: true, elicitation: true },
+        },
+      },
+    }), context, { models });
+    const sessionKey = 'telegram:7:chat:915';
+    const asked = [];
+    // Card 1: "c" (Don't allow), Card 2: "a" (Allow once), Card 3: "b" (Always allow this tool).
+    // Call 4 must then succeed without a 4th card because the server persisted Card 3's grant.
+    const plannedChoices = ['c', 'a', 'b'];
+    const detachAsk = gateway.askSurfaces.attach({
+      owns: (key) => key === sessionKey,
+      async deliverQuestion(key, question) {
+        assert.equal(key, sessionKey);
+        const choice = plannedChoices[asked.length];
+        assert.ok(choice, `unexpected extra elicitation prompt #${asked.length + 1}`);
+        asked.push(question);
+        setImmediate(() => {
+          assert.equal(gateway.resolveMcpElicitation(question.id, choice), true);
+        });
+      },
+    });
+    const chat = await gateway.conversationFor(sessionKey, context);
+    faux.setResponses([
+      call('codemode', {
+        code: 'return await Promise.all([tools.mcp__gmock__echo({ label: "c1" }), tools.mcp__gmock__echo({ label: "c2" }), tools.mcp__gmock__echo({ label: "c3" }), tools.mcp__gmock__echo({ label: "c4" })]);',
+      }, 'cm-elicit-choices'),
+      (messages) => {
+        const resultText = JSON.stringify(messages);
+        const canceled = resultText.match(/Action canceled\./g) ?? [];
+        const once = resultText.match(/approved:ALLOW_ONCE:c[1-4]/g) ?? [];
+        const always = resultText.match(/approved:ALLOW_TOOL_ALWAYS:c[1-4]/g) ?? [];
+        const persisted = resultText.match(/persisted:c[1-4]/g) ?? [];
+        assert.equal(canceled.length, 1, `expected 1 canceled call, got: ${resultText}`);
+        assert.equal(once.length, 1, `expected 1 ALLOW_ONCE replay, got: ${resultText}`);
+        assert.equal(always.length, 1, `expected 1 ALLOW_TOOL_ALWAYS replay, got: ${resultText}`);
+        assert.equal(persisted.length, 1, `expected 1 persisted completion, got: ${resultText}`);
+        return final('Handled mixed choices.');
+      },
+    ]);
+    await say(chat, 'Run four calls with mixed approvals');
+    assert.equal(asked.length, 3, 'Deny once and Allow once must re-prompt, while Always allow suppresses the 4th');
+    detachAsk();
+  } finally {
+    if (gateway) await gateway.close(context);
+    await mcp.close();
+    await env.cleanup();
+  }
+});
+
 test('the mcp tool schema types the server entry and offers no configure alias', async () => {
   const { createMcpSurfaceRegistry } = await import(join(testRoot, 'dist/mcp/surface.js'));
   const admin = createMcpAdmin({

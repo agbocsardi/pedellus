@@ -179,6 +179,13 @@ export class McpServerConnection {
   #opening: Promise<void> | undefined;
   /** Tools the server last reported, by the server's own tool name. */
   #tools = new Map<string, McpTool>();
+  /**
+   * Per-tool elicitation gate: while one call is resolving an `input_required` challenge and
+   * replaying the owner's response to the server, concurrent calls to the same tool wait and
+   * then re-check the server fresh so server-persisted grants (such as `ALLOW_TOOL_ALWAYS`)
+   * apply without prompting on stale pre-approval challenges.
+   */
+  readonly #elicitationGates = new Map<string, Promise<void>>();
   #modelInstructions: string | undefined;
   #state: McpServerState = "failed";
   #failure: McpFailureCode | undefined = "start-failed";
@@ -451,6 +458,57 @@ export class McpServerConnection {
     }
   }
 
+  #waitForGate(gate: Promise<void>, tool: string, signal: AbortSignal | undefined): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      if (this.#shutdown.signal.aborted || signal?.aborted) {
+        reject(new Error(`MCP tool "${tool}" call aborted`));
+        return;
+      }
+      let done = false;
+      const finish = (aborted: boolean): void => {
+        if (done) return;
+        done = true;
+        signal?.removeEventListener("abort", onAbort);
+        this.#shutdown.signal.removeEventListener("abort", onAbort);
+        if (aborted) reject(new Error(`MCP tool "${tool}" call aborted`));
+        else resolve();
+      };
+      const onAbort = (): void => finish(true);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.#shutdown.signal.addEventListener("abort", onAbort, { once: true });
+      void gate.then(() => finish(false));
+    });
+  }
+
+  async #acquireElicitationGate(
+    tool: string,
+    signal: AbortSignal | undefined,
+  ): Promise<{ readonly release: () => void; readonly waited: boolean }> {
+    const previous = this.#elicitationGates.get(tool);
+    let release!: () => void;
+    const mine = new Promise<void>((resolve) => { release = resolve; });
+    const chain = (previous ?? Promise.resolve()).then(() => mine);
+    this.#elicitationGates.set(tool, chain);
+    let released = false;
+    const cleanup = (): void => {
+      if (released) return;
+      released = true;
+      release();
+      if (this.#elicitationGates.get(tool) === chain) {
+        this.#elicitationGates.delete(tool);
+      }
+    };
+    if (previous !== undefined) {
+      try {
+        await this.#waitForGate(previous, tool, signal);
+      } catch (error) {
+        cleanup();
+        throw error;
+      }
+    }
+    return { release: cleanup, waited: previous !== undefined };
+  }
+
   async #callToolWithElicitation(
     config: McpHttpServerConfig,
     tool: string,
@@ -459,48 +517,72 @@ export class McpServerConnection {
     elicit: McpElicitationPrompter | undefined,
   ): Promise<CallToolResult> {
     const meta = buildElicitationMeta();
-    let requestId = 1;
-    let params: Record<string, unknown> = {
+    const initialParams = (): Record<string, unknown> => ({
       name: tool,
       arguments: args,
       _meta: meta,
-    };
+    });
+    const activeGate = this.#elicitationGates.get(tool);
+    if (activeGate !== undefined) {
+      await this.#waitForGate(activeGate, tool, signal);
+    }
+    let requestId = 1;
+    let params = initialParams();
     const accumulatedResponses: Record<string, McpElicitationResponse> = {};
-    for (let round = 0; ; round += 1) {
-      const rpc = await this.#postStatelessRpc(config, "tools/call", tool, params, requestId, signal);
-      if (rpc.error !== undefined && typeof rpc.error === "object" && rpc.error !== null) {
-        const message = typeof (rpc.error as { message?: unknown }).message === "string"
-          ? (rpc.error as { message: string }).message
-          : "MCP tool call failed";
-        throw new Error(message);
+    let releaseGate: (() => void) | undefined;
+    let elicitationRound = 0;
+    try {
+      for (;;) {
+        const rpc = await this.#postStatelessRpc(config, "tools/call", tool, params, requestId, signal);
+        if (rpc.error !== undefined && typeof rpc.error === "object" && rpc.error !== null) {
+          const message = typeof (rpc.error as { message?: unknown }).message === "string"
+            ? (rpc.error as { message: string }).message
+            : "MCP tool call failed";
+          throw new Error(message);
+        }
+        const result = rpc.result;
+        const elicited = elicitationRound < MCP_ELICITATION_MAX_ROUNDS
+          ? extractFormElicitations(result, this.name, tool)
+          : undefined;
+        if (elicited === undefined) {
+          const obj = (result !== null && typeof result === "object" && !Array.isArray(result))
+            ? result as Record<string, unknown>
+            : {};
+          return {
+            content: Array.isArray(obj.content) ? obj.content : [],
+            ...(obj.structuredContent === undefined ? {} : { structuredContent: obj.structuredContent }),
+            ...(obj.isError === true ? { isError: true } : {}),
+          } as CallToolResult;
+        }
+        if (releaseGate === undefined) {
+          const gate = await this.#acquireElicitationGate(tool, signal);
+          releaseGate = gate.release;
+          if (gate.waited) {
+            // Another call to this tool completed an elicitation + replay while we waited.
+            // Re-issue a fresh tools/call (input_required never executes the tool) so any
+            // server-persisted approval applies without prompting on a stale challenge.
+            requestId += 1;
+            params = initialParams();
+            continue;
+          }
+        }
+        elicitationRound += 1;
+        for (const prompt of elicited.prompts) {
+          accumulatedResponses[prompt.requestKey] = elicit === undefined
+            ? { action: "cancel" }
+            : await elicit(prompt, signal);
+        }
+        requestId += 1;
+        params = {
+          name: tool,
+          arguments: args,
+          ...(elicited.requestState === undefined ? {} : { requestState: elicited.requestState }),
+          inputResponses: { ...accumulatedResponses },
+          _meta: meta,
+        };
       }
-      const result = rpc.result;
-      const elicited = round < MCP_ELICITATION_MAX_ROUNDS
-        ? extractFormElicitations(result, this.name, tool)
-        : undefined;
-      if (elicited === undefined) {
-        const obj = (result !== null && typeof result === "object" && !Array.isArray(result))
-          ? result as Record<string, unknown>
-          : {};
-        return {
-          content: Array.isArray(obj.content) ? obj.content : [],
-          ...(obj.structuredContent === undefined ? {} : { structuredContent: obj.structuredContent }),
-          ...(obj.isError === true ? { isError: true } : {}),
-        } as CallToolResult;
-      }
-      for (const prompt of elicited.prompts) {
-        accumulatedResponses[prompt.requestKey] = elicit === undefined
-          ? { action: "cancel" }
-          : await elicit(prompt, signal);
-      }
-      requestId += 1;
-      params = {
-        name: tool,
-        arguments: args,
-        ...(elicited.requestState === undefined ? {} : { requestState: elicited.requestState }),
-        inputResponses: { ...accumulatedResponses },
-        _meta: meta,
-      };
+    } finally {
+      releaseGate?.();
     }
   }
 

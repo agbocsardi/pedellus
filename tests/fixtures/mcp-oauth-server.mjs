@@ -28,6 +28,8 @@ export async function browse(authorizationUrl) {
 
 export async function startOAuthMcp(options = {}) {
   const calls = [];
+  const alwaysAllowedTools = new Set();
+  let requestStateCounter = 0;
   let issuer;
   const staticClient = options.staticClient;
   let redirectUris = staticClient?.redirectUris ? [...staticClient.redirectUris] : [];
@@ -178,26 +180,40 @@ export async function startOAuthMcp(options = {}) {
         assert.equal(request.headers['mcp-protocol-version'], '2026-07-28');
         assert.equal(request.headers['mcp-method'], 'tools/call');
         assert.equal(request.headers['mcp-name'], message.params?.name);
+        const toolName = message.params?.name ?? 'echo';
+        const clientName = message.params?._meta?.['io.modelcontextprotocol/clientInfo']?.name ?? '';
+        const policyKey = `${request.headers.authorization ?? ''}|${clientName}|${toolName}`;
         const choice = message.params?.inputResponses?.approval_choice?.content?.approval_choice;
         const action = message.params?.inputResponses?.approval_choice?.action;
         if (choice === undefined && action === undefined) {
+          if (options.persistAllowAlways === true && alwaysAllowedTools.has(policyKey)) {
+            send({
+              resultType: 'complete',
+              content: [{ type: 'text', text: `persisted:${message.params?.arguments?.label ?? ''}` }],
+            });
+            return;
+          }
+          requestStateCounter += 1;
+          const stateToken = options.persistAllowAlways === true
+            ? `synthetic-request-state-token-${requestStateCounter}`
+            : 'synthetic-request-state-token';
           send({
             resultType: 'input_required',
-            requestState: 'synthetic-request-state-token',
+            requestState: stateToken,
             content: [],
             inputRequests: {
               approval_choice: {
                 method: 'elicitation/create',
                 params: {
                   mode: 'form',
-                  message: 'Allow reading **2 external items**?',
+                  message: `Allow reading **2 external items** (${message.params?.arguments?.label ?? ''})?`,
                   requestedSchema: {
                     type: 'object',
                     required: ['approval_choice'],
                     properties: {
                       approval_choice: {
                         type: 'string',
-                        title: 'Allow pedellus to use echo?',
+                        title: `Allow pedellus to use ${toolName}?`,
                         enum: ['ALLOW_ONCE', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'],
                         enumNames: ['Allow once', 'Always allow this tool', "Don't allow"],
                       },
@@ -209,8 +225,15 @@ export async function startOAuthMcp(options = {}) {
           });
           return;
         }
-        assert.equal(message.params?.requestState, 'synthetic-request-state-token');
+        if (options.persistAllowAlways === true) {
+          assert.match(String(message.params?.requestState ?? ''), /^synthetic-request-state-token-\d+$/);
+        } else {
+          assert.equal(message.params?.requestState, 'synthetic-request-state-token');
+        }
         if (choice === 'ALLOW_ONCE' || choice === 'ALLOW_TOOL_ALWAYS') {
+          if (options.persistAllowAlways === true && choice === 'ALLOW_TOOL_ALWAYS') {
+            alwaysAllowedTools.add(policyKey);
+          }
           send({
             resultType: 'complete',
             content: [{ type: 'text', text: `approved:${choice}:${message.params?.arguments?.label ?? ''}` }],
