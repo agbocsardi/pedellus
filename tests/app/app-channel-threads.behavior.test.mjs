@@ -777,4 +777,3 @@ test('a registered app fork inherits only the prefix through its anchor and reop
     await rm(original.directory, { recursive: true, force: true });
   }
 });
-

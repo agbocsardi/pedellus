@@ -798,4 +798,3 @@ export async function runReal({ live }) {
     if (stateDir !== undefined) await rm(stateDir, { recursive: true, force: true });
   }
 }
-

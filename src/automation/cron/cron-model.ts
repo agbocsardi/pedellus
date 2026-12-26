@@ -1008,4 +1008,3 @@ export const runResult = (
   jobId: input.jobId, scheduledAtMs: input.scheduledAtMs, outcome, error,
 });
 export const zeroInput: CronOccurrenceInput = { jobId: "", scheduledAtMs: 0, generation: 0 };
-

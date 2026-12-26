@@ -600,4 +600,3 @@ test('a cancelled worker whose report startup suppressed keeps evictable suppres
     await rm(fixture.directory, { recursive: true, force: true });
   }
 });
-

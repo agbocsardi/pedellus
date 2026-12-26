@@ -210,4 +210,3 @@ export async function syntheticStore(fixture, dispatcher, overrides = {}) {
   const gateway = await openGateway(config, context, { models });
   return { faux, models, config, gateway };
 }
-

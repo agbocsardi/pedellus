@@ -432,4 +432,3 @@ export async function readEvidence(stateDir, name) {
     return undefined;
   }
 }
-

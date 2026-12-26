@@ -613,4 +613,3 @@ test("a legacy closed-episode cursor is mapped exactly and upgraded in place", {
     await rm(dir, { recursive: true, force: true });
   }
 });
-
